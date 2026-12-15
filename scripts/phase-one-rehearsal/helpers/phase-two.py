@@ -437,7 +437,7 @@ class PhaseTwo(Rehearsal):
                   data("optInRewardAssets(uint256,address[])", self.legacy_position, tokens))
         self.warp(25 * 3600)
         for token in tokens:
-            require(self.scalar(self.diamond, "canAccrueBasketCurrencyRewards(bytes32,address)(bool)", pool_id, token),
+            require(self.scalar(self.diamond, "canAccrueBasketCurrencyRewards(bytes32,address,uint256)(bool)", pool_id, token, 1),
                     "basket currency has no eligible beneficiary")
         for label, direction, amount in (
                 ("market-reward-swap-in", True, -10**12), ("market-reward-swap-out", False, -10**12),

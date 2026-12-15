@@ -16,7 +16,7 @@ import {IStaticsLiquidityManager} from "../interfaces/IStaticsLiquidityManager.s
 import {IStaticsBasket} from "../interfaces/IStaticsBasket.sol";
 import {IMsgSender} from "@uniswap/v4-periphery/src/interfaces/IMsgSender.sol";
 import {LibBasket} from "../libraries/LibBasket.sol";
-import {LibBasketRewards} from "../libraries/LibBasketRewards.sol";
+import {LibBasketHolderRewards} from "../libraries/LibBasketHolderRewards.sol";
 import {LibBasketLiquidity} from "../libraries/LibBasketLiquidity.sol";
 import {LibBasketMarkets} from "../libraries/LibBasketMarkets.sol";
 import {LibBasketManagerSettlement} from "../libraries/LibBasketManagerSettlement.sol";
@@ -45,9 +45,9 @@ contract BasketSettlementFacet is IStaticsBasketSettlement, ReentrancyGuard {
         return LibBasket.isBasketToken(token);
     }
 
-    function canAccrueBasketCurrencyRewards(PoolId poolId, address asset) external view returns (bool) {
+    function canAccrueBasketCurrencyRewards(PoolId poolId, address asset, uint256 amount) external view returns (bool) {
         (bool supported, uint256 basketId) = LibBasketMarkets.rewardBasket(poolId, asset);
-        return supported && LibBasketRewards.canAccrue(basketId);
+        return supported && LibBasketHolderRewards.canAllocate(basketId, asset, amount);
     }
 
     function settleBasketManagerDelivery(address token, address receiver, uint256 amount)
