@@ -8,9 +8,9 @@ Conversion buys exact BasketToken output and sells exact BasketToken input.
 It uses real constituent swaps and the existing Diamond mint/redemption paths.
 There is no oracle, NAV calculation, LP inventory, rebalance, or additional outer
 conversion charge. The basket's governed mint and redemption split applies
-to each constituent fee, with the staker share funding eligible BasketToken
-positions and the remainder funding Treasury. Treasury receives the full fee
-when no shares are eligible or the constituent is reward restricted. Ordinary
+to each constituent fee, with the holder share funding mature wallet balances and the remainder funding
+Treasury. Treasury receives the full fee when no shares are eligible or the
+constituent is reward restricted. Ordinary
 underlying and secondary swaps charge their own pool fees.
 
 ## Identity and authorization
@@ -48,8 +48,9 @@ existing receiver/amount-bound claims and directional settlement budgets.
 Zap wallet sells additionally require the zap's explicit distributor approval
 and an ordinary allowance. Distributor approval does not grant mint capability.
 
-Conversions cannot sell staked collateral or manufacture physical backing from
-outstanding receivables. Insufficient available backing reverts atomically.
+Conversions can sell spendable wallet shares. Existing credit locks apply to
+zap pulls and typed-router prefunding. Insufficient physical backing reverts
+atomically.
 Impairment, quarantine, decommissioning and existing action pauses remain
 effective. Impaired exits use explicit `redeemImpaired`, with existing forfeiture.
 
@@ -74,7 +75,7 @@ quote/basket receipts are bounded. Profitable self-funded cycles use zero
 prefunding, zero maximum quote input and positive minimum quote output.
 No arbitrary target calls or canonical-arbitrage validation exceptions are added.
 
-Ordinary launch/secondary AMMs retain gauges, bribes, staking and credit
+Ordinary launch and secondary AMMs retain gauges, bribes, and wallet credit
 composition. The atomic borrow-to-gauge helper is a separate feature.
 
 ## Release
@@ -142,7 +143,7 @@ must preserve the generation-time reward index.
 `scripts/basket-conversion/release.py <new-isolated-directory>` runs the original
 Phase 2 freeze, bytecode reproduction and Cast/Anvil rehearsal unchanged, then
 adds the conversion upgrade, strategy and receipt gates. The conversion extension
-has 52 facets and 364 selectors (51/358 before extension). Every qualified user
+has 51 facets and 359 selectors (50/353 before extension). Every qualified user
 transaction must consume less than 90% of 16,777,216 gas. The gate checks actual
 receipt status, gas, transaction and call-trace binding; exact shared hook identity;
 constructor/immutable values and CREATE2 permission bits; metadata and reproduced

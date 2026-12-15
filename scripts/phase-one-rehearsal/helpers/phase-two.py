@@ -30,11 +30,11 @@ MANDATORY = {
     "second-basket-isolated", "second-basket-approved", "second-basket-inbound",
     "second-basket-outbound", "second-basket-approval-removed", "second-basket-revoked",
     "basket-swap-in", "basket-swap-out", "basket-exact-output", "same-unlock-replay", "multiple-unlock-replay",
-    "basket-managed-ingress", "basket-managed-exit", "basket-collateral", "ticket-distributor-replay",
+    "basket-managed-ingress", "basket-managed-exit", "basket-holder-funding", "ticket-distributor-replay",
     "basket-raw-liquidity", "basket-claim-mint", "basket-claim-theft", "basket-claim-forged",
     "market-gate", "market-create", "market-liquidity", "market-swap", "market-exit-swap",
     "market-unwind", "market-unwind-replay", "market-historical-exit",
-    "market-second-collateral", "market-reward-opt-in", "market-reward-swap-in", "market-reward-swap-out",
+    "market-second-holder-funding", "market-reward-opt-in", "market-reward-swap-in", "market-reward-swap-out",
     "market-reward-exact-output-in", "market-reward-exact-output-out",
     "market-revenue-first", "market-revenue-second", "market-fund-first", "market-fund-second",
     "market-creator-denied", "market-creator-claim-first", "market-creator-claim-second",
@@ -45,17 +45,18 @@ MANDATORY = {
     "max-basket-prepare", "max-basket-finalize", "max-basket-mint", "max-basket-swap",
     "max-basket-exit-only", "max-basket-redeem", "max-basket-pol-close", "max-basket-unwind",
     "staged-first", "staged-unauthorized", "staged-mint-blocked", "staged-terms-changed", "staged-complete", "staged-replay",
-    "max-staged-first-eight", "max-staged-last-eight", "pol-zero-activation-fee",
+    "max-staged-first-four", "max-staged-middle-six", "max-staged-last-six", "pol-zero-activation-fee",
     "max-unseeded-launch", "unseeded-mint", "unseeded-liquidity", "inactive-pol-swap",
     "pol-activation-not-creator", "pol-activation-wrong-fee", "pol-activate", "pol-activation-replay",
     "active-pol-swap", "active-pol-settle", "inactive-revenue-settle",
-    "impaired-create", "impaired-mint", "impaired-collateral", "impaired-borrow",
+    "impaired-create", "impaired-mint", "impaired-borrow",
     "impaired-owner", "impaired-mark", "impaired-freeze", "impaired-mint-blocked",
     "impaired-ordinary-blocked", "impaired-minimum", "impaired-locked", "impaired-repay",
-    "impaired-wallet-exit", "impaired-position-exit",
+    "impaired-wallet-exit", "impaired-final-wallet-exit",
     "impaired-reward-liquidity", "impaired-reward-swap-in", "impaired-reward-swap-out",
     "impaired-reward-settle-basket", "impaired-reward-settle-asset", "impaired-reward-liquidity-exit",
-    "impaired-reward-unauthorized", "impaired-reward-claim", "impaired-reward-replay",
+    "impaired-reward-opt-out", "impaired-reward-unauthorized", "impaired-reward-frozen",
+    "impaired-reward-claim", "impaired-reward-replay", "impaired-reward-dust",
 }
 
 
@@ -120,7 +121,7 @@ class PhaseTwo(Rehearsal):
         )
         self.record_gas("upgrade-cut", receipt)
         facets = self.scalar(self.diamond, "facets()((address,bytes4[])[])")
-        require(len(facets) == 51 and sum(len(f[1]) for f in facets) == 358, "incomplete Phase 2 cut")
+        require(len(facets) == 50 and sum(len(f[1]) for f in facets) == 353, "incomplete Phase 2 cut")
         require(self.scalar(self.diamond, "owner()(address)").lower() == self.owner.lower(), "owner changed")
         require(self.scalar(self.diamond, "liquidityManager()(address,bool)").lower() == self.candidate["manager"].lower(),
                 "replacement manager disconnected")
@@ -362,22 +363,18 @@ class PhaseTwo(Rehearsal):
                   case_data=data("transfer(address,uint256)", self.alice, 1))
         forged_claim = data("authorizeBasketPoolClaim(bytes32,address,address,uint256)", self.pool_id(key), self.token, self.alice, 1)
         self.send("basket-claim-forged", self.diamond, forged_claim, error="OnlyRegisteredBasketHook(address,address)")
-        self.collateral_position = int(self.scalar(self.diamond, "nextPositionId()(uint256)"))
-        fee = int(self.scalar(self.diamond, "positionCreationFee()(uint256)"))
+        self.warp(25 * 3600)
         self.approve(self.token, self.diamond)
-        self.send("basket-collateral", self.diamond,
-                  data("createAndDepositBasketCollateral(uint256,uint256,address)", self.basket_id, 10**18, self.alice), value=fee)
-        self.positions.append(self.collateral_position)
-        # The Safe owns this helper's approval lifecycle but the helper remains an ordinary token holder.
+        before = self.holder_reserve(self.basket_id, self.token)
+        self.send("basket-holder-funding", self.diamond,
+                  data("fundBasketHolderRewards(uint256,address,uint256)", self.basket_id, self.token, 10**18))
+        require(self.holder_reserve(self.basket_id, self.token) - before == 10**18,
+                "holder funding did not reserve actual BasketTokens")
         actor = self.candidate["actor"]
         self.govern(None, "setBasketDistributor(uint256,address,bool)", self.basket_id, actor, True)
         self.send(None, self.token, data("transfer(address,uint256)", actor, 10**18))
         self.send(None, actor, data("execute(address,bytes)", self.token, data("approve(address,uint256)", self.diamond, MAX)))
-        self.actor_position = int(self.scalar(self.diamond, "nextPositionId()(uint256)"))
-        self.send(None, self.diamond, data("createPosition(address)", self.alice), value=fee)
-        self.send(None, self.diamond, data("transferFrom(address,address,uint256)", self.alice, actor, self.actor_position))
-        self.positions.append(self.actor_position)
-        deposit = data("depositBasketCollateral(uint256,uint256,uint256)", self.actor_position, self.basket_id, 10**17)
+        deposit = data("fundBasketHolderRewards(uint256,address,uint256)", self.basket_id, self.token, 10**17)
         replay = data("transfer(address,uint256)", self.diamond, 10**17)
         self.safe("ticket-distributor-replay", [actor, self.diamond, actor],
                   [data("execute(address,bytes)", self.diamond, deposit),
@@ -427,12 +424,9 @@ class PhaseTwo(Rehearsal):
         # Flush the earlier pre-eligibility trade so the following deltas are isolated.
         for token in tokens:
             self.send(None, self.diamond, data("settleProtocolPoolRevenue(bytes32,address)", pool_id, token))
-        second_position = int(self.scalar(self.diamond, "nextPositionId()(uint256)"))
         self.approve(self.second_token, self.diamond)
-        fee = int(self.scalar(self.diamond, "positionCreationFee()(uint256)"))
-        self.send("market-second-collateral", self.diamond,
-                  data("createAndDepositBasketCollateral(uint256,uint256,address)", self.second_basket_id, 10**17, self.alice), value=fee)
-        self.positions.append(second_position)
+        self.send("market-second-holder-funding", self.diamond,
+                  data("fundBasketHolderRewards(uint256,address,uint256)", self.second_basket_id, self.second_token, 10**17))
         self.send("market-reward-opt-in", self.diamond,
                   data("optInRewardAssets(uint256,address[])", self.legacy_position, tokens))
         self.warp(25 * 3600)
@@ -448,21 +442,19 @@ class PhaseTwo(Rehearsal):
                         for token, old in zip(tokens, before)), "swap did not collect both basket currencies")
         global_earned = self.scalar(self.diamond, "pendingRewards(uint256,address[])(uint256[])", self.legacy_position, tokens)
         require(all(int(amount) > 0 for amount in global_earned), "global basket rewards missing")
-        reward_view = "basketRewardState(uint256,address)((uint256,uint256,uint256,uint256,uint256))"
-        for index, (token, basket_id, position, suffix) in enumerate(zip(
-                tokens, basket_ids, [self.collateral_position, second_position], ["first", "second"])):
+        for index, (token, basket_id, suffix) in enumerate(zip(tokens, basket_ids, ["first", "second"])):
             pending = list(map(int, self.scalar(key[4],
                 "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256))", pool_id, token)))
-            require(pending[0] > 0, "basket-staker fee missing")
-            other = self.scalar(self.diamond, reward_view, basket_ids[1 - index], tokens[1 - index])
-            before = int(self.scalar(self.diamond, reward_view, basket_id, token)[2])
+            require(pending[0] > 0, "basket-holder fee missing")
+            other = self.holder_reserve(basket_ids[1 - index], tokens[1 - index])
+            before = self.holder_reserve(basket_id, token)
             self.send("market-revenue-" + suffix, self.diamond, data("settleProtocolPoolRevenue(bytes32,address)", pool_id, token))
-            require(int(self.scalar(self.diamond, reward_view, basket_id, token)[2]) - before == pending[0],
+            require(self.holder_reserve(basket_id, token) - before == pending[0],
                     "fee credited to the wrong basket")
-            require(self.scalar(self.diamond, reward_view, basket_ids[1 - index], tokens[1 - index]) == other,
+            require(self.holder_reserve(basket_ids[1 - index], tokens[1 - index]) == other,
                     "foreign basket reward index changed")
             self.send(None, self.diamond, data("settleProtocolPoolRevenue(bytes32,address)", pool_id, token))
-            require(int(self.scalar(self.diamond, reward_view, basket_id, token)[2]) == before + pending[0],
+            require(self.holder_reserve(basket_id, token) == before + pending[0],
                     "repeated settlement indexed fees twice")
             self.send("market-fund-" + suffix, self.diamond, data("settlePublicSwapRewards(address,uint256)", token, MAX))
             require(int(self.scalar(key[4], "pendingStakerRewards(address)(uint256)", token)) == 0,
@@ -477,12 +469,11 @@ class PhaseTwo(Rehearsal):
                       data("claimCreatorRevenue(bytes32,address,address,uint256)", pool_id, token, self.alice, credit))
             require(int(self.scalar(token, "balanceOf(address)(uint256)", self.alice)) - balance == credit,
                     "market creator did not receive its fee")
-            earned_assets, earned = self.call(self.diamond, "getBasketRewards(uint256,uint256)(address[],uint256[])", position, basket_id)
-            expected = int(earned[[asset.lower() for asset in earned_assets].index(token.lower())])
+            expected = self.holder_earned(basket_id, self.alice, token)
             require(expected > 0, "basket fee is not claimable")
             balance = int(self.scalar(token, "balanceOf(address)(uint256)", self.alice))
             self.send("market-reward-claim-" + suffix, self.diamond,
-                      data("claimBasketRewards(uint256,uint256,address)", position, basket_id, self.alice))
+                      data("claimBasketHolderReward(uint256,address)", basket_id, token))
             require(int(self.scalar(token, "balanceOf(address)(uint256)", self.alice)) - balance == expected,
                     "basket reward claim did not pay its currency")
         require(self.scalar(self.diamond, "pendingRewards(uint256,address[])(uint256[])", self.legacy_position, tokens)
@@ -508,7 +499,12 @@ class PhaseTwo(Rehearsal):
     def managed_and_accounting(self):
         key = self.basket_keys[0]
         pool = self.pool_id(key)
-        position = self.collateral_position
+        position = int(self.scalar(self.diamond, "nextPositionId()(uint256)"))
+        fee = int(self.scalar(self.diamond, "positionCreationFee()(uint256)"))
+        self.send(None, self.diamond, data("createPosition(address)", self.alice), value=fee)
+        self.positions.append(position)
+        self.approve(self.token, self.diamond)
+        self.approve(self.weth, self.diamond)
         self.send("basket-managed-ingress", self.diamond, data(
             "provideLiquidity(uint256,(bytes32,int24,int24,uint128,uint256,uint256,uint256))",
             position, (pool, -887220, 887220, 10**10, 10**18, 10**18, self.deadline())))
@@ -735,21 +731,14 @@ class PhaseTwo(Rehearsal):
         # This asset deliberately rejects balance queries after freezing. Its vault,
         # reservations and flag are captured separately rather than querying it.
         self.identities.append(bad)
-        self.impairment_context = dict(basket=basket, asset=bad)
+        self.impairment_context = dict(basket=basket, asset=bad, token=token)
         approvals = [data("approve(address,uint256)", self.diamond, MAX)] * 2
         self.safe(None, assets, approvals)
         mint = data("mint(uint256,uint256,address,uint256[])", basket, 10**18, self.alice, [10**16, 10**18])
         self.safe("impaired-mint", [self.diamond], [mint], case_target=self.diamond, case_data=mint)
-        self.approve(token, self.diamond)
-        position = int(self.scalar(self.diamond, "nextPositionId()(uint256)"))
-        fee = int(self.scalar(self.diamond, "positionCreationFee()(uint256)"))
-        self.send("impaired-collateral", self.diamond,
-                  data("createAndDepositBasketCollateral(uint256,uint256,address)", basket, 8*10**17, self.alice), value=fee)
-        self.positions.append(position)
-        self.impairment_context["position"] = position
         receipt = self.send("impaired-borrow", self.diamond,
-                  data("borrow(uint256,uint256,uint256,address)", position, basket, 2*10**17, self.alice))
-        topic = "0x" + keccak(b"LoanOriginated(uint256,uint256,uint256,address,address,uint256,uint256,uint256,uint256,uint256,uint40)").hex()
+                  data("borrow(uint256,uint256,address)", basket, 2*10**17, self.alice))
+        topic = "0x" + keccak(b"LoanOriginated(uint256,address,uint256,address,uint256,uint256,uint256,uint256,uint256,uint40)").hex()
         event = next(log for log in receipt["logs"] if log["address"].lower() == self.diamond.lower()
                      and log["topics"][0] == topic)
         loan = int(event["topics"][1], 16)
@@ -772,42 +761,29 @@ class PhaseTwo(Rehearsal):
             self.send("impaired-reward-settle-" + label, self.diamond,
                       data("settleProtocolPoolRevenue(bytes32,address)", pool_id, currency))
         self.send("impaired-reward-liquidity-exit", self.candidate["router"], data(RUN, key, 1, -10**16, True, 0))
-        earned_assets, earned = self.call(self.diamond, "getBasketRewards(uint256,uint256)(address[],uint256[])", position, basket)
-        earned = list(map(int, earned))
-        require(earned[0] > 0 and earned[2] > 0, "mixed basket rewards missing")
+        healthy_credit = self.holder_earned(basket, self.alice, token)
+        frozen_credit = self.holder_earned(basket, self.alice, bad)
+        require(healthy_credit > 0 and frozen_credit > 0, "mixed basket rewards missing")
         mark = "markBasketAssetImpaired(uint256,address)"
         self.send("impaired-owner", self.diamond, data(mark, basket, bad),
                   error=data("NotContractOwner(address,address)", self.alice, self.owner))
         self.govern("impaired-mark", mark, basket, bad)
-        require(int(self.scalar(self.diamond, "basketStatus(uint256)(uint8)", basket)) == 2, "impaired basket not exit-only")
+        require(int(self.scalar(self.diamond, "basketStatus(uint256)(uint8)", basket)) == 2,
+                "impaired basket not exit-only")
         residual = self.scalar(self.diamond, "vaultBalance(uint256,address)(uint256)", basket, bad)
         reserved = self.scalar(self.diamond, "globalReservedByToken(address)(uint256)", bad)
         self.send("impaired-freeze", bad, data("freeze()"))
-        claim = data("claimBasketRewards(uint256,uint256,address)", position, basket, self.alice)
-        self.send("impaired-reward-unauthorized", self.diamond, claim, sender=self.bob,
-                  error=data("NotPositionOwnerOrApproved(uint256,address)", position, self.bob))
-        visible_assets, visible = self.call(self.diamond,
-            "getBasketRewards(uint256,uint256)(address[],uint256[])", position, basket)
-        require(visible_assets == earned_assets and list(map(int, visible)) == [earned[0], earned[1], 0],
-                "impaired reward view drift")
-        fee_account = "0x" + keccak(b"statics.custody.account.fees").hex()
-        fee_reserved = self.scalar(self.diamond, "reservedByAccount(bytes32,address)(uint256)", fee_account, bad)
-        before_reward = int(self.scalar(token, "balanceOf(address)(uint256)", self.alice))
-        receipt = self.send("impaired-reward-claim", self.diamond, claim)
-        require(int(self.scalar(token, "balanceOf(address)(uint256)", self.alice)) - before_reward == earned[0],
-                "healthy reward payout drift")
-        require(self.scalar(self.diamond, "reservedByAccount(bytes32,address)(uint256)", fee_account, bad) == fee_reserved,
-                "forfeited reward reservation changed")
-        raw = self.scalar(self.diamond,
-            "basketRewardState(uint256,address)((uint256,uint256,uint256,uint256,uint256))", basket, bad)
-        require(int(raw[4]) == 0, "forfeited entitlement not cleared")
-        require(list(map(int, self.call(self.diamond,
-            "getBasketRewards(uint256,uint256)(address[],uint256[])", position, basket)[1])) == [0, 0, 0],
-                "claim left pending rewards")
-        save(self.root / "impaired-reward-claim.json", dict(transactionHash=receipt["transactionHash"],
-             blockHash=receipt["blockHash"], assets=earned_assets, earned=earned, feeReserved=fee_reserved))
-        self.send("impaired-reward-replay", self.diamond, claim,
-                  error=data("NoBasketRewards(uint256,uint256)", position, basket))
+        self.send("impaired-reward-opt-out", self.diamond, data("setBasketHolderThirdPartyClaimsAllowed(bool)", False))
+        healthy_claim = data("claimBasketHolderReward(uint256,address)", basket, token)
+        frozen_claim = data("claimBasketHolderReward(uint256,address)", basket, bad)
+        self.send("impaired-reward-unauthorized", self.diamond,
+                  data("claimBasketHolderRewardFor(uint256,address,address)", basket, self.alice, token),
+                  sender=self.bob, error=data("BasketHolderThirdPartyClaimsDisabled(address)", self.alice))
+        self.send("impaired-reward-frozen", self.diamond, frozen_claim, error="AssetFrozen()")
+        require(self.holder_earned(basket, self.alice, token) == healthy_credit
+                and self.holder_earned(basket, self.alice, bad) == frozen_credit,
+                "failed asset claim changed funded entitlement")
+
         self.send("impaired-mint-blocked", self.diamond,
                   data("mint(uint256,uint256,address,uint256[])", basket, 1, self.alice, [MAX, MAX]),
                   error=data("BasketNotActive(uint256,uint8)", basket, 2))
@@ -817,33 +793,58 @@ class PhaseTwo(Rehearsal):
         self.send("impaired-minimum", self.diamond,
                   data("redeemImpaired(uint256,uint256,address,uint256[])", basket, 10**17, self.alice, [0, 1]),
                   error=data("MinimumOutputNotMet(address,uint256,uint256)", bad, 0, 1))
+        spendable = int(self.scalar(token, "spendableBalanceOf(address)(uint256)", self.alice))
+        require(int(self.scalar(token, "lockedBalanceOf(address)(uint256)", self.alice)) > 0, "wallet credit missing")
         self.send("impaired-locked", self.diamond,
-                  data("redeemImpairedBasketCollateral(uint256,uint256,uint256,address,uint256[])",
-                       position, basket, 7*10**17, self.alice, [0, 0]), error="PositionSharesLocked(uint256,uint256)")
+                  data("redeemImpaired(uint256,uint256,address,uint256[])", basket, spendable + 1, self.alice, [0, 0]),
+                  error=data("InsufficientSpendableBalance(address,uint256,uint256)", self.alice, spendable + 1, spendable))
         self.approve(self.weth, self.diamond)
         self.send("impaired-repay", self.diamond, data("repay(uint256)", loan))
         require(int(self.scalar(self.diamond, "outstandingPrincipal(uint256,address)(uint256)", basket, bad)) == 0,
                 "impaired loan principal not written off")
-        before = int(self.scalar(self.weth, "balanceOf(address)(uint256)", self.alice))
+        require(int(self.scalar(token, "lockedBalanceOf(address)(uint256)", self.alice)) == 0,
+                "repayment did not release the wallet lock")
         wallet_shares = int(self.scalar(token, "balanceOf(address)(uint256)", self.alice))
-        quote = list(map(int, self.scalar(
-            self.diamond, "quoteRedeemImpaired(uint256,uint256)(uint256[])", basket, wallet_shares)))
-        require(quote[0] > 0 and quote[1] == 0, "healthy-only quote drift")
-        self.send("impaired-wallet-exit", self.diamond,
-                  data("redeemImpaired(uint256,uint256,address,uint256[])", basket, wallet_shares, self.alice, quote))
-        require(int(self.scalar(self.weth, "balanceOf(address)(uint256)", self.alice)) - before == quote[0],
-                "healthy redemption payout drift")
-        collateral = self.scalar(self.diamond, "basketCollateralPosition(uint256,uint256)((uint256,uint256,uint256))",
-                                 position, basket)
-        self.send("impaired-position-exit", self.diamond,
-                  data("redeemImpairedBasketCollateral(uint256,uint256,uint256,address,uint256[])",
-                       position, basket, collateral[0], self.alice, [0, 0]))
-        require(int(self.scalar(token, "balanceOf(address)(uint256)", self.alice)) == 0
-                and int(self.scalar(self.diamond, "basketCollateralPosition(uint256,uint256)((uint256,uint256,uint256))",
-                                    position, basket)[0]) == 0, "impaired exit left user basket shares")
+        for label, amount in (("impaired-wallet-exit", wallet_shares // 2),
+                              ("impaired-final-wallet-exit", wallet_shares - wallet_shares // 2)):
+            before = int(self.scalar(self.weth, "balanceOf(address)(uint256)", self.alice))
+            quote = list(map(int, self.scalar(
+                self.diamond, "quoteRedeemImpaired(uint256,uint256)(uint256[])", basket, amount)))
+            require(quote[0] > 0 and quote[1] == 0, "healthy-only quote drift")
+            self.send(label, self.diamond,
+                      data("redeemImpaired(uint256,uint256,address,uint256[])", basket, amount, self.alice, quote))
+            require(int(self.scalar(self.weth, "balanceOf(address)(uint256)", self.alice)) - before == quote[0],
+                    "healthy redemption payout drift")
+        require(int(self.scalar(token, "balanceOf(address)(uint256)", self.alice)) == 0,
+                "impaired wallet exit left shares")
         require(self.scalar(self.diamond, "vaultBalance(uint256,address)(uint256)", basket, bad) == residual
                 and self.scalar(self.diamond, "globalReservedByToken(address)(uint256)", bad) == reserved,
                 "impaired residual custody changed")
+
+        before_reward = int(self.scalar(token, "balanceOf(address)(uint256)", self.alice))
+        frozen_reserve = self.holder_reserve(basket, bad)
+        receipt = self.send("impaired-reward-claim", self.diamond, healthy_claim)
+        require(int(self.scalar(token, "balanceOf(address)(uint256)", self.alice)) - before_reward == healthy_credit,
+                "healthy reward payout drift")
+        require(self.holder_earned(basket, self.alice, token) == 0
+                and self.holder_earned(basket, self.alice, bad) == frozen_credit
+                and self.holder_reserve(basket, bad) == frozen_reserve, "claim changed frozen credit")
+        save(self.root / "impaired-reward-claim.json", dict(
+            transactionHash=receipt["transactionHash"], blockHash=receipt["blockHash"], basket=basket,
+            wallet=self.alice, rewardToken=token, healthyCredit=healthy_credit,
+            frozenCredit=frozen_credit, frozenReserve=frozen_reserve))
+        self.send("impaired-reward-replay", self.diamond, healthy_claim)
+        require(int(self.scalar(token, "balanceOf(address)(uint256)", self.alice)) == before_reward + healthy_credit,
+                "repeated reward claim paid twice")
+
+        ledger = self.reward_ledger(token)
+        dust = int(self.scalar(ledger, "treasuryDust(address)(uint256)", bad))
+        treasury = int(self.scalar(self.diamond, "treasuryAccrued(address)(uint256)", bad))
+        self.send("impaired-reward-dust", self.diamond, data("syncBasketHolderRewardDust(uint256,address)", basket, bad))
+        require(self.holder_reserve(basket, bad) == frozen_reserve - dust >= frozen_credit
+                and self.holder_earned(basket, self.alice, bad) == frozen_credit
+                and int(self.scalar(self.diamond, "treasuryAccrued(address)(uint256)", bad)) == treasury + dust,
+                "dust reconciliation changed accrued entitlement")
 
     def maximum_basket(self):
         assets = self.candidate["maxAssets"]
@@ -880,16 +881,19 @@ class PhaseTwo(Rehearsal):
                      if log["address"].lower() == self.diamond.lower() and log["topics"][0] == topic)
         staged_preparation = event["topics"][1]
         staged_id, staged_token, _ = self.call(self.diamond, "preparedBasketContracts(bytes32)(uint256,address,bool)", staged_preparation)
-        first = data(STAGED, params, pools, maximums, deadline, staged_preparation, 8)
-        first_receipt = self.safe("max-staged-first-eight", [self.diamond], [first], case_target=self.diamond,
+        first = data(STAGED, params, pools, maximums, deadline, staged_preparation, 4)
+        first_receipt = self.safe("max-staged-first-four", [self.diamond], [first], case_target=self.diamond,
                                   case_data=first, gas_limit=2**24)
-        self.record_gas("max-staged-first-eight", first_receipt)
-        require(int(self.scalar(self.diamond, "basketStatus(uint256)(uint8)", staged_id)) == 3,
-                "maximum staged basket activated early")
-        last = data(CONTINUE, staged_id, pools, maximums, deadline, 8)
-        last_receipt = self.safe("max-staged-last-eight", [self.diamond], [last], case_target=self.diamond,
-                                 case_data=last, gas_limit=2**24)
-        self.record_gas("max-staged-last-eight", last_receipt)
+        self.record_gas("max-staged-first-four", first_receipt)
+        for label, completed in (("max-staged-middle-six", 4), ("max-staged-last-six", 10)):
+            require(int(self.scalar(self.diamond, "basketStatus(uint256)(uint8)", staged_id)) == 3,
+                    "maximum staged basket activated early")
+            progress = self.call(self.diamond, "basketLaunchProgress(uint256)(uint256,uint256,uint256[])", staged_id)
+            require(int(progress[0]) == completed, "maximum staged launch batch progress drift")
+            continuation = data(CONTINUE, staged_id, pools, maximums, deadline, 6)
+            receipt = self.safe(label, [self.diamond], [continuation], case_target=self.diamond,
+                                case_data=continuation, gas_limit=2**24)
+            self.record_gas(label, receipt)
         progress = self.call(self.diamond, "basketLaunchProgress(uint256)(uint256,uint256,uint256[])", staged_id)
         require(int(progress[0]) == 16 and int(self.scalar(self.diamond, "basketStatus(uint256)(uint8)", staged_id)) == 0,
                 "maximum staged launch incomplete")

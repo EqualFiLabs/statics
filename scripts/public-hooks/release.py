@@ -15,7 +15,7 @@ IPFS_NAMES = ("StaticsBasketHook", "StaticsBasketTokenFactory", "StaticsBasketTo
 REQUIRED_PHASE_TWO_GAS_CASES = {
     "upgrade-cut", "max-basket-prepare", "max-basket-finalize",
     "max-basket-mint", "max-basket-redeem", "max-basket-pol-close", "max-basket-unwind",
-    "max-staged-first-eight", "max-staged-last-eight", "max-unseeded-launch",
+    "max-staged-first-four", "max-staged-middle-six", "max-staged-last-six", "max-unseeded-launch",
 }
 ETHEREUM_TRANSACTION_GAS_LIMIT = 2**24
 TARGET_CAP_GAS_CASES = {"max-basket-finalize"}
@@ -179,7 +179,7 @@ def check_dry_run(report, artifacts, destination, commit):
                 raise ValueError(f"simulated initcode differs from the frozen build: {name}")
             immutable_values = check_runtime(frozen[name], runtime)
         checked[label] = {**item, "artifact": name, "immutableValues": immutable_values}
-    if len(facet_addresses) != 51 or len(selectors) != 358:
+    if len(facet_addresses) != 50 or len(selectors) != 353:
         raise ValueError("incomplete Phase 1/2 selector simulation")
     enforce_embedded_token(hexbytes(checked["StaticsBasketTokenFactory"]["runtime"]),
                            hexbytes(frozen["StaticsBasketToken"]["bytecode"]["object"]))
@@ -303,70 +303,66 @@ def check_gas_evidence(run, summary):
 
 
 def check_impairment_evidence(run, requirements):
-    """Require frozen-asset rollback, token-free exits, and reward forfeiture."""
-    from execution_evidence import calls, read_inside, require
+    """Require frozen-asset rollback, token-free exits, and preserved wallet rewards."""
+    from execution_evidence import at_path, calls, read_inside, require
     rows = {row["case"]: row for row in map(json.loads,
             (run / "case-evidence.jsonl").read_text().splitlines())}
-    for name in ("impaired-owner", "impaired-mint-blocked", "impaired-ordinary-blocked",
-                 "impaired-minimum", "impaired-locked", "impaired-reward-unauthorized", "impaired-reward-replay"):
+    failures = ("impaired-owner", "impaired-mint-blocked", "impaired-ordinary-blocked",
+                "impaired-minimum", "impaired-locked", "impaired-reward-unauthorized", "impaired-reward-frozen")
+    for name in failures:
         require(requirements[name]["status"] == "0x0"
                 and "impairment" in requirements[name]["requiredState"], "impaired rollback evidence weakened")
     state = read_inside(run, rows["impaired-minimum"]["stateFile"])["before"]["impairment"]
     require(state["flagged"] is True and state["frozen"] is True, "asset was not impaired and frozen")
-    for name in ("impaired-repay", "impaired-wallet-exit", "impaired-position-exit", "impaired-reward-claim"):
+    successes = ("impaired-repay", "impaired-wallet-exit", "impaired-final-wallet-exit",
+                 "impaired-reward-claim", "impaired-reward-replay", "impaired-reward-dust")
+    for name in successes:
         require(requirements[name]["status"] == "0x1", "impaired settlement did not succeed")
         trace = read_inside(run, rows[name]["traceFile"])
         require(not any(call.get("to", "").lower() == state["asset"].lower()
                         for _, call, _ in calls(trace)), "impaired asset called during settlement")
+    replay = rows["impaired-reward-replay"]
+    call, _ = at_path(read_inside(run, replay["traceFile"]), replay["callPath"])
+    require(call.get("output") == "0x" + "00" * 32, "repeated healthy reward claim paid twice")
     check_impaired_reward_evidence(run, rows, state["asset"])
 
 
 def check_impaired_reward_evidence(run, rows, asset):
     from execution_evidence import at_path, read_inside, require
-    from phase_two_runtime import data, decoded
+    from phase_two_runtime import data
     row = rows["impaired-reward-claim"]
     receipt = read_inside(run, row["receiptFile"])
     evidence = read_inside(run, "impaired-reward-claim.json")
     require(evidence["transactionHash"] == receipt["transactionHash"]
             and evidence["blockHash"] == receipt["blockHash"], "reward claim receipt binding differs")
-    words = [int(row["calldata"][i:i+64], 16) for i in range(10, len(row["calldata"]), 64)]
-    require(len(words) == 3, "reward claim arguments missing")
-    position, basket, receiver = words
-    expected = list(map(int, evidence["earned"]))
-    assets = evidence["assets"]
-    require(len(assets) == len(expected) == 3 and assets[2].lower() == asset.lower()
-            and expected[0] > 0 and expected[1] == 0 and expected[2] > 0, "mixed reward evidence missing")
-    events = [log for log in receipt["logs"] if log["address"].lower() == row["to"].lower()]
-    forfeited = keccak(b"BasketRewardForfeited(uint256,uint256,address,uint256)")
-    claimed = keccak(b"BasketRewardClaimed(uint256,uint256,address,address,uint256)")
-    require(any(log["topics"][0] == forfeited and list(map(lambda x: int(x, 16), log["topics"][1:]))
-                == [position, basket, int(asset, 16)] and int(log["data"], 16) == expected[2]
-                for log in events), "exact reward forfeiture event missing")
-    require(any(log["topics"][0] == claimed and list(map(lambda x: int(x, 16), log["topics"][1:]))
-                == [position, basket, int(assets[0], 16)]
-                and int(log["data"][2:66], 16) == receiver and int(log["data"][66:], 16) == expected[0]
-                for log in events), "healthy reward payout event missing")
+    basket, reward_token, wallet = evidence["basket"], evidence["rewardToken"], evidence["wallet"]
+    require(row["sender"].lower() == wallet.lower()
+            and row["calldata"].lower() == data("claimBasketHolderReward(uint256,address)", basket, reward_token).lower(),
+            "direct wallet reward terms differ")
+    healthy, frozen, reserve = (int(evidence[k]) for k in ("healthyCredit", "frozenCredit", "frozenReserve"))
+    require(healthy > 0 and 0 < frozen <= reserve and reward_token.lower() != asset.lower(),
+            "mixed wallet reward evidence missing")
+    claim_event = keccak(b"BasketHolderRewardClaimed(uint256,address,address,uint256)")
+    require(any(log["address"].lower() == row["to"].lower() and log["topics"][0] == claim_event
+                and list(map(lambda x: int(x, 16), log["topics"][1:])) == [basket, int(reward_token, 16), int(wallet, 16)]
+                and int(log["data"], 16) == healthy for log in receipt["logs"]), "healthy wallet reward event missing")
     call, _ = at_path(read_inside(run, row["traceFile"]), row["callPath"])
-    output = decoded(subprocess.check_output(["cast", "abi-decode", "f()(address[],uint256[])", call["output"], "--json"], text=True))
-    require([x.lower() for x in output[0]] == [x.lower() for x in assets]
-            and list(map(int, output[1])) == [expected[0], 0, 0], "reward claim return differs")
+    require(call.get("output") == "0x" + f"{healthy:064x}", "wallet reward claim return differs")
     views = list(map(json.loads, (run / "observed-views.jsonl").read_text().splitlines()))
-    def observed(calldata, value):
-        return any(view["blockHash"] == receipt["blockHash"] and view["to"].lower() == row["to"].lower()
+
+    def observed(calldata, value, before=False):
+        return any(view["to"].lower() == row["to"].lower()
                    and view["request"]["data"].lower() == calldata.lower()
-                   and int(view["result"], 16) == value for view in views)
-    fee_account = keccak(b"statics.custody.account.fees")
-    reservation = data("reservedByAccount(bytes32,address)", fee_account, asset)
-    require(observed(reservation, int(evidence["feeReserved"])), "forfeited fee reservation observation missing")
-    require(any(view["to"].lower() == row["to"].lower() and view["request"]["data"].lower() == reservation.lower()
-                and int(view["result"], 16) == int(evidence["feeReserved"])
-                and int(view["blockNumber"], 16) < int(receipt["blockNumber"], 16) for view in views),
-            "pre-claim fee reservation observation missing")
-    state_call = data("basketRewardState(uint256,address)", basket, asset)
-    require(any(view["blockHash"] == receipt["blockHash"] and view["to"].lower() == row["to"].lower()
-                and view["request"]["data"].lower() == state_call.lower()
-                and len(view["result"]) == 2 + 5 * 64 and int(view["result"][-64:], 16) == 0
-                for view in views), "forfeited claim cleanup observation missing")
+                   and int(view["result"], 16) == value
+                   and (int(view["blockNumber"], 16) < int(receipt["blockNumber"], 16)
+                        if before else view["blockHash"] == receipt["blockHash"]) for view in views)
+
+    frozen_earned = data("basketHolderEarned(uint256,address,address)", basket, wallet, asset)
+    frozen_reserve = data("basketHolderRewardReserve(uint256,address)", basket, asset)
+    healthy_earned = data("basketHolderEarned(uint256,address,address)", basket, wallet, reward_token)
+    require(observed(frozen_earned, frozen, True) and observed(frozen_earned, frozen)
+            and observed(frozen_reserve, reserve, True) and observed(frozen_reserve, reserve)
+            and observed(healthy_earned, 0), "per-asset claim and retained credit observations missing")
 
 
 def check_rehearsal(destination, commit):
@@ -397,7 +393,7 @@ def check_rehearsal(destination, commit):
     require(summary.get("status") == "pass" and summary.get("kind") == "local-anvil-fork"
             and summary.get("sourceCommit") == commit and summary.get("forkBlock") == fixture["block"]
             and summary.get("forkBlockHash") == fixture["blockHash"]
-            and summary.get("facetCount") == 51 and summary.get("selectorCount") == 358
+            and summary.get("facetCount") == 50 and summary.get("selectorCount") == 353
             and summary.get("mandatoryCases") == len(module.MANDATORY), "Phase 2 rehearsal summary drift")
     require(morpho.get("status") == "pass" and morpho.get("kind") == "local-anvil-later-morpho"
             and morpho.get("sourceCommit") == commit, "later Morpho rehearsal summary drift")
