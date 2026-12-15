@@ -44,7 +44,16 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
         bool premium = keccak256(bytes(e.mode)) == keccak256("premium");
         bool buy = keccak256(bytes(e.mode)) == keccak256("buy");
         require(buy || sell || premium || keccak256(bytes(e.mode)) == keccak256("discount"));
-        e.f = _fixture(vm.envUint("CONVERSION_ASSETS"));
+        e.walletProfile = vm.envOr("CONVERSION_WALLET_PROFILE", string(""));
+        bool roundTrip = bytes(e.walletProfile).length != 0;
+        if (roundTrip) {
+            require(buy && vm.envUint("CONVERSION_ASSETS") == 16, "wallet qualification requires a sixteen-asset buy");
+            bytes32 profile = keccak256(bytes(e.walletProfile));
+            require(
+                profile == keccak256("fresh") || profile == keccak256("established"), "invalid wallet qualification"
+            );
+        }
+        e.f = roundTrip ? _fixture(16, true) : _fixture(vm.envUint("CONVERSION_ASSETS"));
         bool deep = vm.envOr("CONVERSION_ROUTE_HOPS", uint256(1)) == 4;
         if (deep) e.f = _fourHopRoutes(e.f);
         e.positions = _activateStakers(baskets.basket(e.f.basketId).assets);
@@ -67,6 +76,8 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
         if (sell) {
             vm.prank(alice);
             conversionZap.buy(e.f.poolId, e.shares * 3, buyer, _request(e.f, true, false));
+        } else if (roundTrip) {
+            _prepareWalletRoundTrip(e, buyer);
         }
         vm.startPrank(buyer);
         IERC20(e.f.token).approve(address(diamond), type(uint256).max);
@@ -97,11 +108,13 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
     }
 
     function _prefix() private view returns (string memory) {
+        string memory profile = vm.envOr("CONVERSION_WALLET_PROFILE", string(""));
         return string.concat(
             vm.toString(vm.envUint("CONVERSION_ASSETS")),
             "-",
             vm.envString("CONVERSION_MODE"),
-            vm.envOr("CONVERSION_ROUTE_HOPS", uint256(1)) == 4 ? "-4hop" : ""
+            vm.envOr("CONVERSION_ROUTE_HOPS", uint256(1)) == 4 ? "-4hop" : "",
+            bytes(profile).length == 0 ? "" : string.concat("-", profile)
         );
     }
 
@@ -110,7 +123,7 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
         position = IStaticsPosition(address(diamond)).createPosition(alice);
         IERC20(f.token).approve(address(diamond), type(uint256).max);
         IERC20(USDG).approve(address(diamond), type(uint256).max);
-        uint256 basketBudget = IERC20(f.token).balanceOf(alice);
+        uint256 basketBudget = IStaticsBasketToken(f.token).spendableBalanceOf(alice);
         gauge.provideLiquidity(
             position,
             IStaticsRangeGauge.ProvideLiquidityParams(
@@ -129,6 +142,7 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
 
     struct Export {
         string mode;
+        string walletProfile;
         Fixture f;
         uint256[] positions;
         uint256 shares;
@@ -138,10 +152,56 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
         BasketConversionStep[] steps;
     }
 
+    function _prepareWalletRoundTrip(Export memory e, address buyer) private {
+        if (keccak256(bytes(e.walletProfile)) == keccak256("established")) {
+            vm.prank(alice);
+            conversionZap.buy(e.f.poolId, e.shares, buyer, _request(e.f, true, false));
+            (,,, uint40 activation) = IStaticsBasketToken(e.f.token).rewardLedger().walletEligibility(buyer);
+            vm.warp(activation);
+        }
+        address[] memory assets = baskets.basket(e.f.basketId).assets;
+        uint256[] memory proceeds = baskets.quoteRedeem(e.f.basketId, 2 ether);
+        vm.startPrank(alice);
+        baskets.redeem(e.f.basketId, 2 ether, alice, proceeds);
+        for (uint256 i; i < assets.length; ++i) {
+            uint256 funding = proceeds[i] / 2;
+            IERC20(assets[i]).approve(address(diamond), funding);
+            assertEq(holderRewards.fundBasketHolderRewards(e.f.basketId, assets[i], funding), funding);
+        }
+        IERC20(e.f.token).approve(address(diamond), 0.25 ether);
+        assertEq(holderRewards.fundBasketHolderRewards(e.f.basketId, e.f.token, 0.25 ether), 0.25 ether);
+        vm.stopPrank();
+    }
+
+    function _serializeRoundTrip(string memory key, Export memory e) private {
+        uint256 sellShares = e.shares + IERC20(e.f.token).balanceOf(address(uint160(0xE001)));
+        vm.serializeUint(key, "roundTripSellShares", sellShares);
+        BasketConversionRequest memory sell = _request(e.f, false, false);
+        sell.limit = 1;
+        sell.deadline = e.r.deadline;
+        BasketConversionStep[] memory steps = new BasketConversionStep[](1);
+        steps[0] = _step(e.f.key, e.f.token, -int256(sellShares), abi.encode(sell));
+        vm.serializeBytes(
+            key,
+            "roundTripZapSellData",
+            abi.encodeCall(StaticsBasketConversionZap.sell, (e.f.poolId, sellShares, address(uint160(0xE001)), sell))
+        );
+        vm.serializeBytes(
+            key,
+            "roundTripRouterSellData",
+            abi.encodeCall(
+                StaticsBasketConversionRouter.execute,
+                (e.f.poolId, steps, sellShares, BasketConversionBounds(0, 1, 0, e.r.deadline))
+            )
+        );
+    }
+
     function _serialize(Export memory e) private {
         bool sell = keccak256(bytes(e.mode)) == keccak256("sell");
         string memory k = "evaluationFixture";
         vm.serializeString(k, "mode", e.mode);
+        vm.serializeString(k, "walletProfile", e.walletProfile);
+        if (bytes(e.walletProfile).length != 0) _serializeRoundTrip(k, e);
         vm.serializeString(k, "commit", vm.envOr("STATICS_CONVERSION_CANDIDATE", string("development")));
         vm.serializeBytes(k, "hookRuntime", address(conversionHook).code);
         vm.serializeBytes(k, "zapRuntime", address(conversionZap).code);

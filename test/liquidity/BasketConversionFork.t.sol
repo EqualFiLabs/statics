@@ -389,6 +389,11 @@ contract BasketConversionForkTest is BasketConversionForkBase {
                 aa[i], TickMath.minUsableTick(10), TickMath.maxUsableTick(10), 1e13, 1 ether, 1 ether, block.timestamp
             );
         }
+        uint256 spendable = IStaticsBasketToken(s.f.token).spendableBalanceOf(alice);
+        if (spendable < 20 ether) {
+            vm.prank(alice);
+            conversionZap.buy(s.f.poolId, 20 ether - spendable, alice, _request(s.f, true, false));
+        }
         vm.prank(alice);
         (, uint256[] memory nfts) =
             IStaticsBorrowLiquidity(address(diamond)).borrowAndProvideLiquidity(s.f.basketId, 20 ether, p, alice);
