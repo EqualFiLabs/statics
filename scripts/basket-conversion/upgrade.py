@@ -12,9 +12,17 @@ spec = importlib.util.spec_from_file_location("conversion_execution", Path(__fil
 e = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(e)
 ROOT = e.ROOT
-REQUIRED = {"conversion-cut", "create-conversion-market", "zap-buy", "late-buy-bound",
-            "router-buy-retry", "late-sell-bound", "router-prefunded-sell-retry",
-            "late-profit-bound", "conversion-arbitrage-retry", "fund-general-rewards", "fund-general-rewards-repeat"}
+REQUIRED = (
+    "conversion-cut", "prepare-basket", "finalize-basket", "approve-basket-zap",
+    "seed-basket-backing", "create-ordinary-market", "seed-ordinary-liquidity",
+    "create-conversion-market", "zap-buy", "late-buy-bound", "router-buy-retry",
+    "late-sell-bound", "router-prefunded-sell-retry", "late-profit-bound",
+    "conversion-arbitrage-retry", "fund-general-rewards", "fund-general-rewards-repeat",
+)
+SAFE_ACTIONS = {
+    "conversion-cut", "prepare-basket", "finalize-basket", "approve-basket-zap",
+    "create-ordinary-market", "create-conversion-market",
+}
 REJECTED = {"late-buy-bound", "late-sell-bound", "late-profit-bound"}
 
 
@@ -27,12 +35,20 @@ def books(url, f):
     view = json.loads((ROOT / "deployments/robinhood-chain-4663.json").read_text())["contracts"]["stateView"]["address"]
     holders = [f[key] for key in ("buyer", "core", "hook", "zap", "router")]
     tokens = f["assets"] + [f["quote"], f["basket"]]
+    ledger = "0x" + raw(url, f["basket"], "rewardLedger()")[-40:]
     return {
         "supply": e.read(url, f["basket"], "totalSupply()"),
+        "walletEligibility": raw(url, ledger, "walletEligibility(address)", f["buyer"]),
+        "eligibleSupply": e.read(url, ledger, "effectiveEligibleShares()"),
         "basket": raw(url, core, "basket(uint256)", f["basketId"]),
         "pending": raw(url, core, "pendingRewards(uint256,address[])", f["stake"], "[" + ",".join(f["assets"] + [f["quote"]]) + "]"),
         "basketRewards": {
-            asset: raw(url, core, "basketRewardState(uint256,address)", f["basketId"], asset)
+            asset: {
+                "index": raw(url, ledger, "rewardIndexState(address)", asset),
+                "dust": e.read(url, ledger, "treasuryDust(address)", asset),
+                "reserve": e.read(url, core, "basketHolderRewardReserve(uint256,address)", f["basketId"], asset),
+                "earned": e.read(url, core, "basketHolderEarned(uint256,address,address)", f["basketId"], f["buyer"], asset),
+            }
             for asset in f["assets"] + [f["basket"]]
         },
         "tokens": {a: {
@@ -123,15 +139,18 @@ def check_report(directory, commit):
             raise ValueError("conversion upgrade action changed")
         check_case(item)
         labels.append(action["label"])
-    if set(labels) != REQUIRED | {"safe-approval"} or any(labels.count(label) != 1 for label in REQUIRED):
-        raise ValueError("conversion upgrade cases incomplete or duplicated")
-    # The Safe's normal delegatecall batch must reach the verified Diamond cut.
-    cut = json.loads((directory / f"upgrade-{labels.index('conversion-cut')}.json").read_text())
-    diamond_calls = [c for c in cut["calls"] if c.get("to", "").lower() == fixture["core"].lower()]
-    if not any(c.get("type", "").upper() == "DELEGATECALL" and c.get("to", "").lower() == fixture["safeBatch"].lower() for c in cut["calls"]):
-        raise ValueError("conversion upgrade did not execute the Safe batch")
-    if not any(c.get("input", "").startswith("0x1f931c1c") for c in diamond_calls):
-        raise ValueError("Safe batch omits Diamond cut")
+    ordered = tuple(label for label in labels if label not in {"safe-approval", "wallet-approve"})
+    if ordered != REQUIRED or labels.count("wallet-approve") != 3:
+        raise ValueError("conversion upgrade cases incomplete or out of order")
+    for label in SAFE_ACTIONS:
+        item = json.loads((directory / f"upgrade-{labels.index(label)}.json").read_text())
+        diamond_calls = [c for c in item["calls"] if c.get("to", "").lower() == fixture["core"].lower()]
+        if not any(c.get("type", "").upper() == "DELEGATECALL"
+                   and c.get("to", "").lower() == fixture["safeBatch"].lower() for c in item["calls"]):
+            raise ValueError("conversion upgrade did not execute the Safe batch")
+        if not diamond_calls or (label == "conversion-cut" and not any(
+                c.get("input", "").startswith("0x1f931c1c") for c in diamond_calls)):
+            raise ValueError("Safe batch omits Diamond operation")
     return {"cases": len(REQUIRED), "rejections": len(REJECTED), "receipts": len(actions)}
 
 
