@@ -20,7 +20,7 @@ phase-specific one-time initialization.
 - the fresh full-stack launcher concatenates those same four cuts instead of maintaining a second
   handwritten full manifest.
 
-The complete plan contains 403 selectors. CI deploys Phase 1, applies the Safe
+The complete plan contains 438 selectors. CI deploys Phase 1, applies the Safe
 configuration and later timelocked selector batches to the same Diamond, and
 compares every final selector and implementation runtime hash with a
 fresh full deployment. A selector addition or reassignment must therefore update the canonical
@@ -37,7 +37,7 @@ Robinhood manifest, so it cannot create a Diamond that the later handoff cannot 
 
 ## Phase 1: arbitrary hooked pairs and STATICS staking
 
-Phase 1 installs 32 facets and 226 selectors for:
+Phase 1 installs 35 facets and 229 selectors for:
 
 - the Diamond cut, loupe, ownership, and timelocked governance kernel;
 - general Uniswap v4 pools between compatible ERC-20s or native ETH and an ERC-20 using the reusable
@@ -118,34 +118,40 @@ The Safe transfers Diamond ownership to the timelock only afterward. Later publi
 pool creation remains direct and fee-paid; owner-only actions, including permissioned pool creation,
 use the timelock.
 
-## Phase 2: baskets, credit, flash composition, and Genesis integration
+## Phase 2: baskets, conversion, credit, flash composition, and Genesis integration
 
-Phase 2 adds 92 selectors for a cumulative 318 selectors across 44 facets. It installs:
+The production release installs 359 selectors across 51 facets, including
+the conversion facet's six selectors. The basket foundation and conversion
+configuration enter the live Diamond through one governed cut.
+It installs:
 
-- basket creation, mint, redemption, views, rewards, collateral, quarantine, and decommissioning;
+- basket creation, mint, redemption, views, wallet holder rewards, quarantine, and decommissioning;
+- [conversion markets](./basket-conversion.md) for USDG-funded buys and sells of supported unseeded baskets;
 - self-secured borrowing, repayment, extension, recovery, and borrow-to-liquidity;
 - basket and single-asset flash loans and their dedicated callbacks;
 - canonical basket pools, basket launch liquidity, liquidity unwind, and basket fee allocation
   through the Phase 1 liquidity manager; and
 - the Diamond-side Genesis Operator linkage, reward, transition, and recovery surface.
 
-The phase deploys 12 new facet implementations, `StaticsPhaseTwoInit`, and
-`StaticsGenesisIntegrationInit`: 14 contracts total. Remaining
-basket-dependent selectors are added to seven Phase 1 facet addresses; those facets are not
-redeployed merely to expose their deferred selectors. Basket ERC-20s are deployed later per basket,
-not during phase activation.
+For a newly staged Diamond, `DeployStaticsPhases.runPhaseTwo` builds the timelock batch from
+the canonical selector plan and deploys the basket hook, token factory, and conversion
+periphery. For the original deployed Diamond, use the historical Phase 1 verification inputs and
+`PrepareStaticsPublicHookUpgrade.buildCombined` to prepare the owner cut. This cut includes the
+facet replacements required by the release and preserves the existing selector surface.
 
-The Phase 2 timelock batch atomically installs the selector delta and initializes the basket
-creation fee and runtime-configured single-asset flash-loan fee. Genesis
-binding remains a separate ordered handoff because the deployed Genesis system and the new Diamond
-can have different governance authorities. Preparation revalidates the exact expanded Phase 1
-facet runtimes, deployed hook runtime and immutable bindings, installed liquidity-manager runtime
-and four immutable bindings, and the chain-manifest PoolManager, PositionManager, and Permit2
-runtimes and bindings.
+The initializer sets both basket creation and shared pool registration fees to zero for the
+governance-only rollout. This also makes ordinary protocol pool creation owner-only while its
+shared fee remains zero. Governance prepares each basket ERC-20 separately, verifies it,
+finalizes it with zero seed and POL disabled, registers its USDG conversion market and authorizes
+the zap for that basket. Genesis binding remains a separate ordered handoff because the deployed
+Genesis system and the Diamond can have different governance authorities. Preparation verifies
+the earlier runtime bindings and the combined release preflight checks the installed selectors,
+interfaces and USDG-funded round trip.
 
 ## Phase 3: Statics Dollar
 
-Phase 3 adds 58 selectors for a cumulative 376 selectors across 49 facets. It adds Dollar custody,
+Phase 3 adds 58 selectors. The base plan reaches 411 selectors across 55 facets.
+A Diamond with conversion reaches 417 selectors across 56 facets. It adds Dollar custody,
 Risk Share staking and incentives, fee routing, the pairing vault, the Dollar gateway, and series
 migration.
 
@@ -162,7 +168,8 @@ atomically install and initialize the periphery before finalizing the core-to-Di
 
 ## Phase 4: Morpho
 
-Phase 4 adds 27 selectors for the final 403 selectors across 54 facets. It installs the remaining
+Phase 4 adds 27 selectors. The base plan reaches 438 selectors across 60 facets.
+A Diamond with conversion reaches 444 selectors across 61 facets. The phase installs the remaining
 Position portfolio view plus Morpho administration, actions, settlement, recovery, and views.
 
 The phase deploys five Morpho facet implementations and `StaticsPhaseFourInit`: six contracts.
@@ -171,7 +178,7 @@ a Position first uses Morpho. Morpho markets are state in the existing Morpho de
 Statics contracts.
 
 After the selector batch, the existing Morpho ceremony initializes the external Morpho/USDstx
-binding, creates or verifies the approved markets, and registers them through the timelock. Oracle,
+binding, creates or verifies the staked-STATICS market, and registers it through the timelock. Oracle,
 liquidation, market, and account-recovery assumptions remain a distinct Phase 4 audit boundary.
 
 Before preparing the Phase 4 cut, the launcher also revalidates the complete 95-selector Dollar
@@ -201,7 +208,7 @@ replacement cut; later activation scripts fail closed on an unexpected earlier r
 
 ## Audit boundary
 
-Phase 1's deployed review surface remains its 226 reachable selectors, facet paths and shared
+Phase 1's review surface covers its 229 reachable selectors, facet paths and shared
 libraries, Diamond kernel and initializer, timelock, both hooks, permissioned periphery and claims,
 venue controller, public range-gauge accounting and custody, the liquidity manager,
 managed-POL custody and lifecycle, and deployment ceremonies. Each later audit covers its

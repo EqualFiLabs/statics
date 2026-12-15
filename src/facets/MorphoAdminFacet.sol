@@ -17,7 +17,6 @@ import {LibGlobalRewards} from "../libraries/LibGlobalRewards.sol";
 import {LibMorpho} from "../libraries/LibMorpho.sol";
 
 contract MorphoAdminFacet {
-    error InvalidCollateralKind();
     error InvalidCollateralToken(address expected, address actual);
     error InvalidLoanToken(address expected, address actual);
     error InvalidMarketParameters(bytes32 marketId);
@@ -37,25 +36,15 @@ contract MorphoAdminFacet {
         emit IStaticsMorpho.MorphoIntegrationInitialized(morpho_, usdStx_, syncBountyBps_);
     }
 
-    function registerMorphoMarket(
-        MorphoMarketParams calldata params,
-        IStaticsMorpho.CollateralKind kind,
-        uint256 basketId,
-        IStaticsMorpho.MarketMode mode
-    ) external returns (bytes32 id) {
+    function registerMorphoMarket(MorphoMarketParams calldata params, IStaticsMorpho.MarketMode mode)
+        external
+        returns (bytes32 id)
+    {
         LibDiamond.enforceIsContractOwner();
         LibMorpho.MorphoStorage storage ms = LibMorpho.requireInitialized();
-        if (kind == IStaticsMorpho.CollateralKind.None) revert InvalidCollateralKind();
         if (mode == IStaticsMorpho.MarketMode.Disabled) revert LibMorpho.InvalidMarketMode();
         if (params.loanToken != ms.usdStx) revert InvalidLoanToken(ms.usdStx, params.loanToken);
-        address expectedCollateral;
-        if (kind == IStaticsMorpho.CollateralKind.Basket) {
-            expectedCollateral = LibBasket.basketStorage().baskets[basketId].token;
-            if (expectedCollateral == address(0)) revert InvalidCollateralToken(address(0), params.collateralToken);
-        } else {
-            expectedCollateral = LibGlobalRewards.rewardStorage().stakingToken;
-            if (basketId != 0) revert InvalidCollateralKind();
-        }
+        address expectedCollateral = LibGlobalRewards.rewardStorage().stakingToken;
         if (params.collateralToken != expectedCollateral) {
             revert InvalidCollateralToken(expectedCollateral, params.collateralToken);
         }
@@ -67,8 +56,11 @@ contract MorphoAdminFacet {
                 || canonical.oracle != params.oracle || canonical.irm != params.irm || canonical.lltv != params.lltv
                 || IMorphoBlue(ms.morpho).market(MorphoMarketId.wrap(id)).lastUpdate == 0
         ) revert InvalidMarketParameters(id);
-        ms.markets[id] = LibMorpho.MarketConfig(params, kind, mode, basketId, true);
-        emit IStaticsMorpho.MorphoMarketRegistered(id, params.collateralToken, kind, basketId, mode);
+        LibMorpho.MarketConfig storage registered = ms.markets[id];
+        registered.params = params;
+        registered.mode = mode;
+        registered.registered = true;
+        emit IStaticsMorpho.MorphoMarketRegistered(id, params.collateralToken, mode);
     }
 
     function setMorphoMarketMode(bytes32 marketId_, IStaticsMorpho.MarketMode mode) external {

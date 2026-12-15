@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
+// ============================================================================
+//                              STATICS PROTOCOL
+//                         Markets that work for you.
+//                       https://staticsprotocol.com
+//                              EqualFi Labs
+// ============================================================================
 pragma solidity 0.8.33;
 
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
@@ -8,7 +14,6 @@ import {IModularPositionNFT} from "../interfaces/IModularPositionNFT.sol";
 library LibPosition {
     bytes32 internal constant STORAGE_POSITION = keccak256("statics.position.storage.v2");
     bytes32 internal constant DOLLAR_MODULE = keccak256("statics.position.module.dollar");
-    bytes32 internal constant BASKET_MODULE = keccak256("statics.position.module.basket");
     bytes32 internal constant STAKING_MODULE = keccak256("statics.position.module.staking");
     bytes32 internal constant GENESIS_MODULE = keccak256("statics.position.module.genesis");
     bytes32 internal constant MORPHO_MODULE = keccak256("statics.position.module.morpho");
@@ -137,14 +142,6 @@ library LibPosition {
 
     function dollarLegKey(address moduleAuthority, uint256 seriesId) internal pure returns (bytes32) {
         return legKey(moduleAuthority, DOLLAR_MODULE, bytes32(seriesId));
-    }
-
-    function basketLegKey(uint256 basketId) internal view returns (bytes32) {
-        return legKey(BASKET_MODULE, bytes32(basketId));
-    }
-
-    function basketLegKey(address moduleAuthority, uint256 basketId) internal pure returns (bytes32) {
-        return legKey(moduleAuthority, BASKET_MODULE, bytes32(basketId));
     }
 
     function stakingLegKey() internal view returns (bytes32) {

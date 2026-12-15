@@ -24,8 +24,7 @@ struct StaticsProtocolParts {
     address basketMint;
     address basketRedemption;
     address basketView;
-    address basketCollateral;
-    address basketRewards;
+    address basketHolderRewards;
     address globalRewards;
     address swapRewardFunding;
     address publicHookPolicy;
@@ -67,6 +66,7 @@ struct StaticsProtocolParts {
     address genesisNFT;
     address morphoActions;
     address morphoRecovery;
+    address basketConversion;
     address morphoSettlement;
     address morphoAdmin;
     address morphoView;
@@ -121,7 +121,7 @@ library StaticsProtocolPlan {
     }
 
     function phaseTwo(StaticsProtocolParts memory parts) internal pure returns (IDiamondCut.FacetCut[] memory cut) {
-        cut = new IDiamondCut.FacetCut[](23);
+        cut = new IDiamondCut.FacetCut[](parts.basketConversion == address(0) ? 22 : 23);
         cut[0] = _add(parts.governance, StaticsSelectors.phaseTwoGovernance());
         cut[1] = _add(parts.custody, StaticsSelectors.phaseTwoCustody());
         cut[2] = _add(parts.basketAdmin, StaticsSelectors.phaseTwoBasketAdmin());
@@ -134,17 +134,19 @@ library StaticsProtocolPlan {
         cut[9] = _add(parts.basketMint, StaticsSelectors.basketMint());
         cut[10] = _add(parts.basketRedemption, StaticsSelectors.basketRedemption());
         cut[11] = _add(parts.basketView, StaticsSelectors.basketView());
-        cut[12] = _add(parts.basketCollateral, StaticsSelectors.basketCollateral());
-        cut[13] = _add(parts.basketRewards, StaticsSelectors.basketRewards());
-        cut[14] = _add(parts.basketLiquidityLifecycle, StaticsSelectors.basketLiquidityLifecycle());
-        cut[15] = _add(parts.lending, StaticsSelectors.lending());
-        cut[16] = _add(parts.flashLoan, StaticsSelectors.flashLoan());
-        cut[17] = _add(parts.genesisNFT, StaticsSelectors.genesisNFT());
-        cut[18] = _add(parts.borrowLiquidity, StaticsSelectors.borrowLiquidity());
-        cut[19] = _add(parts.basketPreparation, StaticsSelectors.basketPreparation());
-        cut[20] = _add(parts.basketSettlement, StaticsSelectors.basketSettlement());
-        cut[21] = _add(parts.basketMarkets, StaticsSelectors.basketMarkets());
-        cut[22] = _add(parts.basketArbitrageDeployment, StaticsSelectors.basketArbitrageDeployment());
+        cut[12] = _add(parts.basketHolderRewards, StaticsSelectors.basketHolderRewards());
+        cut[13] = _add(parts.basketLiquidityLifecycle, StaticsSelectors.basketLiquidityLifecycle());
+        cut[14] = _add(parts.lending, StaticsSelectors.lending());
+        cut[15] = _add(parts.flashLoan, StaticsSelectors.flashLoan());
+        cut[16] = _add(parts.genesisNFT, StaticsSelectors.genesisNFT());
+        cut[17] = _add(parts.borrowLiquidity, StaticsSelectors.borrowLiquidity());
+        cut[18] = _add(parts.basketPreparation, StaticsSelectors.basketPreparation());
+        cut[19] = _add(parts.basketSettlement, StaticsSelectors.basketSettlement());
+        cut[20] = _add(parts.basketMarkets, StaticsSelectors.basketMarkets());
+        cut[21] = _add(parts.basketArbitrageDeployment, StaticsSelectors.basketArbitrageDeployment());
+        if (parts.basketConversion != address(0)) {
+            cut[22] = _add(parts.basketConversion, StaticsSelectors.basketConversion());
+        }
     }
 
     function phaseThree(StaticsProtocolParts memory parts) internal pure returns (IDiamondCut.FacetCut[] memory cut) {

@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
+// ============================================================================
+//                              STATICS PROTOCOL
+//                         Markets that work for you.
+//                       https://staticsprotocol.com
+//                              EqualFi Labs
+// ============================================================================
 pragma solidity 0.8.33;
 
 /// @notice Explicit exits permanently forfeit backing in owner-marked impaired assets.
@@ -19,12 +25,5 @@ interface IStaticsBasketImpairment {
     function redeemImpaired(uint256 basketId, uint256 shares, address receiver, uint256[] calldata minAmountsOut)
         external
         returns (uint256[] memory amountsOut);
-    function redeemImpairedBasketCollateral(
-        uint256 positionId,
-        uint256 basketId,
-        uint256 shares,
-        address receiver,
-        uint256[] calldata minAmountsOut
-    ) external returns (uint256[] memory amountsOut);
     function quoteRedeemImpaired(uint256 basketId, uint256 shares) external view returns (uint256[] memory amountsOut);
 }
