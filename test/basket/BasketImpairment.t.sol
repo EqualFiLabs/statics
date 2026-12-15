@@ -9,9 +9,8 @@ import {IStaticsBasketStaging} from "../../src/interfaces/IStaticsBasketStaging.
 import {BasketRedemptionFacet} from "../../src/facets/BasketRedemptionFacet.sol";
 import {GovernanceFacet} from "../../src/facets/GovernanceFacet.sol";
 import {LibBasket} from "../../src/libraries/LibBasket.sol";
-import {LibBasketCollateral} from "../../src/libraries/LibBasketCollateral.sol";
 import {LibCustody} from "../../src/libraries/LibCustody.sol";
-import {LibPosition} from "../../src/position/LibPosition.sol";
+import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
 import {LibDiamond} from "../../src/libraries/LibDiamond.sol";
 import {BasketImpairmentTestBase} from "../helpers/BasketImpairmentTestBase.sol";
 
@@ -155,23 +154,17 @@ contract BasketImpairmentTest is BasketImpairmentTestBase {
         assertEq(baskets.vaultBalance(id, address(assetA)), healthyResidual);
     }
 
-    function testPositionExitPreservesAuthorizationAndLoanLocks() public {
-        vm.startPrank(alice);
-        IERC20(token).approve(address(diamond), 10 ether);
-        uint256 position = basketCollateral.createAndDepositBasketCollateral(id, 10 ether, alice);
-        lending.borrow(position, id, 4 ether, alice);
-        vm.stopPrank();
-        uint256 locked = basketCollateral.basketCollateralPosition(position, id).lockedShares;
+    function testImpairedWalletExitCannotConsumeLockedShares() public {
+        vm.prank(alice);
+        (uint256 loanId,) = lending.borrow(id, 4 ether, alice);
+        uint256 locked = lending.loan(loanId).collateralShares;
         _impair();
-        vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(LibPosition.NotPositionOwnerOrApproved.selector, position, bob));
-        impairment.redeemImpairedBasketCollateral(position, id, 1 ether, bob, new uint256[](2));
         vm.prank(alice);
-        vm.expectPartialRevert(LibBasketCollateral.PositionSharesLocked.selector);
-        impairment.redeemImpairedBasketCollateral(position, id, 7 ether, alice, new uint256[](2));
+        vm.expectPartialRevert(StaticsBasketToken.InsufficientSpendableBalance.selector);
+        impairment.redeemImpaired(id, 7 ether, alice, new uint256[](2));
         vm.prank(alice);
-        impairment.redeemImpairedBasketCollateral(position, id, 1 ether, alice, new uint256[](2));
-        assertEq(basketCollateral.basketCollateralPosition(position, id).lockedShares, locked);
+        impairment.redeemImpaired(id, 1 ether, alice, new uint256[](2));
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), locked);
     }
 
     function testFuzzInterleavedBurnsPreserveHealthyBacking(uint256 first) public {

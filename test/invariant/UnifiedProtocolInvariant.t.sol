@@ -35,6 +35,7 @@ import {IStaticsBasketCollateral} from "src/interfaces/IStaticsBasketCollateral.
 import {IStaticsBasketLiquidity} from "src/interfaces/IStaticsBasketLiquidity.sol";
 import {IStaticsBasketRewards} from "src/interfaces/IStaticsBasketRewards.sol";
 import {IStaticsBasketToken} from "src/interfaces/IStaticsBasketToken.sol";
+import {IStaticsBasketRewardLedger} from "src/interfaces/IStaticsBasketRewardLedger.sol";
 import {LibCustody} from "src/libraries/LibCustody.sol";
 import {StaticsBasketRewardLedger} from "src/tokens/StaticsBasketRewardLedger.sol";
 import {IStaticsCustody} from "src/interfaces/IStaticsCustody.sol";
@@ -104,6 +105,7 @@ contract UnifiedProtocolHandler is Test, IERC721Receiver, IERC1155Receiver {
 
     uint256 internal sharedPositionId;
     uint256[] internal activeLoanIds;
+    mapping(uint256 basketId => mapping(address asset => uint256 credit)) public priorPeriodCredit;
 
     bool public crossModuleReservationChanged;
     bool public siblingBasketReservationChanged;
@@ -385,26 +387,38 @@ contract UnifiedProtocolHandler is Test, IERC721Receiver, IERC1155Receiver {
         _observeBasketIsolation(dollarReservationsBefore, siblingBefore, otherAccount);
     }
 
+    function redeemBasketFromWallet(uint256 rawBasket, uint256 rawShares) external {
+        (uint256 basketId,, bytes32 otherAccount) = _basket(rawBasket);
+        uint256 unlocked = _walletSpendable(basketId);
+        if (unlocked == 0) return;
+        bytes32 dollarReservationsBefore = _dollarReservationsHash();
+        bytes32 siblingBefore = _accountReservationsHash(otherAccount);
+        uint256 shares = bound(rawShares, 1, unlocked);
+        try BASKETS.redeem(basketId, shares, address(this), new uint256[](3)) {
+            _recordWalletExit(basketId);
+        } catch {}
+        _observeBasketIsolation(dollarReservationsBefore, siblingBefore, otherAccount);
+    }
+
+    function _walletSpendable(uint256 basketId) private view returns (uint256) {
+        address basketToken = basketId == FIRST_BASKET_ID ? FIRST_BASKET_TOKEN : SECOND_BASKET_TOKEN;
+        return IStaticsBasketToken(basketToken).spendableBalanceOf(address(this));
+    }
+
     function borrowAndLoop(uint256 rawBasket, uint256 rawShares) external {
-        if (sharedPositionId == 0) return;
         (uint256 basketId, uint256 wethBundle, bytes32 otherAccount) = _basket(rawBasket);
-        IStaticsBasketCollateral.BasketCollateralPosition memory current =
-            BASKET_COLLATERAL.basketCollateralPosition(sharedPositionId, basketId);
-        uint256 unlocked = current.depositedShares - current.lockedShares;
+        uint256 unlocked = _walletSpendable(basketId);
         if (unlocked < 1e12) return;
         bytes32 dollarReservationsBefore = _dollarReservationsHash();
         bytes32 siblingBefore = _accountReservationsHash(otherAccount);
         uint256 shares = bound(rawShares, 1e12, unlocked);
 
-        try LENDING.borrow(sharedPositionId, basketId, shares, address(this)) returns (
-            uint256 loanId, uint256[] memory principals
-        ) {
+        try LENDING.borrow(basketId, shares, address(this)) returns (uint256 loanId, uint256[] memory principals) {
             activeLoanIds.push(loanId);
             uint256 nextLayerShares = Math.mulDiv(principals[0], SHARE_SCALE, wethBundle);
             if (nextLayerShares != 0) {
                 uint256[] memory maximums = BASKETS.quoteMint(basketId, nextLayerShares);
-                try BASKET_COLLATERAL.mintBasketCollateral(sharedPositionId, basketId, nextLayerShares, maximums) {}
-                    catch {}
+                try BASKETS.mint(basketId, nextLayerShares, address(this), maximums) {} catch {}
             }
         } catch {}
         _observeBasketIsolation(dollarReservationsBefore, siblingBefore, otherAccount);
@@ -456,8 +470,22 @@ contract UnifiedProtocolHandler is Test, IERC721Receiver, IERC1155Receiver {
         vm.warp(uint256(current.maturity) + RECOVERY_GRACE_PERIOD + 1);
         try LENDING.recover(loanId) {
             _removeLoan(index);
+            _recordWalletExit(current.basketId);
         } catch {}
         _observeBasketIsolation(dollarReservationsBefore, siblingBefore, otherAccount);
+    }
+
+    // The handler is the only eligible wallet. At a full exit all its remaining
+    // rewards belong to closed periods, and the handler never claims them.
+    function _recordWalletExit(uint256 basketId) private {
+        address token = basketId == FIRST_BASKET_ID ? FIRST_BASKET_TOKEN : SECOND_BASKET_TOKEN;
+        if (IERC20(token).balanceOf(address(this)) != 0) return;
+        IStaticsBasketRewardLedger ledger = IStaticsBasketToken(token).rewardLedger();
+        address[] memory assets = BASKETS.basket(basketId).assets;
+        for (uint256 i; i < assets.length; ++i) {
+            priorPeriodCredit[basketId][assets[i]] = ledger.earned(address(this), assets[i]);
+        }
+        priorPeriodCredit[basketId][token] = ledger.earned(address(this), token);
     }
 
     function transferPositionRoundTrip(uint256 rawActor) external {
@@ -761,6 +789,17 @@ contract UnifiedProtocolInvariantTest is StdInvariant, BasketFactoryTestTools {
         invariantEveryModuleReservationEqualsItsInternalBooks();
     }
 
+    function testWalletExitKeepsClosedPeriodCreditsInTheRewardReservation() public {
+        handler.recoverLoan(0);
+        handler.mintBasketToWallet(0, 1 ether);
+        uint256 spendable = IStaticsBasketToken(firstBasketToken).spendableBalanceOf(address(handler));
+        handler.redeemBasketFromWallet(0, spendable);
+
+        assertEq(IERC20(firstBasketToken).balanceOf(address(handler)), 0);
+        assertGt(handler.priorPeriodCredit(firstBasketId, address(senderExtra)), 0);
+        invariantEveryModuleReservationEqualsItsInternalBooks();
+    }
+
     function invariantEveryModuleReservationEqualsItsInternalBooks() public view {
         _assertBasketBooks(firstBasketId, firstBasketToken);
         _assertBasketBooks(secondBasketId, secondBasketToken);
@@ -822,28 +861,28 @@ contract UnifiedProtocolInvariantTest is StdInvariant, BasketFactoryTestTools {
         if (_assertBasketPositionLeg(positionId, secondBasketId)) ++expectedActiveLegs;
         assertEq(positions.activeLegCount(positionId), expectedActiveLegs);
 
-        uint256 firstLocked;
-        uint256 secondLocked;
+        assertEq(positions.positionState(positionId).unresolvedObligationCount, 0);
+    }
+
+    function invariantWalletLocksCoverEachLiveLoan() public view {
+        uint256 firstLocked = 0;
+        uint256 secondLocked = 0;
         uint256 length = handler.loanCount();
-        assertEq(positions.positionState(positionId).unresolvedObligationCount, length);
         for (uint256 i; i < length; ++i) {
             IStaticsLending.LoanView memory current = lending.loan(handler.loanIdAt(i));
-            assertEq(current.positionId, positionId);
-            assertTrue(
-                positions.isLegActive(positionId, LibPosition.basketLegKey(deployment.diamond, current.basketId))
-            );
+            assertEq(current.borrower, address(handler));
             if (current.basketId == firstBasketId) firstLocked += current.collateralShares;
             else secondLocked += current.collateralShares;
         }
-        assertEq(basketCollateral.basketCollateralPosition(positionId, firstBasketId).lockedShares, firstLocked);
-        assertEq(basketCollateral.basketCollateralPosition(positionId, secondBasketId).lockedShares, secondLocked);
+        assertEq(IStaticsBasketToken(firstBasketToken).lockedBalanceOf(address(handler)), firstLocked);
+        assertEq(IStaticsBasketToken(secondBasketToken).lockedBalanceOf(address(handler)), secondLocked);
+        assertGe(IERC20(firstBasketToken).balanceOf(address(handler)), firstLocked);
+        assertGe(IERC20(secondBasketToken).balanceOf(address(handler)), secondLocked);
     }
 
     function invariantRecursiveBorrowingRemainsBoundedAtNinetyFivePercent() public view {
-        uint256 positionId = handler.positionId();
-        if (positionId == 0) return;
-        _assertDebtBound(positionId, firstBasketId, FIRST_WETH_BUNDLE);
-        _assertDebtBound(positionId, secondBasketId, SECOND_WETH_BUNDLE);
+        _assertDebtBound(firstBasketToken, firstBasketId, FIRST_WETH_BUNDLE);
+        _assertDebtBound(secondBasketToken, secondBasketId, SECOND_WETH_BUNDLE);
     }
 
     function _assertCovered(address token) private view {
@@ -881,23 +920,33 @@ contract UnifiedProtocolInvariantTest is StdInvariant, BasketFactoryTestTools {
         bytes32 rewardsAccount = LibCustody.basketHolderRewardAccount(basketId);
         StaticsBasketRewardLedger ledger =
             StaticsBasketRewardLedger(address(IStaticsBasketToken(basketToken).rewardLedger()));
+        uint256 supply = IERC20(basketToken).totalSupply();
         for (uint256 i; i < configured.assets.length; ++i) {
             address asset = configured.assets[i];
             uint256 recorded = baskets.vaultBalance(basketId, asset);
             assertEq(custody.reservedByAccount(account, asset), recorded);
-            _assertHolderRewardBook(ledger, rewardsAccount, asset);
+            assertEq(
+                recorded + lending.outstandingPrincipal(basketId, asset),
+                Math.mulDiv(configured.bundleAmounts[i], supply, 1e18, Math.Rounding.Ceil)
+            );
+            _assertHolderRewardBook(ledger, basketId, rewardsAccount, asset);
         }
-        _assertHolderRewardBook(ledger, rewardsAccount, basketToken);
+        _assertHolderRewardBook(ledger, basketId, rewardsAccount, basketToken);
         assertEq(
             custody.reservedByAccount(account, basketToken) + custody.reservedByAccount(rewardsAccount, basketToken),
             IERC20(basketToken).balanceOf(deployment.diamond)
         );
     }
 
-    function _assertHolderRewardBook(StaticsBasketRewardLedger ledger, bytes32 account, address asset) private view {
-        // This handler never claims wallet rewards or withdraws settled dust.
+    function _assertHolderRewardBook(StaticsBasketRewardLedger ledger, uint256 basketId, bytes32 account, address asset)
+        private
+        view
+    {
         (,, uint256 indexedAmount,) = ledger.rewardIndexState(asset);
-        assertEq(custody.reservedByAccount(account, asset), indexedAmount + ledger.treasuryDust(asset));
+        uint256 closedPeriodCredit = handler.priorPeriodCredit(basketId, asset);
+        assertEq(
+            custody.reservedByAccount(account, asset), indexedAmount + ledger.treasuryDust(asset) + closedPeriodCredit
+        );
     }
 
     function _assertBasketPositionLeg(uint256 positionId, uint256 basketId) private view returns (bool active) {
@@ -908,12 +957,12 @@ contract UnifiedProtocolInvariantTest is StdInvariant, BasketFactoryTestTools {
         if (hasValue) assertTrue(active);
     }
 
-    function _assertDebtBound(uint256 positionId, uint256 basketId, uint256 wethBundle) private view {
-        IStaticsBasketCollateral.BasketCollateralPosition memory current =
-            basketCollateral.basketCollateralPosition(positionId, basketId);
+    function _assertDebtBound(address token, uint256 basketId, uint256 wethBundle) private view {
+        uint256 lockedShares = IStaticsBasketToken(token).lockedBalanceOf(address(handler));
+        uint256 walletShares = IERC20(token).balanceOf(address(handler));
         uint256 wethPrincipal = lending.outstandingPrincipal(basketId, address(weth));
-        uint256 debtShares;
-        uint256 loanCount;
+        uint256 debtShares = 0;
+        uint256 loanCount = 0;
         uint256 length = handler.loanCount();
         for (uint256 i; i < length; ++i) {
             IStaticsLending.LoanView memory opened = lending.loan(handler.loanIdAt(i));
@@ -923,12 +972,8 @@ contract UnifiedProtocolInvariantTest is StdInvariant, BasketFactoryTestTools {
         }
         assertLe(wethPrincipal, Math.mulDiv(wethBundle, debtShares, 1e18));
         uint256 roundingAllowance = loanCount == 0 ? 0 : loanCount - 1;
-        assertLe(
-            debtShares, Math.mulDiv(current.lockedShares, MAX_LTV_BPS, BPS, Math.Rounding.Ceil) + roundingAllowance
-        );
-        assertLe(
-            debtShares, Math.mulDiv(current.depositedShares, MAX_LTV_BPS, BPS, Math.Rounding.Ceil) + roundingAllowance
-        );
+        assertLe(debtShares, Math.mulDiv(lockedShares, MAX_LTV_BPS, BPS, Math.Rounding.Ceil) + roundingAllowance);
+        assertLe(debtShares, Math.mulDiv(walletShares, MAX_LTV_BPS, BPS, Math.Rounding.Ceil) + roundingAllowance);
     }
 
     function _createSharedBasket(

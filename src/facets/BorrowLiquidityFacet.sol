@@ -24,6 +24,7 @@ import {LibBasketMint} from "../libraries/LibBasketMint.sol";
 import {LibCustody} from "../libraries/LibCustody.sol";
 import {LibGovernance} from "../libraries/LibGovernance.sol";
 import {LibLoanOrigination} from "../libraries/LibLoanOrigination.sol";
+import {LibPosition} from "../position/LibPosition.sol";
 import {LibBasketManagerSettlement} from "../libraries/LibBasketManagerSettlement.sol";
 
 contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
@@ -117,11 +118,11 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
         uint256[] memory principals;
         uint256[] memory mintInputs;
         {
+            LibPosition.enforceAuthorized(request.positionId, msg.sender);
             LibLoanOrigination.OriginationRequest memory origination = LibLoanOrigination.OriginationRequest({
-                positionId: request.positionId,
                 basketId: request.basketId,
                 sharesIn: request.sharesIn,
-                operator: msg.sender,
+                borrower: msg.sender,
                 eventReceiver: request.refundRecipient,
                 principalReceiver: address(0)
             });

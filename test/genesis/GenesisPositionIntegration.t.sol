@@ -147,14 +147,14 @@ contract GenesisPositionIntegrationTest is StaticsTestBase {
         GenesisIntegrationInitHarness(address(diamond))
             .initializeGenesisIntegration(
                 LibGenesisIntegration.InitArgs({
-                genesis: address(genesis),
-                vault: address(vault),
-                activationRegistry: address(activationRegistry),
-                feeReceiver: address(feeReceiver),
-                statics: address(stakingAsset),
-                numeraire: address(numeraire),
-                genesisRewardShareBps: 9_000
-            })
+                    genesis: address(genesis),
+                    vault: address(vault),
+                    activationRegistry: address(activationRegistry),
+                    feeReceiver: address(feeReceiver),
+                    statics: address(stakingAsset),
+                    numeraire: address(numeraire),
+                    genesisRewardShareBps: 9_000
+                })
             );
 
         feeReceiver.proposeDistributor(address(diamond));
@@ -547,7 +547,12 @@ contract GenesisPositionIntegrationTest is StaticsTestBase {
         _fundAndApprove(alice, mintInputs[0], mintInputs[1]);
         vm.startPrank(alice);
         basketCollateral.mintBasketCollateral(positionId, basketId, 10 ether, mintInputs);
-        (uint256 loanId,) = lending.borrow(positionId, basketId, 5 ether, alice);
+        vm.stopPrank();
+        mintInputs = baskets.quoteMint(basketId, 5 ether);
+        _fundAndApprove(alice, mintInputs[0], mintInputs[1]);
+        vm.startPrank(alice);
+        baskets.mint(basketId, 5 ether, alice, mintInputs);
+        (uint256 loanId,) = lending.borrow(basketId, 5 ether, alice);
         vm.stopPrank();
 
         vm.warp(epochEnd);

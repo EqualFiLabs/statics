@@ -27,7 +27,7 @@ interface IStaticsLending {
     }
 
     struct LoanView {
-        uint256 positionId;
+        address borrower;
         uint256 basketId;
         uint256 collateralShares;
         uint256 feeShares;
@@ -40,9 +40,8 @@ interface IStaticsLending {
 
     event LoanOriginated(
         uint256 indexed loanId,
-        uint256 indexed positionId,
+        address indexed borrower,
         uint256 indexed basketId,
-        address operator,
         address receiver,
         uint256 sharesIn,
         uint256 feeShares,
@@ -54,12 +53,12 @@ interface IStaticsLending {
     event LoanImpairedPrincipalWrittenOff(
         uint256 indexed loanId, uint256 indexed basketId, address indexed asset, uint256 principal
     );
-    event LoanRepaid(uint256 indexed loanId, uint256 indexed positionId, address indexed payer);
+    event LoanRepaid(uint256 indexed loanId, address indexed borrower, address indexed payer);
     event LoanExtended(uint256 indexed loanId, uint40 maturity);
     event LoanExtensionFeePaid(uint256 indexed loanId, address indexed asset, uint256 requiredFee, uint256 receivedFee);
     event LoanRecovered(
         uint256 indexed loanId,
-        uint256 indexed positionId,
+        address indexed borrower,
         address indexed caller,
         uint256 burnedShares,
         uint256 unlockedShares
@@ -72,7 +71,7 @@ interface IStaticsLending {
         uint256 protocolAmount
     );
 
-    function borrow(uint256 positionId, uint256 basketId, uint256 sharesIn, address receiver)
+    function borrow(uint256 basketId, uint256 sharesIn, address receiver)
         external
         returns (uint256 loanId, uint256[] memory principals);
     function repay(uint256 loanId) external;

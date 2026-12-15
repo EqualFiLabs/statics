@@ -179,7 +179,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         assertEq(IERC20(AAPL).balanceOf(alice), looseBacking);
         assertEq(IERC20(s.f.token).balanceOf(alice), looseShares);
         assertEq(gauge.previewLpRewards(s.position, s.pools[0]).amounts[1], q);
-        assertEq(lending.loan(s.loanId).positionId, s.position);
+        assertEq(lending.loan(s.loanId).borrower, alice);
         _assertClaimAuthority(s);
         for (uint256 i; i < 2; ++i) {
             vm.prank(alice);
