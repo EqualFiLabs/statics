@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: BUSL-1.1
+// ============================================================================
+//                              STATICS PROTOCOL
+//                         Markets that work for you.
+//                       https://staticsprotocol.com
+//                              EqualFi Labs
+// ============================================================================
 pragma solidity 0.8.33;
 
 import {TransientSlot} from "@openzeppelin/contracts/utils/TransientSlot.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
+import {IStaticsBasketRewardLedger} from "../interfaces/IStaticsBasketRewardLedger.sol";
 import {IStaticsBasketToken} from "../interfaces/IStaticsBasketToken.sol";
 import {IStaticsBasket} from "../interfaces/IStaticsBasket.sol";
 import {IStaticsBasketAdmin} from "../interfaces/IStaticsBasketAdmin.sol";
@@ -28,8 +35,11 @@ contract StaticsBasketToken is ERC20, ERC20Permit, IStaticsBasketToken {
     // forge-lint: disable-next-line(screaming-snake-case-immutable)
     IPoolManager public immutable poolManager;
 
+    IStaticsBasketRewardLedger public override rewardLedger;
+
     error OnlyProtocol(address caller);
     error InvalidSettlementAuthority(address authority);
+    error InvalidRewardLedger(address ledger);
     error TransferNotAuthorized(address from, address to, uint256 amount);
     error AuthorizationAlreadyPending(address from, address to, uint256 amount);
     error PoolManagerLocked();
@@ -50,6 +60,16 @@ contract StaticsBasketToken is ERC20, ERC20Permit, IStaticsBasketToken {
     modifier onlyProtocol() {
         if (msg.sender != protocol) revert OnlyProtocol(msg.sender);
         _;
+    }
+
+    /// @dev The Diamond binds the factory-created ledger atomically before the first mint.
+    function bindRewardLedger(IStaticsBasketRewardLedger ledger, bytes32 terms) external onlyProtocol {
+        if (
+            address(rewardLedger) != address(0) || totalSupply() != 0 || address(ledger).code.length == 0
+                || ledger.basketToken() != address(this) || ledger.protocol() != protocol
+                || ledger.poolManager() != address(poolManager) || ledger.rewardTermsHash() != terms
+        ) revert InvalidRewardLedger(address(ledger));
+        rewardLedger = ledger;
     }
 
     function mint(address receiver, uint256 shares) external onlyProtocol {
@@ -124,6 +144,13 @@ contract StaticsBasketToken is ERC20, ERC20Permit, IStaticsBasketToken {
                     revert TransferNotAuthorized(from, to, amount);
                 }
             }
+        }
+        IStaticsBasketRewardLedger ledger = rewardLedger;
+        if (address(ledger) != address(0) && amount != 0 && from != to) {
+            uint256 fromBalance = from == address(0) ? 0 : balanceOf(from);
+            if (from != address(0) && amount > fromBalance) revert ERC20InsufficientBalance(from, fromBalance, amount);
+            uint256 toBalance = to == address(0) ? 0 : balanceOf(to);
+            ledger.onBalanceChange(from, to, amount, fromBalance, toBalance);
         }
         super._update(from, to, amount);
     }
