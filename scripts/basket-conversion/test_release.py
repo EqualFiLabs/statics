@@ -90,9 +90,12 @@ class ConversionEvidenceGateTest(unittest.TestCase):
                         test = command[command.index("--match-test") + 1].removeprefix("^")
                         log.write(f"[PASS] {test}()\n")
 
-                with patch.object(r.base, "run_logged", side_effect=passing_log) as run, patch.object(r, "check_upgrade", return_value={}):
+                with (patch.object(r.base, "run_logged", side_effect=passing_log) as run,
+                      patch.object(r, "check_upgrade", return_value={}),
+                      patch.object(r, "check_wallet_roundtrips", return_value={"receipts": 12})):
                     report = r.qualify(second, "candidate")
-                self.assertEqual(run.call_count, 6)
+                self.assertEqual(run.call_count, 7)
+                self.assertEqual(report["walletRoundTrips"]["receipts"], 12)
                 self.assertIn("^testFreshStagedPhaseTwoInstallsConversionAndBasketFactory", run.call_args_list[0].args[0])
                 self.assertIn("^testCombinedPhaseTwoCutFirstBuyAndSellWithoutSeed", run.call_args_list[1].args[0])
                 self.assertEqual(report["evidenceDirectory"], "conversion")
@@ -115,6 +118,19 @@ class ConversionEvidenceGateTest(unittest.TestCase):
             report["results"].append(report["results"][0])
             with self.assertRaisesRegex(ValueError, "duplicated"):
                 self.check(report, directory)
+
+    def test_wallet_round_trip_cannot_omit_the_established_profile(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            report = self.report()
+            report.update(walletRoundTrips=True, routeHops=4,
+                          sourceSha256={str(p.relative_to(r.ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
+                                        for p in (r.ROOT / "src").rglob("*.sol")},
+                          results=[dict(case=f"wallet-fresh-{path}-{direction}")
+                                   for path in ("hook", "zap") for direction in ("buy", "sell", "claim")])
+            (directory / "manifest.json").write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "matrix is incomplete"):
+                r.check_wallet_roundtrips(directory, "candidate", directory)
 
     def test_wrong_candidate_and_fork_are_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
