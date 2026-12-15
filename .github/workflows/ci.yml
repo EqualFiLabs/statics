@@ -238,7 +238,11 @@ jobs:
       - name: Check diff whitespace
         run: git diff --check
       - name: Test fork rehearsal evidence guards
-        run: python3 -m unittest discover -s test/rehearsal -v
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/rehearsal-venv"
+          "$RUNNER_TEMP/rehearsal-venv/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: pycryptodome==3.23.0
+          "$RUNNER_TEMP/rehearsal-venv/bin/python" -m unittest discover -s test/rehearsal -v
       - name: Check repository independence
         run: python3 test/scripts/test_repository_independence.py
       - name: Test conversion evidence gate
