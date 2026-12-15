@@ -269,7 +269,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         morphoApi.deployMorphoCollateral(positionId, marketId, 5 ether);
         (address account,) = morphoApi.morphoAccount(positionId);
 
-        deal(token, bob, 2 ether);
+        _mintBobWalletShares(basketId, 2 ether);
         vm.startPrank(bob);
         IERC20(token).approve(address(morphoBlue), 2 ether);
         morphoBlue.supplyCollateral(morphoApi.morphoMarket(marketId).params, 2 ether, account, "");
@@ -315,7 +315,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         vm.prank(alice);
         morphoApi.deployMorphoCollateral(positionId, marketId, 5 ether);
         (address account,) = morphoApi.morphoAccount(positionId);
-        deal(token, bob, 1 ether);
+        _mintBobWalletShares(basketId, 1 ether);
         vm.startPrank(bob);
         IERC20(token).approve(address(morphoBlue), 1 ether);
         morphoBlue.supplyCollateral(morphoApi.morphoMarket(marketId).params, 1 ether, account, "");
@@ -342,7 +342,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         vm.stopPrank();
 
         (address account,) = morphoApi.morphoAccount(positionId);
-        deal(token, bob, 1 ether);
+        _mintBobWalletShares(basketId, 1 ether);
         vm.startPrank(bob);
         IERC20(token).approve(address(morphoBlue), 1 ether);
         morphoBlue.supplyCollateral(morphoApi.morphoMarket(marketId).params, 1 ether, account, "");
@@ -431,7 +431,7 @@ contract MorphoCollateralTest is StaticsTestBase {
             untrackedMarketId
         );
 
-        deal(token, bob, 1 ether);
+        _mintBobWalletShares(basketId, 1 ether);
         vm.startPrank(bob);
         IERC20(token).approve(address(morphoBlue), 1 ether);
         morphoBlue.supplyCollateral(untrackedParams, 1 ether, account, "");
@@ -841,7 +841,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         scenario.closedStateNonce = IModularPositionNFT(address(diamond)).positionState(scenario.positionId).stateNonce;
         _assertClosedMorphoTrackingInactive(scenario, 0);
 
-        deal(collateralToken, bob, redeposited);
+        _mintBobWalletShares(basketId, redeposited);
         vm.startPrank(bob);
         IERC20(collateralToken).approve(address(morphoBlue), redeposited);
         morphoBlue.supplyCollateral(morphoApi.morphoMarket(scenario.marketId).params, redeposited, scenario.account, "");
@@ -874,6 +874,13 @@ contract MorphoCollateralTest is StaticsTestBase {
         assertEq(market.untrackedSurplus, expectedActualCollateral);
         assertEq(market.borrowShares, 0);
         assertFalse(market.debtActive);
+    }
+
+    function _mintBobWalletShares(uint256 basketId, uint256 shares) private {
+        uint256[] memory quote = baskets.quoteMint(basketId, shares);
+        _fundAndApprove(bob, quote[0], quote[1]);
+        vm.prank(bob);
+        baskets.mint(basketId, shares, bob, quote);
     }
 
     function _accrueBasketReward(uint256 basketId, uint256 amount) private {
