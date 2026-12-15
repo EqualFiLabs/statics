@@ -6,8 +6,10 @@ import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 
 import {IStaticsBasketLiquidity} from "../../src/interfaces/IStaticsBasketLiquidity.sol";
+import {IStaticsPublicHookPolicy} from "../../src/interfaces/IStaticsPublicHookPolicy.sol";
 import {StaticsLiquidityManager} from "../../src/liquidity/StaticsLiquidityManager.sol";
 import {StaticsSwapFeeHook} from "../../src/liquidity/StaticsSwapFeeHook.sol";
+import {DeployBasketConversion} from "../libraries/DeployBasketConversion.sol";
 import {DeployStaticsDollar, StaticsDollarLocalConfig, StaticsDollarStackDeployment} from "./DeployStaticsDollar.s.sol";
 
 /// @notice Complete local-only Statics deployment for browser and integration rehearsals.
@@ -65,6 +67,7 @@ contract DeployLocalStaticsWithLiquidity is DeployStaticsDollar {
 
         IStaticsBasketLiquidity(deployment.diamond).installCanonicalPoolIntegration(poolManager, hook);
         IStaticsBasketLiquidity(deployment.diamond).installLiquidityManager(address(liquidityManager));
+        _installBasketLiquidity(deployment.diamond, IPoolManager(poolManager), deployment.weth);
 
         deployment.poolManager = poolManager;
         deployment.positionManager = positionManager;
@@ -73,6 +76,12 @@ contract DeployLocalStaticsWithLiquidity is DeployStaticsDollar {
         deployment.liquidityManager = address(liquidityManager);
         deployment.stateView = stateView;
         return deployment;
+    }
+
+    function _installBasketLiquidity(address diamond, IPoolManager poolManager, address weth) private {
+        (address basketHook, address basketFactory) =
+            DeployBasketConversion.deployBasketLiquidity(diamond, poolManager, weth, FOUNDRY_CREATE2_DEPLOYER);
+        IStaticsPublicHookPolicy(diamond).installBasketHook(basketHook, basketFactory);
     }
 
     function _deployHook(address poolManager, address diamond, address weth) private returns (address hook) {
