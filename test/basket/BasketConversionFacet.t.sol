@@ -33,6 +33,9 @@ contract BasketConversionFacetTest is StaticsTestBase {
         // A minimal initialization callback isolates facet registration from conversion execution.
         address hook = address(0x12000);
         vm.etch(hook, type(ConversionRegistrationHook).runtimeCode);
+        // The registry commits deployed adapter addresses even when this test never calls them.
+        vm.etch(address(0x123), hex"00");
+        vm.etch(address(0x456), hex"00");
         BasketConversionFacet implementation = new BasketConversionFacet(hook, address(0x123), address(0x456), pm);
         IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](1);
         cut[0] = IDiamondCut.FacetCut(
