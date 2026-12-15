@@ -18,7 +18,6 @@ abstract contract BorrowLiquidityTestBase is CanonicalPoolTestBase {
     IStaticsBorrowLiquidity internal borrowLiquidity;
     uint256 internal basketId;
     address internal basketToken;
-    uint256 internal basketPositionId;
     address[] internal basketAssets;
 
     function setUp() public virtual override {
@@ -83,7 +82,7 @@ abstract contract BorrowLiquidityTestBase is CanonicalPoolTestBase {
             MockERC20(assets[i]).mint(alice, quote[i]);
             IERC20(assets[i]).approve(address(diamond), type(uint256).max);
         }
-        (basketPositionId,) = basketCollateral.createAndMintBasketCollateral(basketId, 100 ether, alice, quote);
+        baskets.mint(basketId, 100 ether, alice, quote);
         vm.stopPrank();
     }
 

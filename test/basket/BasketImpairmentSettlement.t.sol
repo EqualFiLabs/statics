@@ -7,20 +7,18 @@ import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {IStaticsBasketLiquidity} from "../../src/interfaces/IStaticsBasketLiquidity.sol";
 import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.sol";
 import {LendingFacet} from "../../src/facets/LendingFacet.sol";
+import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
 import {LibCustody} from "../../src/libraries/LibCustody.sol";
 import {BasketImpairmentTestBase} from "../helpers/BasketImpairmentTestBase.sol";
 
 contract BasketImpairmentSettlementTest is BasketImpairmentTestBase {
-    function _borrow() private returns (uint256 position, uint256 loanId) {
-        vm.startPrank(alice);
-        IERC20(token).approve(address(diamond), 10 ether);
-        position = basketCollateral.createAndDepositBasketCollateral(id, 10 ether, alice);
-        (loanId,) = lending.borrow(position, id, 4 ether, alice);
-        vm.stopPrank();
+    function _borrow() private returns (uint256 loanId) {
+        vm.prank(alice);
+        (loanId,) = lending.borrow(id, 4 ether, alice);
     }
 
     function testRepaymentWritesOffOnlyImpairedPrincipalAndAllowsExit() public {
-        (uint256 position, uint256 loanId) = _borrow();
+        uint256 loanId = _borrow();
         IStaticsLending.LoanView memory loan = lending.loan(loanId);
         uint256 residual = baskets.vaultBalance(id, address(bad));
         uint256 reserved = custody.globalReservedByToken(address(bad));
@@ -35,15 +33,15 @@ contract BasketImpairmentSettlementTest is BasketImpairmentTestBase {
         assertEq(lending.outstandingPrincipal(id, address(bad)), 0);
         assertEq(baskets.vaultBalance(id, address(bad)), residual);
         assertEq(custody.globalReservedByToken(address(bad)), reserved);
-        assertEq(basketCollateral.basketCollateralPosition(position, id).lockedShares, 0);
-        uint256 shares = basketCollateral.basketCollateralPosition(position, id).depositedShares;
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 0);
+        uint256 shares = IERC20(token).balanceOf(alice);
         vm.prank(alice);
-        impairment.redeemImpairedBasketCollateral(position, id, shares, alice, new uint256[](2));
-        assertEq(basketCollateral.basketCollateralPosition(position, id).depositedShares, 0);
+        impairment.redeemImpaired(id, shares, alice, new uint256[](2));
+        assertEq(IERC20(token).balanceOf(alice), 0);
     }
 
     function testMissingHealthyRepaymentRollsBackWriteOffAndLocks() public {
-        (uint256 position, uint256 loanId) = _borrow();
+        uint256 loanId = _borrow();
         IStaticsLending.LoanView memory loan = lending.loan(loanId);
         _impair();
         vm.startPrank(alice);
@@ -59,11 +57,11 @@ contract BasketImpairmentSettlementTest is BasketImpairmentTestBase {
         lending.repay(loanId);
         vm.stopPrank();
         assertEq(lending.outstandingPrincipal(id, address(bad)), loan.principals[1]);
-        assertEq(basketCollateral.basketCollateralPosition(position, id).lockedShares, loan.collateralShares);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), loan.collateralShares);
     }
 
     function testLaterRepaymentFailureRollsBackEarlierPrincipalWriteOff() public {
-        (uint256 position, uint256 loanId) = _borrow();
+        uint256 loanId = _borrow();
         IStaticsLending.LoanView memory loan = lending.loan(loanId);
         uint256 vault = baskets.vaultBalance(id, address(assetA));
         uint256 reserved = custody.globalReservedByToken(address(assetA));
@@ -87,17 +85,17 @@ contract BasketImpairmentSettlementTest is BasketImpairmentTestBase {
         assertEq(lending.outstandingPrincipal(id, address(bad)), loan.principals[1]);
         assertEq(baskets.vaultBalance(id, address(assetA)), vault);
         assertEq(custody.globalReservedByToken(address(assetA)), reserved);
-        assertEq(basketCollateral.basketCollateralPosition(position, id).lockedShares, loan.collateralShares);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), loan.collateralShares);
         vm.prank(alice);
         bad.approve(address(diamond), loan.principals[1]);
         vm.prank(alice);
         lending.repay(loanId);
         assertEq(lending.outstandingPrincipal(id, address(assetA)), 0);
-        assertEq(basketCollateral.basketCollateralPosition(position, id).lockedShares, 0);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 0);
     }
 
     function testRecoveryPreservesTimingAndHealthyPenaltyWithoutImpairedCalls() public {
-        (uint256 position, uint256 loanId) = _borrow();
+        uint256 loanId = _borrow();
         IStaticsLending.LoanView memory loan = lending.loan(loanId);
         uint256 residual = baskets.vaultBalance(id, address(bad));
         uint256 reserved = custody.globalReservedByToken(address(bad));
@@ -121,35 +119,33 @@ contract BasketImpairmentSettlementTest is BasketImpairmentTestBase {
         assertEq(lending.outstandingPrincipal(id, address(assetA)), 0);
         assertEq(baskets.vaultBalance(id, address(bad)), residual);
         assertEq(custody.globalReservedByToken(address(bad)), reserved);
-        assertEq(basketCollateral.basketCollateralPosition(position, id).lockedShares, 0);
-        assertEq(
-            basketCollateral.basketCollateralPosition(position, id).depositedShares,
-            10 ether - loan.feeShares - quote.burnShares
-        );
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 0);
+        assertEq(IERC20(token).balanceOf(alice), 10 ether - loan.feeShares - quote.burnShares);
     }
 
     function testAllImpairedLoanCanCloseWithoutTokenTransfers() public {
-        (uint256 position, uint256 loanId) = _borrow();
+        uint256 loanId = _borrow();
         _impair();
         impairment.markBasketAssetImpaired(id, address(assetA));
         vm.prank(bob);
         lending.repay(loanId);
         assertEq(lending.outstandingPrincipal(id, address(assetA)), 0);
         assertEq(lending.outstandingPrincipal(id, address(bad)), 0);
-        assertEq(basketCollateral.basketCollateralPosition(position, id).lockedShares, 0);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 0);
     }
 
     function testClosingOneLoanPreservesOtherLoanPrincipal() public {
-        (, uint256 first) = _borrow();
+        uint256 first = _borrow();
         IStaticsLending.LoanView memory loan = lending.loan(first);
         _mintTestShares(id, 10 ether);
-        (, uint256 second) = _borrow();
+        uint256 second = _borrow();
         _impair();
         vm.prank(alice);
         lending.repay(first);
         assertEq(lending.outstandingPrincipal(id, address(assetA)), loan.principals[0]);
         assertEq(lending.outstandingPrincipal(id, address(bad)), loan.principals[1]);
         assertEq(lending.loan(second).principals[1], loan.principals[1]);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), lending.loan(second).collateralShares);
     }
 
     function testHealthyPoolUnwindBurnsPolWithoutTouchingImpairedBacking() public {

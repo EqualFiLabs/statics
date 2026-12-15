@@ -13,6 +13,7 @@ import {IStaticsGovernance} from "../../src/interfaces/IStaticsGovernance.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsBasketAdmin} from "../../src/interfaces/IStaticsBasketAdmin.sol";
 import {IStaticsBasketCollateral} from "../../src/interfaces/IStaticsBasketCollateral.sol";
+import {IStaticsBasketHolderRewards} from "../../src/interfaces/IStaticsBasketHolderRewards.sol";
 import {IStaticsBasketRewards} from "../../src/interfaces/IStaticsBasketRewards.sol";
 import {IStaticsGlobalRewards} from "../../src/interfaces/IStaticsGlobalRewards.sol";
 import {IStaticsSwapFeeHook} from "../../src/interfaces/IStaticsSwapFeeHook.sol";
@@ -170,6 +171,7 @@ abstract contract StaticsTestBase is BasketFactoryTestTools {
     IStaticsBasketAdmin internal basketAdmin;
     IStaticsBasketCollateral internal basketCollateral;
     IStaticsBasketRewards internal basketRewards;
+    IStaticsBasketHolderRewards internal holderRewards;
     IStaticsGlobalRewards internal globalRewards;
     IStaticsBasketLiquidity internal basketLiquidity;
     IStaticsCustody internal custody;
@@ -197,6 +199,7 @@ abstract contract StaticsTestBase is BasketFactoryTestTools {
         basketAdmin = IStaticsBasketAdmin(address(diamond));
         basketCollateral = IStaticsBasketCollateral(address(diamond));
         basketRewards = IStaticsBasketRewards(address(diamond));
+        holderRewards = IStaticsBasketHolderRewards(address(diamond));
         globalRewards = IStaticsGlobalRewards(address(diamond));
         basketLiquidity = IStaticsBasketLiquidity(address(diamond));
         custody = IStaticsCustody(address(diamond));

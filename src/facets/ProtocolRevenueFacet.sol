@@ -13,7 +13,7 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {IStaticsProtocolPools} from "../interfaces/IStaticsProtocolPools.sol";
 import {IStaticsProtocolRevenue} from "../interfaces/IStaticsProtocolRevenue.sol";
 import {IStaticsPermissionedPools} from "../interfaces/IStaticsPermissionedPools.sol";
-import {LibBasketRewards} from "../libraries/LibBasketRewards.sol";
+import {LibBasketHolderRewards} from "../libraries/LibBasketHolderRewards.sol";
 import {LibCustody} from "../libraries/LibCustody.sol";
 import {LibProtocolPools} from "../libraries/LibProtocolPools.sol";
 import {LibProtocolRevenue} from "../libraries/LibProtocolRevenue.sol";
@@ -21,8 +21,8 @@ import {LibPermissionedPools} from "../libraries/LibPermissionedPools.sol";
 
 /// @notice Hook-only protocol swap-fee routing and pull-based creator revenue claims. The complete
 /// non-POL distribution is pulled from the hook and reserved once under the shared fee account. Creator
-/// credit is one liability within that reservation, tracked separately from basket-staker,
-/// Statics-staker, and treasury liabilities.
+/// credit is one liability within that reservation, alongside Statics-staker and treasury liabilities.
+/// Basket holder fees move to the corresponding basket's reward reservation.
 contract ProtocolRevenueFacet is IStaticsProtocolRevenue, ReentrancyGuard {
     using PoolIdLibrary for PoolKey;
 
@@ -159,7 +159,7 @@ contract ProtocolRevenueFacet is IStaticsProtocolRevenue, ReentrancyGuard {
     function canAccrueBasketRewards(PoolId poolId) external view returns (bool eligible) {
         (IStaticsProtocolPools.ProtocolPoolKind kind,, uint256 basketId,) = LibProtocolPools.resolve(poolId);
         if (kind != IStaticsProtocolPools.ProtocolPoolKind.BasketCanonical) return false;
-        return LibBasketRewards.canAccrue(basketId);
+        return LibBasketHolderRewards.ledgerFor(basketId).effectiveEligibleShares() != 0;
     }
 
     function protocolPolFundingConfig(PoolId poolId)

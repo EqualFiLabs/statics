@@ -30,7 +30,9 @@ contract ModularPublicHooksTest is RangeGaugeFeatureTestBase {
         pools.setProtocolPoolFeeRate(first, IStaticsProtocolPools.PoolSwapFeeRate(800, 900));
         assertEq(pools.protocolPoolFeeRate(first).inputFeePips, 800);
         assertEq(pools.protocolPoolFeeRate(second).inputFeePips, 2_500);
-        assertFalse(IStaticsBasketSettlement(address(diamond)).canAccrueBasketCurrencyRewards(first, address(assetA)));
+        assertFalse(
+            IStaticsBasketSettlement(address(diamond)).canAccrueBasketCurrencyRewards(first, address(assetA), 1)
+        );
     }
 
     function testGeneralCreationRejectsPoolAlreadyRegisteredInDeployedHook() public {

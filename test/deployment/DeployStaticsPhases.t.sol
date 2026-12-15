@@ -27,7 +27,16 @@ import {IERC173} from "../../src/interfaces/IERC173.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsBasketPreparation} from "../../src/interfaces/IStaticsBasketPreparation.sol";
 import {IStaticsBasketStaging} from "../../src/interfaces/IStaticsBasketStaging.sol";
+import {IStaticsBasketCollateral} from "../../src/interfaces/IStaticsBasketCollateral.sol";
+import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
+import {IStaticsBasketHolderRewards} from "../../src/interfaces/IStaticsBasketHolderRewards.sol";
+import {IStaticsBasketRewards} from "../../src/interfaces/IStaticsBasketRewards.sol";
+import {IStaticsBasketSettlement} from "../../src/interfaces/IStaticsBasketSettlement.sol";
+import {IStaticsBorrowLiquidity} from "../../src/interfaces/IStaticsBorrowLiquidity.sol";
+import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
+import {IStaticsPosition} from "../../src/interfaces/IStaticsPosition.sol";
 import {IStaticsBasketAdmin} from "../../src/interfaces/IStaticsBasketAdmin.sol";
+import {IStaticsBasketConversion} from "../../src/interfaces/IStaticsBasketConversion.sol";
 import {IStaticsBasketLiquidity} from "../../src/interfaces/IStaticsBasketLiquidity.sol";
 import {IStaticsCustody} from "../../src/interfaces/IStaticsCustody.sol";
 import {IStaticsFlashLoan} from "../../src/interfaces/IStaticsFlashLoan.sol";
@@ -37,6 +46,8 @@ import {IStaticsGovernance} from "../../src/interfaces/IStaticsGovernance.sol";
 import {IStaticsMorpho} from "../../src/interfaces/IStaticsMorpho.sol";
 import {IStaticsPositionPortfolio} from "../../src/interfaces/IStaticsPositionPortfolio.sol";
 import {IStaticsPermissionedPools} from "../../src/interfaces/IStaticsPermissionedPools.sol";
+import {IStaticsPublicHookPolicy} from "../../src/interfaces/IStaticsPublicHookPolicy.sol";
+import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.sol";
 import {IStaticsRangeGauge} from "../../src/interfaces/IStaticsRangeGauge.sol";
 import {IStaticsRewardPolicy} from "../../src/interfaces/IStaticsRewardPolicy.sol";
 import {StaticsTimelock} from "../../src/governance/StaticsTimelock.sol";
@@ -98,9 +109,9 @@ contract StagedQuoterMock {
 
 contract DeployStaticsPhasesTest is Test {
     uint256 private constant PHASE_ONE_SELECTORS = 229;
-    uint256 private constant PHASE_TWO_SELECTORS = 358;
-    uint256 private constant PHASE_THREE_SELECTORS = 416;
-    uint256 private constant PHASE_FOUR_SELECTORS = 443;
+    uint256 private constant PHASE_TWO_SELECTORS = 367;
+    uint256 private constant PHASE_THREE_SELECTORS = 425;
+    uint256 private constant PHASE_FOUR_SELECTORS = 452;
     bytes32 private constant PHASE_STORAGE_POSITION = keccak256("statics.storage.deployment.phases.v1");
 
     struct Fixture {
@@ -137,6 +148,77 @@ contract DeployStaticsPhasesTest is Test {
         for (uint256 i = 1; i < selectors.length; ++i) {
             assertNotEq(selectors[i - 1], selectors[i], "selector assigned to multiple phases");
         }
+    }
+
+    function testFreshStagedPhaseTwoInstallsConversionAndBasketFactory() public {
+        vm.pauseGasMetering();
+        string memory createX = vm.readFile("test/fixtures/createx-v1.json");
+        vm.etch(vm.parseJsonAddress(createX, ".address"), vm.parseJsonBytes(createX, ".runtime"));
+        Fixture memory fixture = _phaseOneFixture();
+        address diamond = fixture.phaseOne.diamond;
+        address[3] memory sharedPositionFacets = _sharedPositionFacets(diamond);
+        for (uint256 i; i < sharedPositionFacets.length; ++i) {
+            assertNotEq(sharedPositionFacets[i], address(0));
+        }
+        assertGt(IStaticsProtocolPools(diamond).poolCreationFee(), 0);
+        DeployStaticsPhases.PhaseTwoConfig memory config = _phaseTwoConfig(fixture, 0);
+        PhaseTwoDeployment memory phaseTwo =
+            fixture.phases.deployPhaseTwoWithConversion(config, address(fixture.phases));
+        vm.resumeGasMetering();
+        (address[] memory targets, uint256[] memory values, bytes[] memory payloads) =
+            fixture.phases.buildPhaseTwoBatch(diamond, phaseTwo, config);
+        assertEq(targets.length, 1);
+        _executeThroughTimelock(fixture.timelock, targets, values, payloads, keccak256("combined phase two"));
+
+        _assertManifest(diamond, 52, PHASE_TWO_SELECTORS + 6);
+        _assertBasketMovementSelectorRouting(IDiamondLoupe(diamond), phaseTwo.parts);
+        assertEq(keccak256(abi.encode(_sharedPositionFacets(diamond))), keccak256(abi.encode(sharedPositionFacets)));
+        assertEq(IStaticsBasketAdmin(diamond).creationFee(), 0);
+        assertEq(IStaticsProtocolPools(diamond).poolCreationFee(), 0);
+        assertTrue(IERC165(diamond).supportsInterface(type(IStaticsBasketConversion).interfaceId));
+        assertTrue(IERC165(diamond).supportsInterface(type(IStaticsBasketHolderRewards).interfaceId));
+        IStaticsBasketConversion.Configuration memory installed =
+            IStaticsBasketConversion(diamond).basketConversionConfiguration();
+        assertEq(keccak256(abi.encode(installed)), keccak256(abi.encode(phaseTwo.conversion)));
+        (address hook, address factory) = IStaticsPublicHookPolicy(diamond).basketHookConfiguration();
+        assertEq(hook, phaseTwo.basketHook);
+        assertEq(factory, phaseTwo.basketTokenFactory);
+        assertFalse(IERC165(diamond).supportsInterface(type(IStaticsDollarGateway).interfaceId));
+        assertFalse(IERC165(diamond).supportsInterface(type(IStaticsMorpho).interfaceId));
+    }
+
+    function _sharedPositionFacets(address diamond) private view returns (address[3] memory) {
+        IDiamondLoupe loupe = IDiamondLoupe(diamond);
+        return [
+            loupe.facetAddress(IStaticsPosition.createPosition.selector),
+            loupe.facetAddress(IStaticsGlobalRewards.claimRewards.selector),
+            loupe.facetAddress(IStaticsRangeGauge.claimLpRewards.selector)
+        ];
+    }
+
+    function _assertBasketMovementSelectorRouting(IDiamondLoupe loupe, StaticsProtocolParts memory parts) private view {
+        assertEq(loupe.facetAddress(IStaticsBasket.mint.selector), parts.basketMint);
+        assertEq(loupe.facetAddress(IStaticsBasketConversion.mintBasketConversion.selector), parts.basketConversion);
+        assertEq(loupe.facetAddress(IStaticsBasket.redeem.selector), parts.basketRedemption);
+        assertEq(loupe.facetAddress(IStaticsBasketImpairment.redeemImpaired.selector), parts.basketRedemption);
+        assertEq(loupe.facetAddress(IStaticsLending.recover.selector), parts.lending);
+        assertEq(loupe.facetAddress(IStaticsBorrowLiquidity.borrowAndProvideLiquidity.selector), parts.borrowLiquidity);
+        assertEq(
+            loupe.facetAddress(IStaticsBasketSettlement.authorizeBasketPoolSettlement.selector), parts.basketSettlement
+        );
+        assertEq(loupe.facetAddress(IStaticsBasketSettlement.authorizeBasketPoolClaim.selector), parts.basketSettlement);
+        assertEq(loupe.facetAddress(IStaticsBasketAdmin.setBasketDistributor.selector), parts.basketAdmin);
+
+        // Position-owned basket entry points also live on facets with wallet-owned operations.
+        assertEq(loupe.facetAddress(IStaticsBasketCollateral.createAndMintBasketCollateral.selector), parts.basketMint);
+        assertEq(loupe.facetAddress(IStaticsBasketCollateral.mintBasketCollateral.selector), parts.basketMint);
+        assertEq(loupe.facetAddress(IStaticsBasketCollateral.redeemBasketCollateral.selector), parts.basketRedemption);
+        assertEq(
+            loupe.facetAddress(IStaticsBasketImpairment.redeemImpairedBasketCollateral.selector), parts.basketRedemption
+        );
+        assertEq(loupe.facetAddress(IStaticsBasketCollateral.depositBasketCollateral.selector), parts.basketCollateral);
+        assertEq(loupe.facetAddress(IStaticsBasketCollateral.withdrawBasketCollateral.selector), parts.basketCollateral);
+        assertEq(loupe.facetAddress(IStaticsBasketRewards.claimBasketRewards.selector), parts.basketRewards);
     }
 
     function testStagedDeploymentReachesFreshDeploymentParity() public {
