@@ -65,20 +65,20 @@ contract NativeBasketRewardsTest is CanonicalPoolTestBase {
         IStaticsBasketSettlement settlement = IStaticsBasketSettlement(address(diamond));
         PoolId id = market.key.toId();
         IStaticsBasket.BasketView memory basket = baskets.basket(market.basketId);
-        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, basket.token));
-        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, address(wrappedNative)));
+        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, basket.token, 1));
+        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, address(wrappedNative), 1));
 
         vm.warp(block.timestamp + 25 hours);
-        assertTrue(settlement.canAccrueBasketCurrencyRewards(id, basket.token));
+        assertTrue(settlement.canAccrueBasketCurrencyRewards(id, basket.token, 1));
         for (uint256 i; i < basket.assets.length; ++i) {
             assertEq(
-                settlement.canAccrueBasketCurrencyRewards(id, basket.assets[i]),
+                settlement.canAccrueBasketCurrencyRewards(id, basket.assets[i], 1),
                 basket.assets[i] == address(wrappedNative)
             );
         }
-        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, address(stakingAsset)));
-        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, address(0)));
-        assertFalse(settlement.canAccrueBasketCurrencyRewards(PoolId.wrap(keccak256("unknown")), basket.token));
+        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, address(stakingAsset), 1));
+        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, address(0), 1));
+        assertFalse(settlement.canAccrueBasketCurrencyRewards(PoolId.wrap(keccak256("unknown")), basket.token, 1));
     }
 
     function testEligibleSwapAndSettlementDoNotReadFullPoolOrBasketViews() public {

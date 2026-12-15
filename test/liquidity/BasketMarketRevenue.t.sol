@@ -205,10 +205,10 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
         );
         IStaticsBasketSettlement settlement = IStaticsBasketSettlement(address(diamond));
         for (uint256 i; i < 2; ++i) {
-            assertEq(settlement.canAccrueBasketCurrencyRewards(poolId, tokens[i]), flags & (1 << i) != 0);
+            assertEq(settlement.canAccrueBasketCurrencyRewards(poolId, tokens[i], 1), flags & (1 << i) != 0);
         }
-        assertFalse(settlement.canAccrueBasketCurrencyRewards(poolId, address(assetA)));
-        assertFalse(settlement.canAccrueBasketCurrencyRewards(PoolId.wrap(bytes32(uint256(123))), tokens[0]));
+        assertFalse(settlement.canAccrueBasketCurrencyRewards(poolId, address(assetA), 1));
+        assertFalse(settlement.canAccrueBasketCurrencyRewards(PoolId.wrap(bytes32(uint256(123))), tokens[0], 1));
     }
 
     function _launch(address owner, bool first, bool basketZeroLow) private {

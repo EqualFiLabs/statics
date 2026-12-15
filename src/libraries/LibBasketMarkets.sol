@@ -13,7 +13,6 @@ import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {IStaticsBasket} from "../interfaces/IStaticsBasket.sol";
 import {LibBasketLaunchExecution} from "./LibBasketLaunchExecution.sol";
 import {LibBasket} from "./LibBasket.sol";
-import {LibBasketRewards} from "./LibBasketRewards.sol";
 import {LibPoolRewards} from "./LibPoolRewards.sol";
 
 /// @notice Permanent identities; canonical pointers may never erase historical settlement records.
@@ -76,7 +75,7 @@ library LibBasketMarkets {
     }
 
     /// @notice Basket-token pairs reward the basket of the collected currency. Other pairs
-    /// retain their registered basket, provided the currency is one of its reward assets.
+    /// retain their registered basket. The reward policy checks eligibility for the resulting basket.
     /// @dev Assets use the revenue denomination (WETH for a native pool currency).
     function rewardBasket(PoolId id, address asset) internal view returns (bool supported, uint256 basketId) {
         Market storage market = marketStorage().markets[id];
@@ -86,7 +85,7 @@ library LibBasketMarkets {
                 && asset != LibPoolRewards.rewardAsset(Currency.unwrap(market.key.currency1))
         ) return (false, 0);
         basketId = market.basket0 && market.basket1 ? LibBasket.basketStorage().basketIds[asset] - 1 : market.basketId;
-        supported = LibBasketRewards.isRewardAsset(LibBasket.basketStorage().baskets[basketId], asset);
+        supported = true;
     }
 
     function requireMarket(PoolId id) internal view returns (Market storage market) {
