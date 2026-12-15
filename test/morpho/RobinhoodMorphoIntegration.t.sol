@@ -40,8 +40,6 @@ contract RobinhoodMorphoIntegrationTest is StaticsTestBase {
     StaticsMorphoTestOracle private oracle;
     MorphoMarketParams private marketParams;
     bytes32 private marketId;
-    uint256 private basketId;
-    address private basketToken;
 
     function setUp() public override {
         string memory rpcUrl = vm.envOr("ROBINHOOD_TESTNET", string(""));
@@ -56,10 +54,9 @@ contract RobinhoodMorphoIntegrationTest is StaticsTestBase {
         realMorpho = IMorphoMarketSetup(vm.parseJsonAddress(manifest, ".morpho"));
         usdStx = new MockERC20("Test USDstx", "USDstx", 18);
         oracle = new StaticsMorphoTestOracle(INITIAL_PRICE);
-        (basketId, basketToken) = _createDefaultBasket(0, 0);
         marketParams = MorphoMarketParams({
             loanToken: address(usdStx),
-            collateralToken: basketToken,
+            collateralToken: address(stakingAsset),
             oracle: address(oracle),
             irm: vm.parseJsonAddress(manifest, ".adaptiveCurveIrm"),
             lltv: 0.77 ether
@@ -67,10 +64,7 @@ contract RobinhoodMorphoIntegrationTest is StaticsTestBase {
         marketId = keccak256(abi.encode(marketParams));
         realMorpho.createMarket(marketParams);
         morphoApi.initializeMorphoIntegration(address(realMorpho), address(usdStx), 500);
-        basketAdmin.setBasketDistributor(basketId, address(realMorpho), true);
-        morphoApi.registerMorphoMarket(
-            marketParams, IStaticsMorpho.CollateralKind.Basket, basketId, IStaticsMorpho.MarketMode.Active
-        );
+        morphoApi.registerMorphoMarket(marketParams, IStaticsMorpho.MarketMode.Active);
         _supplyLoanLiquidity(1_000 ether);
     }
 
@@ -115,11 +109,10 @@ contract RobinhoodMorphoIntegrationTest is StaticsTestBase {
     }
 
     function _openBorrowerPosition(uint256 collateral, uint256 borrowAssets) private returns (uint256 positionId) {
-        uint256[] memory quote = baskets.quoteMint(basketId, collateral);
-        _fundAndApprove(alice, quote[0], quote[1]);
-        vm.prank(alice);
-        (positionId,) = basketCollateral.createAndMintBasketCollateral(basketId, collateral, alice, quote);
+        stakingAsset.mint(alice, collateral);
         vm.startPrank(alice);
+        stakingAsset.approve(address(diamond), collateral);
+        positionId = globalRewards.createAndStake(collateral, alice, new address[](0));
         morphoApi.deployMorphoCollateral(positionId, marketId, collateral);
         morphoApi.borrowMorphoUsd(positionId, marketId, borrowAssets, type(uint256).max, alice);
         vm.stopPrank();

@@ -6,7 +6,6 @@ import {Test} from "forge-std/Test.sol";
 import {ConfigureStaticsMorpho, StaticsMorphoConfig} from "../../script/ConfigureStaticsMorpho.s.sol";
 import {MorphoMarketId, MorphoMarketParams} from "../../src/interfaces/IMorphoBlue.sol";
 import {IStaticsDollarCoreTypes} from "../../src/dollar/interfaces/IStaticsDollarCoreTypes.sol";
-import {IStaticsBasketAdmin} from "../../src/interfaces/IStaticsBasketAdmin.sol";
 import {IStaticsMorpho} from "../../src/interfaces/IStaticsMorpho.sol";
 import {TestnetMorphoOracle} from "../../src/testnet/TestnetMorphoOracle.sol";
 import {MockERC20} from "../mocks/MockERC20.sol";
@@ -60,70 +59,62 @@ contract ConfigureStaticsMorphoTest is Test {
         morpho = new MockMorphoBlue();
         MockERC20 usdStx = new MockERC20("USDstx", "USDstx", 18);
         MockERC20 statics = new MockERC20("Statics", "STATICS", 18);
-        MockERC20 basket = new MockERC20("Basket", "BASKET", 18);
         TestnetMorphoOracle staticsOracle = new TestnetMorphoOracle(address(this), 1e36);
-        TestnetMorphoOracle basketOracle = new TestnetMorphoOracle(address(this), 2e36);
         config = StaticsMorphoConfig({
             morpho: address(morpho),
             usdStx: address(usdStx),
             statics: address(statics),
             staticsOracle: address(staticsOracle),
-            basketToken: address(basket),
-            basketOracle: address(basketOracle),
             irm: address(new TestIrm()),
             lltv: 0.77 ether,
-            syncBountyBps: 500,
-            basketId: 7
+            syncBountyBps: 500
         });
     }
 
     function testCreateMarketsIsSafeToResume() public {
-        (bytes32 staticsId, bytes32 basketId) = ceremony.createMarkets(config);
-        (bytes32 resumedStaticsId, bytes32 resumedBasketId) = ceremony.createMarkets(config);
+        bytes32 staticsId = ceremony.createMarkets(config);
+        bytes32 resumedStaticsId = ceremony.createMarkets(config);
 
         assertEq(resumedStaticsId, staticsId);
-        assertEq(resumedBasketId, basketId);
         assertGt(morpho.market(MorphoMarketId.wrap(staticsId)).lastUpdate, 0);
-        assertGt(morpho.market(MorphoMarketId.wrap(basketId)).lastUpdate, 0);
         _assertParams(morpho.idToMarketParams(MorphoMarketId.wrap(staticsId)), ceremony.staticsMarketParams(config));
-        _assertParams(morpho.idToMarketParams(MorphoMarketId.wrap(basketId)), ceremony.basketMarketParams(config));
     }
 
-    function testBatchInitializesAndRegistersBothMarkets() public {
+    function testBatchInitializesAndRegistersStaticsMarket() public {
         address diamond = makeAddr("diamond");
         (address[] memory targets, uint256[] memory values, bytes[] memory payloads) =
             ceremony.buildBatch(diamond, config);
 
-        assertEq(targets.length, 4);
-        assertEq(values.length, 4);
-        assertEq(payloads.length, 4);
+        assertEq(targets.length, 2);
+        assertEq(values.length, 2);
+        assertEq(payloads.length, 2);
         for (uint256 i; i < targets.length; ++i) {
             assertEq(targets[i], diamond);
             assertEq(values[i], 0);
         }
         assertEq(_selector(payloads[0]), IStaticsMorpho.initializeMorphoIntegration.selector);
         assertEq(_selector(payloads[1]), IStaticsMorpho.registerMorphoMarket.selector);
-        assertEq(_selector(payloads[2]), IStaticsMorpho.registerMorphoMarket.selector);
         assertEq(
-            payloads[3],
-            abi.encodeCall(IStaticsBasketAdmin.setBasketDistributor, (config.basketId, config.morpho, true))
+            payloads[1],
+            abi.encodeCall(
+                IStaticsMorpho.registerMorphoMarket,
+                (ceremony.staticsMarketParams(config), IStaticsMorpho.MarketMode.Active)
+            )
         );
     }
 
-    function testSeedLiquidityMintsThroughPeggedGatewayAndSuppliesBothMarkets() public {
+    function testSeedLiquidityMintsThroughPeggedGatewayAndSuppliesStaticsMarket() public {
         ceremony.createMarkets(config);
         MockERC20 collateral = new MockERC20("Collateral", "COL", 18);
         TestPeggedGateway gateway = new TestPeggedGateway(collateral, MockERC20(config.usdStx));
         uint256 assetsPerMarket = 100 ether;
-        collateral.mint(address(ceremony), assetsPerMarket * 2);
+        collateral.mint(address(ceremony), assetsPerMarket);
 
         uint256 collateralIn = ceremony.seedLiquidity(address(gateway), config, 2, assetsPerMarket, address(ceremony));
 
-        assertEq(collateralIn, assetsPerMarket * 2);
+        assertEq(collateralIn, assetsPerMarket);
         bytes32 staticsId = ceremony.marketId(ceremony.staticsMarketParams(config));
-        bytes32 basketId = ceremony.marketId(ceremony.basketMarketParams(config));
         assertEq(morpho.position(MorphoMarketId.wrap(staticsId), address(ceremony)).supplyShares, assetsPerMarket);
-        assertEq(morpho.position(MorphoMarketId.wrap(basketId), address(ceremony)).supplyShares, assetsPerMarket);
     }
 
     function _assertParams(MorphoMarketParams memory actual, MorphoMarketParams memory expected) private pure {

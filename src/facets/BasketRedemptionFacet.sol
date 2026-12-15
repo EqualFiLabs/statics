@@ -11,15 +11,11 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IStaticsBasket} from "../interfaces/IStaticsBasket.sol";
 import {IStaticsBasketImpairment} from "../interfaces/IStaticsBasketImpairment.sol";
-import {IStaticsBasketCollateral} from "../interfaces/IStaticsBasketCollateral.sol";
 import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 import {LibBasket} from "../libraries/LibBasket.sol";
 import {LibBasketHolderRewards} from "../libraries/LibBasketHolderRewards.sol";
-import {LibBasketRewards} from "../libraries/LibBasketRewards.sol";
 import {LibCustody} from "../libraries/LibCustody.sol";
 import {LibGovernance} from "../libraries/LibGovernance.sol";
-import {LibMorpho} from "../libraries/LibMorpho.sol";
-import {LibPosition} from "../position/LibPosition.sol";
 
 contract BasketRedemptionFacet is ReentrancyGuard {
     error BasketNotFound(uint256 basketId);
@@ -86,66 +82,6 @@ contract BasketRedemptionFacet is ReentrancyGuard {
         _settleRedemption(bs, configured, settlement, minAmountsOut, amountsOut);
         emit IStaticsBasket.BasketRedeemed(basketId, msg.sender, receiver, shares);
         if (impaired) emit IStaticsBasketImpairment.BasketImpairedRedeemed(basketId, msg.sender, receiver, shares);
-    }
-
-    function redeemBasketCollateral(
-        uint256 positionId,
-        uint256 basketId,
-        uint256 shares,
-        address receiver,
-        uint256[] calldata minAmountsOut
-    ) external nonReentrant returns (uint256[] memory amountsOut) {
-        return _redeemCollateral(positionId, basketId, shares, receiver, minAmountsOut, false);
-    }
-
-    function redeemImpairedBasketCollateral(
-        uint256 positionId,
-        uint256 basketId,
-        uint256 shares,
-        address receiver,
-        uint256[] calldata minAmountsOut
-    ) external nonReentrant returns (uint256[] memory amountsOut) {
-        return _redeemCollateral(positionId, basketId, shares, receiver, minAmountsOut, true);
-    }
-
-    function _redeemCollateral(
-        uint256 positionId,
-        uint256 basketId,
-        uint256 shares,
-        address receiver,
-        uint256[] calldata minAmountsOut,
-        bool impaired
-    ) private returns (uint256[] memory amountsOut) {
-        if (shares == 0) revert InvalidShares();
-        if (receiver == address(0)) revert InvalidReceiver();
-        LibPosition.enforceAuthorized(positionId, msg.sender);
-        LibMorpho.syncIfInitialized(positionId, msg.sender);
-        LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
-        LibBasket.Basket storage configured = _getBasket(bs, basketId);
-        _enforceRedemptionMode(bs, basketId, impaired);
-        if (configured.status == IStaticsBasket.BasketStatus.Pending) LibBasket.enforceActive(configured, basketId);
-        if (configured.status != IStaticsBasket.BasketStatus.ExitOnly) {
-            _enforceNotPaused(LibGovernance.PAUSE_REDEEM);
-        }
-        if (minAmountsOut.length != configured.assets.length) revert InvalidAmountsLength();
-        uint256 supply = IERC20(configured.token).totalSupply();
-        amountsOut = _quoteRedeem(bs, configured, basketId, shares, supply);
-
-        LibBasketRewards.decreasePosition(positionId, basketId, configured, shares);
-        LibCustody.release(LibCustody.basketAccount(basketId), configured.token, shares);
-        StaticsBasketToken(configured.token).burn(address(this), shares);
-        RedeemSettlement memory settlement = RedeemSettlement({
-            basketId: basketId,
-            shares: shares,
-            supply: supply,
-            receiver: receiver,
-            custodyAccount: LibCustody.basketAccount(basketId)
-        });
-        _settleRedemption(bs, configured, settlement, minAmountsOut, amountsOut);
-        LibBasketRewards.deactivateIfEmpty(positionId, basketId);
-        emit IStaticsBasket.BasketRedeemed(basketId, address(this), receiver, shares);
-        emit IStaticsBasketCollateral.BasketCollateralRedeemed(positionId, basketId, receiver, shares);
-        if (impaired) emit IStaticsBasketImpairment.BasketImpairedRedeemed(basketId, address(this), receiver, shares);
     }
 
     function quoteRedeem(uint256 basketId, uint256 shares) external view returns (uint256[] memory amountsOut) {

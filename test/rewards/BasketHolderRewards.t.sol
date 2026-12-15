@@ -4,7 +4,7 @@ pragma solidity 0.8.33;
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IStaticsBasketHolderRewards} from "../../src/interfaces/IStaticsBasketHolderRewards.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {BasketRewardsFacet} from "../../src/facets/BasketRewardsFacet.sol";
+import {BasketHolderRewardsFacet} from "../../src/facets/BasketHolderRewardsFacet.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsBasketRewardLedger} from "../../src/interfaces/IStaticsBasketRewardLedger.sol";
 import {IStaticsBasketToken} from "../../src/interfaces/IStaticsBasketToken.sol";
@@ -35,7 +35,10 @@ contract BasketHolderRewardsTest is StaticsTestBase {
         vm.prank(alice);
         vm.expectRevert(
             abi.encodeWithSelector(
-                BasketRewardsFacet.IncompatibleBasketHolderRewardPayout.selector, address(taxed), 99 ether, 98.01 ether
+                BasketHolderRewardsFacet.IncompatibleBasketHolderRewardPayout.selector,
+                address(taxed),
+                99 ether,
+                98.01 ether
             )
         );
         holderRewards.claimBasketHolderReward(basketId, address(taxed));
@@ -114,7 +117,7 @@ contract BasketHolderRewardsTest is StaticsTestBase {
         vm.prank(bob);
         vm.expectRevert(
             abi.encodeWithSelector(
-                BasketRewardsFacet.BasketHolderRewardFundingUnavailable.selector, basketId, address(assetA)
+                BasketHolderRewardsFacet.BasketHolderRewardFundingUnavailable.selector, basketId, address(assetA)
             )
         );
         holderRewards.fundBasketHolderRewards(basketId, address(assetA), 1 ether);
@@ -124,7 +127,7 @@ contract BasketHolderRewardsTest is StaticsTestBase {
         vm.prank(bob);
         vm.expectRevert(
             abi.encodeWithSelector(
-                BasketRewardsFacet.UnsupportedBasketHolderRewardAsset.selector, basketId, address(stakingAsset)
+                BasketHolderRewardsFacet.UnsupportedBasketHolderRewardAsset.selector, basketId, address(stakingAsset)
             )
         );
         holderRewards.fundBasketHolderRewards(basketId, address(stakingAsset), 1 ether);
@@ -133,7 +136,7 @@ contract BasketHolderRewardsTest is StaticsTestBase {
         vm.prank(bob);
         vm.expectRevert(
             abi.encodeWithSelector(
-                BasketRewardsFacet.BasketHolderRewardFundingUnavailable.selector, basketId, address(assetA)
+                BasketHolderRewardsFacet.BasketHolderRewardFundingUnavailable.selector, basketId, address(assetA)
             )
         );
         holderRewards.fundBasketHolderRewards(basketId, address(assetA), 1 ether);
@@ -159,14 +162,16 @@ contract BasketHolderRewardsTest is StaticsTestBase {
         holderRewards.setBasketHolderThirdPartyClaimsAllowed(false);
         vm.prank(submitter);
         vm.expectRevert(
-            abi.encodeWithSelector(BasketRewardsFacet.BasketHolderThirdPartyClaimsDisabled.selector, wallets[1])
+            abi.encodeWithSelector(BasketHolderRewardsFacet.BasketHolderThirdPartyClaimsDisabled.selector, wallets[1])
         );
         holderRewards.claimBasketHolderRewardFor(basketId, wallets[1], asset);
 
         address[] memory oversized = new address[](21);
         oversized[0] = wallets[2];
         vm.prank(submitter);
-        vm.expectRevert(abi.encodeWithSelector(BasketRewardsFacet.BasketHolderClaimBatchTooLarge.selector, 21, 20));
+        vm.expectRevert(
+            abi.encodeWithSelector(BasketHolderRewardsFacet.BasketHolderClaimBatchTooLarge.selector, 21, 20)
+        );
         holderRewards.claimForMany(basketId, asset, oversized);
         assertEq(assetA.balanceOf(wallets[2]), 0);
         assertEq(holderRewards.basketHolderEarned(basketId, wallets[2], asset), 1 ether);

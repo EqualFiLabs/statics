@@ -31,7 +31,6 @@ import {StaticsPhaseThreeInit} from "../src/diamond/StaticsPhaseThreeInit.sol";
 import {StaticsPhaseTwoInit} from "../src/diamond/StaticsPhaseTwoInit.sol";
 import {StaticsPublicHookReleaseInit} from "../src/diamond/StaticsPublicHookReleaseInit.sol";
 import {BasketAdminFacet} from "../src/facets/BasketAdminFacet.sol";
-import {BasketCollateralFacet} from "../src/facets/BasketCollateralFacet.sol";
 import {BasketCreationFacet} from "../src/facets/BasketCreationFacet.sol";
 import {BasketPreparationFacet} from "../src/facets/BasketPreparationFacet.sol";
 import {BasketSettlementFacet} from "../src/facets/BasketSettlementFacet.sol";
@@ -41,7 +40,7 @@ import {BasketLiquidityFacet} from "../src/facets/BasketLiquidityFacet.sol";
 import {BasketLiquidityLifecycleFacet} from "../src/facets/BasketLiquidityLifecycleFacet.sol";
 import {BasketMintFacet} from "../src/facets/BasketMintFacet.sol";
 import {BasketRedemptionFacet} from "../src/facets/BasketRedemptionFacet.sol";
-import {BasketRewardsFacet} from "../src/facets/BasketRewardsFacet.sol";
+import {BasketHolderRewardsFacet} from "../src/facets/BasketHolderRewardsFacet.sol";
 import {BasketViewFacet} from "../src/facets/BasketViewFacet.sol";
 import {BorrowLiquidityFacet} from "../src/facets/BorrowLiquidityFacet.sol";
 import {CustodyFacet} from "../src/facets/CustodyFacet.sol";
@@ -763,9 +762,8 @@ contract DeployStaticsPhases is DeployCoreBootstrap, RobinhoodDeploymentConfig {
         );
         _validateFacetSet(diamond, StaticsSelectors.basketView(), keccak256(type(BasketViewFacet).runtimeCode));
         _validateFacetSet(
-            diamond, StaticsSelectors.basketCollateral(), keccak256(type(BasketCollateralFacet).runtimeCode)
+            diamond, StaticsSelectors.basketHolderRewards(), keccak256(type(BasketHolderRewardsFacet).runtimeCode)
         );
-        _validateFacetSet(diamond, StaticsSelectors.basketRewards(), keccak256(type(BasketRewardsFacet).runtimeCode));
         _validateFacetSet(
             diamond,
             StaticsSelectors.basketLiquidityLifecycle(),

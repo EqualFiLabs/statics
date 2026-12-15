@@ -21,9 +21,9 @@ library LibMorpho {
 
     struct MarketConfig {
         MorphoMarketParams params;
-        IStaticsMorpho.CollateralKind kind;
+        uint8 reservedKind;
         IStaticsMorpho.MarketMode mode;
-        uint256 basketId;
+        uint256 reservedBasket;
         bool registered;
     }
 
@@ -48,7 +48,8 @@ library LibMorpho {
         mapping(uint256 positionId => address account) accounts;
         mapping(address account => bool known) isAccount;
         mapping(uint256 positionId => PositionMarkets markets) positions;
-        mapping(uint256 positionId => mapping(uint256 basketId => uint256 amount)) basketCollateral;
+        // Keep the non-basket Morpho storage offsets intact.
+        bytes32 reservedCollateral;
         mapping(uint256 positionId => uint256 amount) staticsCollateral;
         mapping(address keeper => mapping(address asset => uint256 amount)) syncBounties;
         mapping(address asset => uint256 amount) totalSyncBounties;

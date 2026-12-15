@@ -25,12 +25,5 @@ interface IStaticsBasketImpairment {
     function redeemImpaired(uint256 basketId, uint256 shares, address receiver, uint256[] calldata minAmountsOut)
         external
         returns (uint256[] memory amountsOut);
-    function redeemImpairedBasketCollateral(
-        uint256 positionId,
-        uint256 basketId,
-        uint256 shares,
-        address receiver,
-        uint256[] calldata minAmountsOut
-    ) external returns (uint256[] memory amountsOut);
     function quoteRedeemImpaired(uint256 basketId, uint256 shares) external view returns (uint256[] memory amountsOut);
 }

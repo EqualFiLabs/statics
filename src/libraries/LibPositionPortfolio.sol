@@ -21,8 +21,8 @@ library LibPositionPortfolio {
     }
 
     struct PortfolioStorage {
-        mapping(uint256 positionId => UintIndex index) baskets;
-        mapping(uint256 positionId => UintIndex index) loans;
+        // Preserve the shared portfolio slots used by deployed global staking.
+        bytes32[2] reserved;
         mapping(uint256 positionId => AddressIndex index) globalRewardAssets;
         mapping(uint256 positionId => UintIndex index) morphoMarkets;
     }
@@ -35,22 +35,6 @@ library LibPositionPortfolio {
         assembly ("memory-safe") {
             ps.slot := slot
         }
-    }
-
-    function addBasket(uint256 positionId, uint256 basketId) internal {
-        _add(portfolioStorage().baskets[positionId], basketId);
-    }
-
-    function removeBasket(uint256 positionId, uint256 basketId) internal {
-        _remove(portfolioStorage().baskets[positionId], positionId, basketId);
-    }
-
-    function addLoan(uint256 positionId, uint256 loanId) internal {
-        _add(portfolioStorage().loans[positionId], loanId);
-    }
-
-    function removeLoan(uint256 positionId, uint256 loanId) internal {
-        _remove(portfolioStorage().loans[positionId], positionId, loanId);
     }
 
     function addGlobalRewardAsset(uint256 positionId, address asset) internal {

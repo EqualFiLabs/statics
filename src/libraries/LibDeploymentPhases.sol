@@ -33,10 +33,8 @@ import {IStaticsHookAdministration} from "../interfaces/IStaticsHookAdministrati
 import {IStaticsPublicHookPolicy} from "../interfaces/IStaticsPublicHookPolicy.sol";
 import {IStaticsBasketConversion} from "../interfaces/IStaticsBasketConversion.sol";
 import {IStaticsBasketAdmin} from "../interfaces/IStaticsBasketAdmin.sol";
-import {IStaticsBasketCollateral} from "../interfaces/IStaticsBasketCollateral.sol";
 import {IStaticsBasketLiquidity} from "../interfaces/IStaticsBasketLiquidity.sol";
 import {IStaticsBasketHolderRewards} from "../interfaces/IStaticsBasketHolderRewards.sol";
-import {IStaticsBasketRewards} from "../interfaces/IStaticsBasketRewards.sol";
 import {IStaticsBorrowLiquidity} from "../interfaces/IStaticsBorrowLiquidity.sol";
 import {IStaticsCustody} from "../interfaces/IStaticsCustody.sol";
 import {IStaticsFlashLoan} from "../interfaces/IStaticsFlashLoan.sol";
@@ -129,8 +127,6 @@ library LibDeploymentPhases {
         ) {
             ds.supportedInterfaces[type(IStaticsBasketConversion).interfaceId] = true;
         }
-        ds.supportedInterfaces[type(IStaticsBasketCollateral).interfaceId] = true;
-        ds.supportedInterfaces[type(IStaticsBasketRewards).interfaceId] = true;
         ds.supportedInterfaces[type(IStaticsBasketHolderRewards).interfaceId] = true;
         ds.supportedInterfaces[type(IStaticsGenesisIntegration).interfaceId] = true;
         ds.supportedInterfaces[type(IStaticsBasketLiquidity).interfaceId] = true;

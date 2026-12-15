@@ -7,7 +7,6 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
-import {LibBasketCollateral} from "../../src/libraries/LibBasketCollateral.sol";
 import {IStaticsBasketLiquidity} from "../../src/interfaces/IStaticsBasketLiquidity.sol";
 import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.sol";
 import {IMorphoBlue, MorphoMarketParams} from "../../src/interfaces/IMorphoBlue.sol";
@@ -60,19 +59,16 @@ contract RestrictedMorphoCollateralTest is CanonicalPoolTestBase {
         oracle = new RestrictedCollateralOracle();
         morphoApi = IStaticsMorpho(address(diamond));
         morphoApi.initializeMorphoIntegration(address(realMorpho), address(usd), 0);
-        basketAdmin.setBasketDistributor(collateralBasket, address(realMorpho), true);
         realMorpho.enableIrm(address(0));
         realMorpho.enableLltv(0.77 ether);
-        market = MorphoMarketParams(address(usd), collateralToken, address(oracle), address(0), 0.77 ether);
+        market = MorphoMarketParams(address(usd), address(stakingAsset), address(oracle), address(0), 0.77 ether);
         realMorpho.createMarket(market);
-        marketId = morphoApi.registerMorphoMarket(
-            market, IStaticsMorpho.CollateralKind.Basket, collateralBasket, IStaticsMorpho.MarketMode.Active
-        );
-        uint256[] memory quote = baskets.quoteMint(collateralBasket, 100 ether);
-        _fundAndApprove(alice, quote[0], quote[1]);
-        vm.prank(alice);
-        (collateralPosition,) =
-            basketCollateral.createAndMintBasketCollateral(collateralBasket, 100 ether, alice, quote);
+        marketId = morphoApi.registerMorphoMarket(market, IStaticsMorpho.MarketMode.Active);
+        stakingAsset.mint(alice, 100 ether);
+        vm.startPrank(alice);
+        stakingAsset.approve(address(diamond), 100 ether);
+        collateralPosition = globalRewards.createAndStake(100 ether, alice, new address[](0));
+        vm.stopPrank();
         vm.prank(alice);
         morphoApi.deployMorphoCollateral(collateralPosition, marketId, 80 ether);
         usd.mint(address(this), 1000 ether);
@@ -80,23 +76,6 @@ contract RestrictedMorphoCollateralTest is CanonicalPoolTestBase {
         realMorpho.supply(market, 1000 ether, 0, address(this), "");
         vm.prank(alice);
         morphoApi.borrowMorphoUsd(collateralPosition, marketId, 50 ether, type(uint256).max, alice);
-        assertTrue(basketAdmin.isBasketDistributor(collateralBasket, address(realMorpho)));
-    }
-
-    function testImpairedExitKeepsActualMorphoCollateralLocked() public {
-        IStaticsBasketImpairment impairment = IStaticsBasketImpairment(address(diamond));
-        impairment.markBasketAssetImpaired(collateralBasket, address(assetB));
-        uint256[] memory minimums = new uint256[](2);
-        vm.startPrank(alice);
-        vm.expectPartialRevert(LibBasketCollateral.PositionSharesLocked.selector);
-        impairment.redeemImpairedBasketCollateral(collateralPosition, collateralBasket, 21 ether, alice, minimums);
-        impairment.redeemImpairedBasketCollateral(collateralPosition, collateralBasket, 20 ether, alice, minimums);
-        vm.stopPrank();
-        assertEq(morphoApi.morphoPositionMarket(collateralPosition, marketId).trackedCollateral, 80 ether);
-        assertEq(
-            basketCollateral.basketCollateralPosition(collateralPosition, collateralBasket).depositedShares, 80 ether
-        );
-        assertEq(assetA.balanceOf(alice), 40 ether);
     }
 
     function testTrackedIngressAndRecallWithActualMorpho() public {
@@ -104,20 +83,18 @@ contract RestrictedMorphoCollateralTest is CanonicalPoolTestBase {
         morphoApi.recallMorphoCollateral(collateralPosition, marketId, 5 ether);
         assertEq(morphoApi.morphoPositionMarket(collateralPosition, marketId).trackedCollateral, 75 ether);
         vm.prank(alice);
-        basketCollateral.withdrawBasketCollateral(collateralPosition, collateralBasket, 10 ether, alice);
-        assertEq(IERC20(collateralToken).balanceOf(alice), 10 ether);
+        globalRewards.unstake(collateralPosition, 10 ether, alice);
+        assertEq(stakingAsset.balanceOf(alice), 10 ether);
         (address account,) = morphoApi.morphoAccount(collateralPosition);
         vm.startPrank(alice);
-        IERC20(collateralToken).approve(address(realMorpho), 1 ether);
+        stakingAsset.approve(address(realMorpho), 1 ether);
         realMorpho.supplyCollateral(market, 1 ether, account, "");
         assertEq(morphoApi.morphoPositionMarket(collateralPosition, marketId).trackedCollateral, 75 ether);
         assertEq(morphoApi.morphoPositionMarket(collateralPosition, marketId).untrackedSurplus, 1 ether);
-        vm.expectRevert();
-        IERC20(collateralToken).transfer(account, 1);
         vm.stopPrank();
     }
 
-    function testDirectLiquidationUsesDistributorAndLiquidatorCanRedeem() public {
+    function testDirectLiquidationPaysStaticsAndSynchronizesTrackedStake() public {
         oracle.setPrice(0.5e36);
         (address account,) = morphoApi.morphoAccount(collateralPosition);
         usd.mint(bob, 100 ether);
@@ -126,66 +103,28 @@ contract RestrictedMorphoCollateralTest is CanonicalPoolTestBase {
         vm.prank(bob);
         (uint256 seized,) = realMorpho.liquidate(market, account, 20 ether, 0, "");
         assertEq(seized, 20 ether);
-        assertEq(IERC20(collateralToken).balanceOf(bob), seized);
-        vm.prank(bob);
-        baskets.redeem(collateralBasket, seized, bob, new uint256[](2));
-        assertEq(IERC20(collateralToken).balanceOf(bob), 0);
-        assertGt(assetA.balanceOf(bob), 0);
+        assertEq(stakingAsset.balanceOf(bob), seized);
         morphoApi.syncMorpho(collateralPosition, marketId);
         assertEq(morphoApi.morphoPositionMarket(collateralPosition, marketId).trackedCollateral, 60 ether);
-        assertEq(
-            basketCollateral.basketCollateralPosition(collateralPosition, collateralBasket).depositedShares, 80 ether
-        );
+        assertEq(_stakeBalance(), 80 ether);
     }
 
     function testDirectDepositAndSurplusRecoveryDoNotIncreaseStaticsStake() public {
-        uint256[] memory quote = baskets.quoteMint(collateralBasket, 3 ether);
-        _fundAndApprove(alice, quote[0], quote[1]);
-        vm.prank(alice);
-        baskets.mint(collateralBasket, 3 ether, alice, quote);
+        stakingAsset.mint(alice, 3 ether);
         (address account,) = morphoApi.morphoAccount(collateralPosition);
-        bytes32 stakeBefore =
-            keccak256(abi.encode(basketCollateral.basketCollateralPosition(collateralPosition, collateralBasket)));
-        (address[] memory rewardAssets, uint256[] memory rewardAmounts) =
-            basketRewards.getBasketRewards(collateralPosition, collateralBasket);
-        bytes32 rewardsBefore = keccak256(abi.encode(rewardAssets, rewardAmounts));
+        uint256 stakeBefore = _stakeBalance();
         vm.startPrank(alice);
-        IERC20(collateralToken).approve(address(realMorpho), 3 ether);
+        stakingAsset.approve(address(realMorpho), 3 ether);
         realMorpho.supplyCollateral(market, 3 ether, account, "");
         vm.stopPrank();
         morphoApi.syncMorpho(collateralPosition, marketId);
         assertEq(morphoApi.morphoPositionMarket(collateralPosition, marketId).trackedCollateral, 80 ether);
         assertEq(morphoApi.morphoPositionMarket(collateralPosition, marketId).untrackedSurplus, 3 ether);
-        assertEq(
-            keccak256(abi.encode(basketCollateral.basketCollateralPosition(collateralPosition, collateralBasket))),
-            stakeBefore
-        );
-        (rewardAssets, rewardAmounts) = basketRewards.getBasketRewards(collateralPosition, collateralBasket);
-        assertEq(keccak256(abi.encode(rewardAssets, rewardAmounts)), rewardsBefore);
+        assertEq(_stakeBalance(), stakeBefore);
         vm.prank(alice);
         morphoApi.withdrawUntrackedMorphoCollateral(collateralPosition, marketId, 3 ether, alice);
-        assertEq(IERC20(collateralToken).balanceOf(alice), 3 ether);
+        assertEq(stakingAsset.balanceOf(alice), 3 ether);
         assertEq(morphoApi.morphoPositionMarket(collateralPosition, marketId).untrackedSurplus, 0);
-    }
-
-    function testMorphoSurplusDoesNotConferWalletWeightOnItsDepositor() public {
-        _mintWalletCollateral();
-        vm.warp(block.timestamp + 25 hours);
-        uint256 snapshot = vm.snapshotState();
-        _swapRewards(address(assetA));
-        assertGt(holderRewards.basketHolderEarned(collateralBasket, alice, address(assetA)), 0);
-        assertTrue(vm.revertToState(snapshot));
-
-        (address account,) = morphoApi.morphoAccount(collateralPosition);
-        vm.startPrank(alice);
-        IERC20(collateralToken).approve(address(realMorpho), 3 ether);
-        realMorpho.supplyCollateral(market, 3 ether, account, "");
-        vm.stopPrank();
-        morphoApi.syncMorpho(collateralPosition, marketId);
-        _swapRewards(address(assetA));
-        assertEq(holderRewards.basketHolderEarned(collateralBasket, alice, address(assetA)), 0);
-        assertEq(morphoApi.morphoPositionMarket(collateralPosition, marketId).trackedCollateral, 80 ether);
-        assertEq(morphoApi.morphoPositionMarket(collateralPosition, marketId).untrackedSurplus, 3 ether);
     }
 
     function testActualMorphoLossDoesNotEraseWalletRewardsAfterImpairment() public {
@@ -213,9 +152,7 @@ contract RestrictedMorphoCollateralTest is CanonicalPoolTestBase {
         assertEq(holderRewards.claimBasketHolderReward(collateralBasket, address(assetA)), healthyCredit);
         assertEq(holderRewards.basketHolderEarned(collateralBasket, alice, address(assetB)), impairedCredit);
         assertEq(morphoApi.morphoPositionMarket(collateralPosition, marketId).trackedCollateral, 79 ether);
-        assertEq(
-            basketCollateral.basketCollateralPosition(collateralPosition, collateralBasket).depositedShares, 99 ether
-        );
+        assertEq(_stakeBalance(), 99 ether);
     }
 
     function testDirectTopUpRestoresHealthWithoutIncreasingStaticsStake() public {
@@ -231,14 +168,10 @@ contract RestrictedMorphoCollateralTest is CanonicalPoolTestBase {
         assertEq(seized, 1 ether);
         assertTrue(vm.revertToState(snapshot));
 
-        uint256[] memory quote = baskets.quoteMint(collateralBasket, 60 ether);
-        _fundAndApprove(alice, quote[0], quote[1]);
-        vm.prank(alice);
-        baskets.mint(collateralBasket, 60 ether, alice, quote);
-        bytes32 stakeBefore =
-            keccak256(abi.encode(basketCollateral.basketCollateralPosition(collateralPosition, collateralBasket)));
+        stakingAsset.mint(alice, 60 ether);
+        uint256 stakeBefore = _stakeBalance();
         vm.startPrank(alice);
-        IERC20(collateralToken).approve(address(realMorpho), 60 ether);
+        stakingAsset.approve(address(realMorpho), 60 ether);
         realMorpho.supplyCollateral(market, 60 ether, account, "");
         vm.stopPrank();
         morphoApi.syncMorpho(collateralPosition, marketId);
@@ -246,10 +179,7 @@ contract RestrictedMorphoCollateralTest is CanonicalPoolTestBase {
         assertEq(position.actualCollateral, 140 ether);
         assertEq(position.trackedCollateral, 80 ether);
         assertEq(position.untrackedSurplus, 60 ether);
-        assertEq(
-            keccak256(abi.encode(basketCollateral.basketCollateralPosition(collateralPosition, collateralBasket))),
-            stakeBefore
-        );
+        assertEq(_stakeBalance(), stakeBefore);
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSignature("Error(string)", "position is healthy"));
         realMorpho.liquidate(market, account, 1 ether, 0, "");
@@ -287,7 +217,12 @@ contract RestrictedMorphoCollateralTest is CanonicalPoolTestBase {
         (uint256 seized,) = realMorpho.liquidate(market, account, 1 ether, 0, "");
         vm.stopPrank();
         assertEq(seized, 1 ether);
-        assertEq(IERC20(collateralToken).balanceOf(bob), 1 ether);
+        assertEq(stakingAsset.balanceOf(bob), 1 ether);
+    }
+
+    function _stakeBalance() private returns (uint256) {
+        vm.prank(alice);
+        return globalRewards.stakePosition(collateralPosition).stakedBalance;
     }
 
     function _mintWalletCollateral() private {

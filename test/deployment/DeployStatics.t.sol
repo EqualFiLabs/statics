@@ -10,9 +10,8 @@ import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionMa
 import {IDiamondLoupe} from "../../src/interfaces/IDiamondLoupe.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IERC173} from "../../src/interfaces/IERC173.sol";
+import {IStaticsBasketHolderRewards} from "../../src/interfaces/IStaticsBasketHolderRewards.sol";
 import {IStaticsBasketAdmin} from "../../src/interfaces/IStaticsBasketAdmin.sol";
-import {IStaticsBasketCollateral} from "../../src/interfaces/IStaticsBasketCollateral.sol";
-import {IStaticsBasketRewards} from "../../src/interfaces/IStaticsBasketRewards.sol";
 import {IStaticsBasketLiquidity} from "../../src/interfaces/IStaticsBasketLiquidity.sol";
 import {IStaticsBorrowLiquidity} from "../../src/interfaces/IStaticsBorrowLiquidity.sol";
 import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.sol";
@@ -159,9 +158,18 @@ contract DeployStaticsTest is Test {
         assertEq(OwnershipFacet(deployment.core).owner(), address(timelock));
         assertEq(timelock.getMinDelay(), 2 minutes);
         _assertManifest(deployment.core, 11, 95);
-        _assertManifest(diamond, 61, 452);
+        _assertManifest(diamond, 60, 438);
         _assertBasketRoutes(diamond);
         _assertMorphoRoutes(diamond);
+        assertEq(
+            IDiamondLoupe(diamond)
+                .facetAddress(
+                    bytes4(
+                        keccak256("registerMorphoMarket((address,address,address,address,uint256),uint8,uint256,uint8)")
+                    )
+                ),
+            address(0)
+        );
         _assertRetiredLiquiditySelectorsAbsent(diamond);
         assertEq(IStaticsGovernance(diamond).guardian(), guardian);
         assertEq(IStaticsBasketAdmin(diamond).treasury(), treasury);
@@ -176,8 +184,7 @@ contract DeployStaticsTest is Test {
         assertEq(CoreViewFacet(deployment.core).periphery(), diamond);
         assertEq(CoreViewFacet(deployment.core).positionNFT(), diamond);
         assertTrue(IERC165(diamond).supportsInterface(type(IStaticsCustody).interfaceId));
-        assertTrue(IERC165(diamond).supportsInterface(type(IStaticsBasketCollateral).interfaceId));
-        assertTrue(IERC165(diamond).supportsInterface(type(IStaticsBasketRewards).interfaceId));
+        assertTrue(IERC165(diamond).supportsInterface(type(IStaticsBasketHolderRewards).interfaceId));
         assertTrue(IERC165(diamond).supportsInterface(type(IStaticsBasketLiquidity).interfaceId));
         assertTrue(IERC165(diamond).supportsInterface(type(IStaticsBorrowLiquidity).interfaceId));
         assertTrue(IERC165(diamond).supportsInterface(type(IStaticsProtocolPools).interfaceId));
@@ -266,11 +273,8 @@ contract DeployStaticsTest is Test {
         assertTrue(minting != redemption && minting != views && redemption != views);
 
         assertEq(loupe.facetAddress(IStaticsBasket.quoteMint.selector), minting);
-        assertEq(loupe.facetAddress(IStaticsBasketCollateral.createAndMintBasketCollateral.selector), minting);
-        assertEq(loupe.facetAddress(IStaticsBasketCollateral.mintBasketCollateral.selector), minting);
 
         assertEq(loupe.facetAddress(IStaticsBasket.quoteRedeem.selector), redemption);
-        assertEq(loupe.facetAddress(IStaticsBasketCollateral.redeemBasketCollateral.selector), redemption);
 
         assertEq(loupe.facetAddress(IStaticsBasket.basketStatus.selector), views);
         assertEq(loupe.facetAddress(IStaticsBasket.basketCount.selector), views);

@@ -165,26 +165,6 @@ contract BasketDecommissionTest is StaticsTestBase {
         assertTrue(governance.isPaused(PAUSE_REDEEM));
     }
 
-    function testExitOnlyPositionRedemptionBypassesGlobalPause() public {
-        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 launchSupply = IERC20(token).totalSupply();
-        uint256[] memory quote = baskets.quoteMint(basketId, 10 ether);
-        _fundAndApprove(alice, quote[0], quote[1]);
-        vm.prank(alice);
-        (uint256 positionId,) = basketCollateral.createAndMintBasketCollateral(basketId, 10 ether, alice, quote);
-        vm.roll(block.number + 1);
-
-        governance.pause(PAUSE_REDEEM);
-        governance.decommissionBasket(basketId);
-        uint256[] memory redemption = baskets.quoteRedeem(basketId, 10 ether);
-        vm.prank(alice);
-        basketCollateral.redeemBasketCollateral(positionId, basketId, 10 ether, alice, redemption);
-
-        assertEq(IERC20(token).totalSupply(), launchSupply);
-        assertEq(uint8(baskets.basketStatus(basketId)), uint8(IStaticsBasket.BasketStatus.ExitOnly));
-        assertTrue(governance.isPaused(PAUSE_REDEEM));
-    }
-
     function _mintShares(uint256 basketId, address token, address user, uint256 shares) private {
         uint256[] memory quote = baskets.quoteMint(basketId, shares);
         _fundAndApprove(user, quote[0], quote[1]);
