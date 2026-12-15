@@ -15,6 +15,8 @@ import {StaticsLiquidityManager} from "../../src/liquidity/StaticsLiquidityManag
 import {StaticsSwapFeeHook} from "../../src/liquidity/StaticsSwapFeeHook.sol";
 import {StaticsBasketHook} from "../../src/liquidity/StaticsBasketHook.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
+import {StaticsBasketRewardLedger} from "../../src/tokens/StaticsBasketRewardLedger.sol";
+import {StaticsBasketRewardLedgerDeployer} from "../../src/liquidity/StaticsBasketRewardLedgerDeployer.sol";
 import {StaticsProtocolPlan} from "../../script/libraries/StaticsProtocolPlan.sol";
 import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
 import {StaticsBasketTokenFactory} from "../../src/liquidity/StaticsBasketTokenFactory.sol";
@@ -182,6 +184,12 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
             address(_localBasketFactory),
             abi.encode(DIAMOND, poolManager),
             type(StaticsBasketTokenFactory).creationCode
+        );
+        _record(
+            "StaticsBasketRewardLedgerDeployer",
+            address(_localBasketFactory.rewardLedgerDeployer()),
+            abi.encode(DIAMOND, address(poolManager)),
+            type(StaticsBasketRewardLedgerDeployer).creationCode
         );
         _record(
             "StaticsLiquidityManager",
@@ -392,6 +400,7 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
             abi.encode(params.name, params.symbol, DIAMOND, id, poolManager),
             type(StaticsBasketToken).creationCode
         );
+        _recordHolderLedger(token, params.assets);
         for (uint256 i; i < params.assets.length; ++i) {
             PoolKey memory key = pools.protocolPool(basketLiquidity.canonicalPool(id, params.assets[i]).poolId).key;
             StaticsBasketHook hook = StaticsBasketHook(payable(address(key.hooks)));
@@ -411,5 +420,16 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
         vm.prank(alice);
         baskets.redeem(id, 0.1 ether, alice, new uint256[](2));
         assertGe(IERC20(token).balanceOf(DIAMOND), custody.globalReservedByToken(token));
+    }
+
+    function _recordHolderLedger(address token, address[] memory constituents) private {
+        address ledger = address(StaticsBasketToken(token).rewardLedger());
+        address[3] memory conversionCustody;
+        _record(
+            "StaticsBasketRewardLedger",
+            ledger,
+            abi.encode(DIAMOND, address(poolManager), token, constituents, conversionCustody),
+            type(StaticsBasketRewardLedger).creationCode
+        );
     }
 }
