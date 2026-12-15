@@ -34,6 +34,9 @@ import {IStaticsBasketAdmin} from "src/interfaces/IStaticsBasketAdmin.sol";
 import {IStaticsBasketCollateral} from "src/interfaces/IStaticsBasketCollateral.sol";
 import {IStaticsBasketLiquidity} from "src/interfaces/IStaticsBasketLiquidity.sol";
 import {IStaticsBasketRewards} from "src/interfaces/IStaticsBasketRewards.sol";
+import {IStaticsBasketToken} from "src/interfaces/IStaticsBasketToken.sol";
+import {LibCustody} from "src/libraries/LibCustody.sol";
+import {StaticsBasketRewardLedger} from "src/tokens/StaticsBasketRewardLedger.sol";
 import {IStaticsCustody} from "src/interfaces/IStaticsCustody.sol";
 import {IStaticsGlobalRewards} from "src/interfaces/IStaticsGlobalRewards.sol";
 import {IStaticsLending} from "src/interfaces/IStaticsLending.sol";
@@ -352,6 +355,16 @@ contract UnifiedProtocolHandler is Test, IERC721Receiver, IERC1155Receiver {
             uint256[] memory maximums = BASKETS.quoteMint(basketId, shares);
             try BASKET_COLLATERAL.mintBasketCollateral(sharedPositionId, basketId, shares, maximums) {} catch {}
         }
+        _observeBasketIsolation(dollarReservationsBefore, siblingBefore, otherAccount);
+    }
+
+    function mintBasketToWallet(uint256 rawBasket, uint256 rawShares) external {
+        (uint256 basketId,, bytes32 otherAccount) = _basket(rawBasket);
+        bytes32 dollarReservationsBefore = _dollarReservationsHash();
+        bytes32 siblingBefore = _accountReservationsHash(otherAccount);
+        uint256 shares = bound(rawShares, 0.02 ether, 10 ether);
+        uint256[] memory maximums = BASKETS.quoteMint(basketId, shares);
+        try BASKETS.mint(basketId, shares, address(this), maximums) {} catch {}
         _observeBasketIsolation(dollarReservationsBefore, siblingBefore, otherAccount);
     }
 
@@ -696,7 +709,7 @@ contract UnifiedProtocolInvariantTest is StdInvariant, BasketFactoryTestTools {
                 + custody.reservedByAccount(firstAccount, address(weth))
                 + custody.reservedByAccount(secondAccount, address(weth))
                 + custody.reservedByAccount(feeAccount, address(weth))
-                + custody.reservedByAccount(stakingAccount, address(weth))
+                + custody.reservedByAccount(stakingAccount, address(weth)) + _holderRewardReservations(address(weth))
         );
         assertEq(
             custody.globalReservedByToken(address(senderExtra)),
@@ -705,6 +718,7 @@ contract UnifiedProtocolInvariantTest is StdInvariant, BasketFactoryTestTools {
                 + custody.reservedByAccount(secondAccount, address(senderExtra))
                 + custody.reservedByAccount(feeAccount, address(senderExtra))
                 + custody.reservedByAccount(stakingAccount, address(senderExtra))
+                + _holderRewardReservations(address(senderExtra))
         );
         assertEq(
             custody.globalReservedByToken(address(reentrant)),
@@ -712,6 +726,7 @@ contract UnifiedProtocolInvariantTest is StdInvariant, BasketFactoryTestTools {
                 + custody.reservedByAccount(secondAccount, address(reentrant))
                 + custody.reservedByAccount(feeAccount, address(reentrant))
                 + custody.reservedByAccount(stakingAccount, address(reentrant))
+                + _holderRewardReservations(address(reentrant))
         );
         assertEq(
             custody.globalReservedByToken(address(staticsDollar)),
@@ -724,12 +739,14 @@ contract UnifiedProtocolInvariantTest is StdInvariant, BasketFactoryTestTools {
             custody.reservedByAccount(firstAccount, firstBasketToken)
                 + custody.reservedByAccount(feeAccount, firstBasketToken)
                 + custody.reservedByAccount(stakingAccount, firstBasketToken)
+                + _holderRewardReservations(firstBasketToken)
         );
         assertEq(
             custody.globalReservedByToken(secondBasketToken),
             custody.reservedByAccount(secondAccount, secondBasketToken)
                 + custody.reservedByAccount(feeAccount, secondBasketToken)
                 + custody.reservedByAccount(stakingAccount, secondBasketToken)
+                + _holderRewardReservations(secondBasketToken)
         );
     }
 
@@ -740,7 +757,7 @@ contract UnifiedProtocolInvariantTest is StdInvariant, BasketFactoryTestTools {
     function testRecoveryThenRedemptionReconcilesBasketAndTreasuryRewards() public {
         handler.recoverLoan(2235);
         handler.redeemBasketFromSharedPosition(128, 4304);
-        assertGt(_basketRewardLiability(firstBasketId, address(senderExtra)), 0);
+        assertGt(_holderRewardReservations(address(senderExtra)), 0);
         invariantEveryModuleReservationEqualsItsInternalBooks();
     }
 
@@ -763,6 +780,11 @@ contract UnifiedProtocolInvariantTest is StdInvariant, BasketFactoryTestTools {
         );
         assertEq(custody.reservedByAccount(custody.stakingCustodyAccount(), address(weth)), globalRewards.totalStaked());
         assertEq(staticsDollar.totalSupply(), IStaticsDollarCore(deployment.core).seniorLiabilities());
+    }
+
+    function _holderRewardReservations(address asset) private view returns (uint256) {
+        return custody.reservedByAccount(LibCustody.basketHolderRewardAccount(firstBasketId), asset)
+            + custody.reservedByAccount(LibCustody.basketHolderRewardAccount(secondBasketId), asset);
     }
 
     function _basketRewardLiability(uint256 basketId, address asset) private view returns (uint256) {
@@ -842,6 +864,8 @@ contract UnifiedProtocolInvariantTest is StdInvariant, BasketFactoryTestTools {
         assertEq(globalRewards.treasuryAccrued(address(senderExtra)), 0);
         assertEq(senderExtra.balanceOf(address(handler)), treasuryBalanceBefore + revenueBefore);
 
+        handler.mintBasketToWallet(0, 1 ether);
+        handler.mintBasketToWallet(1, 1 ether);
         handler.mintBasketToSharedPosition(0, 1 ether);
         handler.borrowAndLoop(0, 0.5 ether);
         assertGt(handler.loanCount(), 0);
@@ -854,12 +878,26 @@ contract UnifiedProtocolInvariantTest is StdInvariant, BasketFactoryTestTools {
     function _assertBasketBooks(uint256 basketId, address basketToken) private view {
         IStaticsBasket.BasketView memory configured = baskets.basket(basketId);
         bytes32 account = custody.basketCustodyAccount(basketId);
+        bytes32 rewardsAccount = LibCustody.basketHolderRewardAccount(basketId);
+        StaticsBasketRewardLedger ledger =
+            StaticsBasketRewardLedger(address(IStaticsBasketToken(basketToken).rewardLedger()));
         for (uint256 i; i < configured.assets.length; ++i) {
             address asset = configured.assets[i];
             uint256 recorded = baskets.vaultBalance(basketId, asset);
             assertEq(custody.reservedByAccount(account, asset), recorded);
+            _assertHolderRewardBook(ledger, rewardsAccount, asset);
         }
-        assertEq(custody.reservedByAccount(account, basketToken), IERC20(basketToken).balanceOf(deployment.diamond));
+        _assertHolderRewardBook(ledger, rewardsAccount, basketToken);
+        assertEq(
+            custody.reservedByAccount(account, basketToken) + custody.reservedByAccount(rewardsAccount, basketToken),
+            IERC20(basketToken).balanceOf(deployment.diamond)
+        );
+    }
+
+    function _assertHolderRewardBook(StaticsBasketRewardLedger ledger, bytes32 account, address asset) private view {
+        // This handler never claims wallet rewards or withdraws settled dust.
+        (,, uint256 indexedAmount,) = ledger.rewardIndexState(asset);
+        assertEq(custody.reservedByAccount(account, asset), indexedAmount + ledger.treasuryDust(asset));
     }
 
     function _assertBasketPositionLeg(uint256 positionId, uint256 basketId) private view returns (bool active) {

@@ -44,7 +44,8 @@ jobs:
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: nightly-bdd1162b2c24814d2424ffad4f8c587827f1a6ab
+          # Includes foundry-rs/foundry#17177 for bounded arithmetic linting.
+          version: v1.9.0
       - name: Build
         run: forge build
       - name: Normalize V4 deployment artifacts
