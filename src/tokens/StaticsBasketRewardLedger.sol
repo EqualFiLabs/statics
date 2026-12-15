@@ -44,7 +44,7 @@ contract StaticsBasketRewardLedger is IStaticsBasketRewardLedger {
     }
 
     address public immutable override protocol;
-    address public immutable poolManager;
+    address public immutable override poolManager;
     address public immutable override basketToken;
     bytes32 public immutable override rewardTermsHash;
 

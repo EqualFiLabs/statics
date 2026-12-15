@@ -8,6 +8,8 @@
 pragma solidity 0.8.33;
 
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {IStaticsBasketRewardLedger} from "../interfaces/IStaticsBasketRewardLedger.sol";
+import {StaticsBasketRewardLedgerDeployer} from "./StaticsBasketRewardLedgerDeployer.sol";
 import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 
 interface PinnedCreateX {
@@ -15,8 +17,13 @@ interface PinnedCreateX {
 }
 
 /// @notice Diamond-controlled CREATE3 deployment for prepared basket tokens.
-/// @dev Basket pools use the separately deployed Basket hook, so this factory deploys only basket tokens.
+/// @dev Uses a separate deployer for the wallet reward ledger paired with each token.
 contract StaticsBasketTokenFactory {
+    struct RewardTerms {
+        address[] constituents;
+        address[3] conversionCustody;
+    }
+
     address public constant CREATE_X = 0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed;
     bytes32 public constant CREATE_X_CODE_HASH = 0xbd8a7ea8cfca7b4e5f5041d7d4b17bc317c5ce42cfbc42066a00cf26b43eb53f;
     bytes32 public constant CREATE3_PROXY_HASH = 0x21c35dbe1b344a2488cf3321d6ce542f8e9f305544ff09e4993a62319a497c1f;
@@ -25,6 +32,7 @@ contract StaticsBasketTokenFactory {
     address public immutable staticsDiamond;
     IPoolManager public immutable poolManager;
     bytes32 public immutable tokenCreationCodeHash;
+    StaticsBasketRewardLedgerDeployer public immutable rewardLedgerDeployer;
 
     uint256 public nextAutomaticNonce;
 
@@ -36,12 +44,14 @@ contract StaticsBasketTokenFactory {
     error UnexpectedDeploymentAddress(address expected, address actual);
 
     event BasketTokenDeployed(bytes32 indexed tokenSalt, uint256 indexed basketId, address token);
+    event BasketRewardLedgerDeployed(uint256 indexed basketId, address indexed token, address ledger);
 
     constructor(address diamond, IPoolManager manager) {
         if (diamond.code.length == 0 || address(manager).code.length == 0) revert InvalidDeploymentAuthority();
         if (CREATE_X.codehash != CREATE_X_CODE_HASH) revert UnsupportedCreateX(CREATE_X.codehash);
         staticsDiamond = diamond;
         poolManager = manager;
+        rewardLedgerDeployer = new StaticsBasketRewardLedgerDeployer(diamond, address(manager));
         bytes memory tokenCode = type(StaticsBasketToken).creationCode;
         tokenCreationCodeHash = keccak256(tokenCode);
     }
@@ -88,28 +98,36 @@ contract StaticsBasketTokenFactory {
     }
 
     /// @notice Deploy a prepared token immediately; its launch terms are retained by the Diamond.
-    function deployBasketToken(bytes32 tokenSalt, string calldata name, string calldata symbol, uint256 basketId)
-        external
-        onlyDiamond
-        returns (address token)
-    {
-        return _deployToken(tokenSalt, name, symbol, basketId);
+    function deployBasketToken(
+        bytes32 tokenSalt,
+        string calldata name,
+        string calldata symbol,
+        uint256 basketId,
+        RewardTerms calldata terms
+    ) external onlyDiamond returns (address token, IStaticsBasketRewardLedger ledger) {
+        return _deployToken(tokenSalt, name, symbol, basketId, terms);
     }
 
-    function deployNextBasketToken(string calldata name, string calldata symbol, uint256 basketId)
-        external
-        onlyDiamond
-        returns (address token)
-    {
-        return _deployToken(automaticSaltFor(nextAutomaticNonce++), name, symbol, basketId);
+    function deployNextBasketToken(
+        string calldata name,
+        string calldata symbol,
+        uint256 basketId,
+        RewardTerms calldata terms
+    ) external onlyDiamond returns (address token, IStaticsBasketRewardLedger ledger) {
+        return _deployToken(automaticSaltFor(nextAutomaticNonce++), name, symbol, basketId, terms);
     }
 
-    function _deployToken(bytes32 tokenSalt, string memory name, string memory symbol, uint256 basketId)
-        private
-        returns (address token)
-    {
+    function _deployToken(
+        bytes32 tokenSalt,
+        string calldata name,
+        string calldata symbol,
+        uint256 basketId,
+        RewardTerms calldata terms
+    ) private returns (address token, IStaticsBasketRewardLedger ledger) {
         token = _deploy(tokenSalt, abi.encode(name, symbol, staticsDiamond, basketId, poolManager));
+        ledger = rewardLedgerDeployer.deploy(token, terms.constituents, terms.conversionCustody);
         emit BasketTokenDeployed(tokenSalt, basketId, token);
+        emit BasketRewardLedgerDeployed(basketId, token, address(ledger));
     }
 
     function _validateSalt(bytes32 salt) private view {

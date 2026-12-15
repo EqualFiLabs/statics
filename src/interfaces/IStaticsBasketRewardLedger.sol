@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
+// ============================================================================
+//                              STATICS PROTOCOL
+//                         Markets that work for you.
+//                       https://staticsprotocol.com
+//                              EqualFi Labs
+// ============================================================================
 pragma solidity 0.8.33;
 
 /// @notice Accounting for one basket's eligible wallet balances and in-kind rewards.
@@ -6,6 +12,7 @@ pragma solidity 0.8.33;
 interface IStaticsBasketRewardLedger {
     function basketToken() external view returns (address);
     function protocol() external view returns (address);
+    function poolManager() external view returns (address);
     function rewardTermsHash() external view returns (bytes32);
     function isExcluded(address account) external view returns (bool);
     function isRewardAsset(address asset) external view returns (bool);
