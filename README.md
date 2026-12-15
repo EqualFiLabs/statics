@@ -45,9 +45,9 @@ for the canonical machine-readable integration-beta state.
 | **Unified integration address** | `StaticsDiamond` is the ordinary user action surface, PositionNFT ERC-721, and custody address for basket and Dollar periphery assets. |
 | **Static baskets** | Each permit-enabled BasketToken represents a creator-defined vector of up to 16 assets with fixed bundle amounts and action-size fee tiers. Basket tokens restrict transfers through distributor permissions, exact protocol actions and budgeted v4 settlement. |
 | **Statics Dollar** | `StaticsDollarCoreDiamond` manages volatile and pegged collateral profiles, senior issuance, Risk Shares, solvency, transitions, insurance, and recovery. |
-| **Shared PositionNFT** | One transferable ERC-721 position can own Dollar legs, basket collateral, loans, and selected global rewards. |
+| **Shared PositionNFT** | One transferable ERC-721 position can own Dollar legs, staked STATICS, selected global rewards, and Morpho positions. |
 | **Global rewards** | Positions stake the configured Statics token and select up to 64 reward assets; new selections cannot capture historical fees. |
-| **Self-backed lending** | Basket collateral releases its proportional constituent vector at a basket-defined LTV, with independent loan tranches, extension, repayment, and permissionless expiry recovery. |
+| **Self-backed lending** | Wallet-held shares can be locked to borrow their proportional constituent vector at a basket-defined LTV. Each loan supports independent extension, repayment, and permissionless recovery after expiry. |
 | **Flash composition** | Basket vectors or individual Diamond-held assets can be borrowed through dedicated typed callbacks while nested flash loans remain blocked. |
 | **Canonical v4 liquidity** | Basket creators choose each constituent pool's static native LP fee, tick spacing, price, optional paid POL activation and optional seed while the mandatory Statics hook charges governed bilateral input/output fees. |
 | **Permissionless general pools** | Anyone can create a Statics-hook pool between two compatible ERC-20s or native ETH and an ERC-20, gated by an independent creation fee, EIP-712 creator authorization, selecting the native LP fee, tick spacing, and initial price, with a fixed 500-bps perpetual creator share and no mandatory liquidity seed. |
@@ -116,7 +116,7 @@ not a permanent transfer exemption.
 │ user gateway + PositionNFT ERC-721 + shared custody               │
 │                                                                    │
 │  ├─ Basket creation / mint / redemption / lifecycle               │
-│  ├─ Basket collateral / lending / repayment / recovery            │
+│  ├─ Wallet basket credit / repayment / recovery            │
 │  ├─ Global Statics staking + selected multi-asset rewards          │
 │  ├─ Dollar gateway + pairing-risk liquidity                        │
 │  ├─ Basket-vector and single-asset flash loans                     │
@@ -425,22 +425,24 @@ and permissionless execute calldata.
 
 All staged and fresh cuts are derived from
 `script/libraries/StaticsProtocolPlan.sol`. The staged regression advances one
-Diamond through every timelocked batch, then compares all 367 selector routes
+Diamond through every timelocked batch, then compares all 438 selector routes
 and implementation runtime hashes, plus all 95 Dollar Core selector routes and
 runtimes, with a fresh full deployment.
 
 The launcher validates governance addresses, Dollar risk parameters, oracle bounds, sequencer requirements, WETH, chain-specific v4 dependencies, runtime code hashes, hook permissions, and immutable bindings. Its fresh-deployment architecture is:
 
 ```text
-Phase 1 StaticsDiamond:   29 facets, 189 selectors
-Phase 2 StaticsDiamond:   41 facets, 282 selectors cumulative
-Phase 3 StaticsDiamond:   46 facets, 340 selectors cumulative
-Phase 4 StaticsDiamond:   51 facets, 367 selectors cumulative
-Full StaticsDiamond:      51 facets, 367 selectors
+Phase 1 StaticsDiamond:   35 facets, 229 selectors
+Phase 2 StaticsDiamond:   50 facets, 353 selectors cumulative
+Phase 3 StaticsDiamond:   55 facets, 411 selectors cumulative
+Phase 4 StaticsDiamond:   60 facets, 438 selectors cumulative
+Full StaticsDiamond:      60 facets, 438 selectors
 StaticsDollarCoreDiamond: 11 facets, 95 selectors (Phase 3 onward)
 Core.periphery == Core.positionNFT == StaticsDiamond
 Core owner == Diamond owner == StaticsTimelock
 ```
+
+The combined Phase 2 conversion cut has 51 facets and 359 selectors.
 
 For the Phase 1 launcher, `Core.*` does not exist and the Diamond alone is owned
 by `StaticsTimelock`.
@@ -589,8 +591,8 @@ The release sequence is intentionally explicit:
 6. Configure the pegged Mock USDG profile.
 7. Schedule and execute the owner-funded genesis basket launch.
 8. Link the standalone Genesis deployment through the split-governance handoff.
-9. Deploy the two adjustable testnet Morpho oracles, create both markets, then schedule and execute `ConfigureStaticsMorpho`.
-10. Mint USDstx through the pegged profile and seed both markets with `runSeedLiquidity()`.
+9. Deploy the adjustable testnet STATICS oracle, create the staked-STATICS market, then schedule and execute `ConfigureStaticsMorpho`.
+10. Mint USDstx through the pegged profile and seed the staked-STATICS market with `runSeedLiquidity()`.
 11. Deploy and fully fund the six-asset public rehearsal faucet.
 12. Verify both Diamond manifests, ownership, selector routing, immutable bindings, pool state, fee configuration, faucet inventory, and deployment runtime hashes.
 
@@ -813,9 +815,11 @@ A BasketToken represents a fixed constituent vector. Minting deposits the config
 
 Basket creators choose the immutable assets, bundle amounts, action-size fee tiers, flash fee, lending fees, LTV, recovery penalty, and loan duration. Assets remain permissionless and are not endorsed by inclusion.
 
+A wallet's BasketTokens mature for holder rewards after a 24-hour warm-up, rounded up to an hourly boundary. Mature balances earn the holder share of supported in-kind fees at settlement. The Diamond holds a separate reward reserve for each basket and asset. A holder can claim each asset after exiting, and can opt out of third-party submissions without affecting direct claims.
+
 ### Shared PositionNFT
 
-`StaticsDiamond` is the ERC-721 PositionNFT contract. A position owns all attached basket collateral, Dollar series legs, reward selections, and loans. User Uniswap v4 LP NFTs remain in the selected recipient's wallet and are not PositionNFT legs. ERC-721 transfer moves authority over the complete economic position. A position cannot close while any module leg remains active.
+`StaticsDiamond` is the ERC-721 PositionNFT contract. A position carries attached Dollar series legs, global STATICS staking and reward selections, and non-basket Morpho collateral and debt. ERC-721 transfer moves authority over those positions. A position cannot close while any module leg remains active. Basket shares and credit locks stay in the holder's wallet. User Uniswap v4 LP NFTs remain in the selected recipient's wallet.
 
 New PositionNFT creation charges the exact configured native fee; existing positions can be reused without paying again. Module entry points attach the first leg atomically so receiver callbacks cannot leave an empty initializing position.
 
@@ -942,19 +946,14 @@ for (uint256 i; i < assets.length; ++i) {
 
 basket.mint(basketId, shares, msg.sender, maximumAmountsIn);
 
-IERC20(basketToken).approve(staticsDiamond, shares);
 uint256[] memory minimumAmountsOut = basket.quoteRedeem(basketId, shares);
 basket.redeem(basketId, shares, msg.sender, minimumAmountsOut);
 ```
 
-**Deposit basket collateral and borrow constituents**
+**Lock wallet shares and borrow constituents**
 
 ```solidity
-IERC20(basketToken).approve(staticsDiamond, collateralShares);
-basketCollateral.depositBasketCollateral(positionId, basketId, collateralShares);
-
 (uint256 loanId, uint256[] memory principals) = lending.borrow(
-    positionId,
     basketId,
     collateralShares,
     msg.sender

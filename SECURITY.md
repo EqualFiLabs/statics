@@ -49,9 +49,9 @@ shared reentrancy guards. See [native ETH Phase 1](docs/adr/native-eth-phase-one
 Owner-marked impaired basket constituents have a separate explicit
 healthy-asset redemption path. Burning permanently forfeits impaired backing;
 there are no recovery claims. Residual assets stay reserved to that basket,
-without treasury reclassification. Basket reward claims pay healthy currencies
-and permanently forfeit impaired-constituent entitlements without calling those
-tokens; forfeited rewards remain reserved in the fee account. See [basket impairment](docs/adr/basket-impairment.md).
+without treasury reclassification. Basket holder rewards stop accruing in an impaired constituent. Existing
+credit remains reserved per basket and asset, and an unsuccessful payout leaves
+it intact. Each claim accesses only its selected reward asset. See [basket impairment](docs/adr/basket-impairment.md).
 
 ## Custody and execution
 
@@ -270,10 +270,9 @@ needs ERC-20 allowance, and ownership grants no implicit exemption. Exact ticket
 are consumed before distributor fallback; PoolManager lock, directional-budget
 and claim checks take precedence over every distributor approval.
 
-Morpho uses this registry without per-token bindings or ingress permissions.
-The later Morpho configuration batch explicitly approves its contract; Phase 2
-leaves distributor approvals empty and Morpho selectors absent. Governance is
-responsible for maintaining Morpho approval; no special revocation guard exists.
+Morpho collateral uses staked STATICS. A restricted BasketToken sent to a
+Morpho account can still be recovered through a Diamond-authorized exact
+transfer by the account's recovery beneficiary.
 Direct collateral deposits credited to a Statics position's Morpho account count
 toward Morpho health without increasing tracked collateral or Statics stake.
 Only collateral above the tracked amount is untracked surplus. Existing surplus
@@ -284,21 +283,20 @@ forfeiture. This preserves net-balance accounting rather than introducing a
 historical liquidation penalty. Donations to previously tracked markets can
 require surplus recovery before position closure; the account must be empty.
 
-Holding a BasketToken in a wallet does not earn basket-specific fees. Deposited
-BasketTokens, including collateral locked for a basket loan, enter the isolated
-basket reward denominator. Global rewards separately require staking the
-deployment-configured ERC-20 in a PositionNFT. Position owners or approved
-operators must claim rewards through transactions; nothing runs in the
-background. A guardian staking pause blocks new global stake and reward-asset
+Wallet-held BasketTokens mature for fee rewards after a 24-hour warm-up.
+System custody carries no eligible weight. Wallet locks for basket loans
+preserve existing eligibility and constrain ordinary transfers and burns.
+Funded rewards are reserved by basket and asset. Third-party submissions
+pay only the beneficiary and may be disabled by each wallet. Global rewards
+separately require staking the configured ERC-20 in a PositionNFT. A guardian staking pause blocks new global stake and reward-asset
 opt-ins. It does not block unstaking, reward-asset opt-outs, reward claims, or
 Position closure. Undeployed global stake has no withdrawal cooldown, but newly
 supplied weight is subject to the governed gauge-allocation cooldown before it
 can increase or redirect PoolId allocations. Stake supplied to Morpho must first
 be recalled. Initial stake, reward-asset
 selections, and top-ups mature through a per-asset hourly ring no earlier than
-24 hours after scheduling. Basket collateral uses the same delayed hourly
-eligibility model, but unlocked and undeployed shares have no separate
-withdrawal-time gate. Fee and position interactions roll due buckets. Dollar passive Risk Share reward
+24 hours after scheduling. Fee and position interactions roll due buckets.
+Dollar passive Risk Share reward
 eligibility does not exist: supplied Risk Shares are immediately consumable by
 the pairing vault and earn only through actual consumption.
 

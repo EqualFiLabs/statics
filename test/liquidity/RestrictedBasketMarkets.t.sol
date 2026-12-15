@@ -24,6 +24,7 @@ import {LibRangeGauge} from "../../src/libraries/LibRangeGauge.sol";
 import {LibMarketTape} from "../../src/libraries/LibMarketTape.sol";
 import {LibGlobalRewards} from "../../src/libraries/LibGlobalRewards.sol";
 import {StaticsBasketHook} from "../../src/liquidity/StaticsBasketHook.sol";
+import {StaticsBasketRewardLedger} from "../../src/tokens/StaticsBasketRewardLedger.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
 import {MockERC20} from "../mocks/MockERC20.sol";
 import {CanonicalV4Router} from "../helpers/CanonicalPoolTestBase.sol";
@@ -54,8 +55,18 @@ contract RestrictedMarketProtocol is BasketSettlementFacet, RangeGaugeCallbackFa
         ls.integrationInstalled = true;
     }
 
-    function deployToken(IPoolManager manager, uint256 basketId) external returns (StaticsBasketToken token) {
+    function deployToken(IPoolManager manager, uint256 basketId, address constituent)
+        external
+        returns (StaticsBasketToken token)
+    {
         token = new StaticsBasketToken("Basket", "B", address(this), basketId, manager);
+        address[] memory constituents = new address[](1);
+        constituents[0] = constituent;
+        StaticsBasketRewardLedger ledger = new StaticsBasketRewardLedger(
+            address(this), address(manager), address(token), constituents, [address(0), address(0), address(0)]
+        );
+        token.bindRewardLedger(ledger, ledger.rewardTermsHash());
+        LibBasket.basketStorage().baskets[basketId].assets.push(constituent);
         LibBasket.registerToken(address(token), basketId);
         LibBasket.basketStorage().baskets[basketId].token = address(token);
     }
@@ -147,8 +158,8 @@ contract RestrictedBasketMarketsTest is Test, IUnlockCallback {
         protocol = new RestrictedMarketProtocol(manager);
         router = new CanonicalV4Router(manager);
         hook = _deployHook();
-        token = protocol.deployToken(manager, 0);
         asset = new MockERC20("Underlying", "U", 18);
+        token = protocol.deployToken(manager, 0, address(asset));
         key = _deployMarket(address(token), address(asset));
         protocol.register(key, address(this));
         vm.prank(address(protocol));
@@ -209,7 +220,7 @@ contract RestrictedBasketMarketsTest is Test, IUnlockCallback {
     }
 
     function testBothRestrictedCurrenciesAndLifecycleRelationships() public {
-        StaticsBasketToken other = protocol.deployToken(manager, 1);
+        StaticsBasketToken other = protocol.deployToken(manager, 1, address(asset));
         PoolKey memory bothKey = _deployMarket(address(token), address(other));
         protocol.register(bothKey, address(this));
         vm.prank(address(protocol));

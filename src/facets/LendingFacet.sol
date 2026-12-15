@@ -13,19 +13,16 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 import {LibBasket} from "../libraries/LibBasket.sol";
-import {LibBasketRewards} from "../libraries/LibBasketRewards.sol";
 import {LibGlobalRewards} from "../libraries/LibGlobalRewards.sol";
 import {LibCustody} from "../libraries/LibCustody.sol";
 import {LibGovernance} from "../libraries/LibGovernance.sol";
 import {LibLending} from "../libraries/LibLending.sol";
 import {LibLoanOrigination} from "../libraries/LibLoanOrigination.sol";
-import {LibMorpho} from "../libraries/LibMorpho.sol";
-import {LibPosition} from "../position/LibPosition.sol";
-import {LibPositionPortfolio} from "../libraries/LibPositionPortfolio.sol";
 
 contract LendingFacet is IStaticsLending, ReentrancyGuard {
     error BasketNotFound(uint256 basketId);
     error LoanNotFound(uint256 loanId);
+    error UnauthorizedBorrower(uint256 loanId, address caller);
     error ActionPaused(uint256 action);
     error InsufficientVaultBalance(address asset, uint256 required, uint256 available);
     error LoanExpired(uint256 loanId, uint40 maturity);
@@ -40,16 +37,15 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         bytes32 custodyAccount;
     }
 
-    function borrow(uint256 positionId, uint256 basketId, uint256 sharesIn, address receiver)
+    function borrow(uint256 basketId, uint256 sharesIn, address receiver)
         external
         nonReentrant
         returns (uint256 loanId, uint256[] memory principals)
     {
         LibLoanOrigination.OriginationRequest memory request = LibLoanOrigination.OriginationRequest({
-            positionId: positionId,
             basketId: basketId,
             sharesIn: sharesIn,
-            operator: msg.sender,
+            borrower: msg.sender,
             eventReceiver: receiver,
             principalReceiver: receiver
         });
@@ -59,7 +55,6 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
     function repay(uint256 loanId) external nonReentrant {
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
         LibLending.Loan memory current = _getLoan(ls, loanId);
-        LibMorpho.syncIfInitialized(current.positionId, msg.sender);
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
         LibBasket.Basket storage configured = _getBasket(bs, current.basketId);
         bytes32 custodyAccount = LibCustody.basketAccount(current.basketId);
@@ -82,10 +77,8 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
             delete ls.principals[loanId][asset];
         }
         delete ls.loans[loanId];
-        LibPositionPortfolio.removeLoan(current.positionId, loanId);
-        LibBasketRewards.unlockAfterRepay(current.positionId, current.basketId, configured, current.collateralShares);
-        LibPosition.decrementObligation(current.positionId);
-        emit LoanRepaid(loanId, current.positionId, msg.sender);
+        StaticsBasketToken(configured.token).closeCredit(current.borrower, current.collateralShares, 0);
+        emit LoanRepaid(loanId, current.borrower, msg.sender);
     }
 
     function extend(uint256 loanId, uint256[] calldata grossAmountsIn)
@@ -96,7 +89,7 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         _enforceNotPaused(LibGovernance.PAUSE_EXTEND);
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
         LibLending.Loan storage current = _getLoanStorage(ls, loanId);
-        LibPosition.enforceAuthorized(current.positionId, msg.sender);
+        if (msg.sender != current.borrower) revert UnauthorizedBorrower(loanId, msg.sender);
         if (block.timestamp > current.maturity) revert LoanExpired(loanId, current.maturity);
 
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
@@ -131,7 +124,6 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
     function recover(uint256 loanId) external nonReentrant {
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
         LibLending.Loan memory current = _getLoan(ls, loanId);
-        LibMorpho.syncIfInitialized(current.positionId, msg.sender);
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
         LibBasket.Basket storage configured = _getBasket(bs, current.basketId);
         RecoveryQuote memory quoted = _quoteRecovery(ls, loanId, current, configured);
@@ -139,22 +131,15 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
             revert LoanNotRecoverable(loanId, quoted.recoverableAt);
         }
 
-        LibBasketRewards.releaseAfterRecovery(
-            current.positionId, current.basketId, configured, current.collateralShares, quoted.burnShares
-        );
+        delete ls.loans[loanId];
+        StaticsBasketToken(configured.token).closeCredit(current.borrower, current.collateralShares, quoted.burnShares);
         RecoveryContext memory context =
             RecoveryContext(loanId, current.basketId, LibCustody.basketAccount(current.basketId));
         uint256 length = configured.assets.length;
         for (uint256 i; i < length; ++i) {
             _recoverAsset(ls, bs, configured, quoted, context, i);
         }
-        delete ls.loans[loanId];
-        LibPositionPortfolio.removeLoan(current.positionId, loanId);
-        LibCustody.release(context.custodyAccount, configured.token, quoted.burnShares);
-        StaticsBasketToken(configured.token).burn(address(this), quoted.burnShares);
-        LibBasketRewards.deactivateIfEmpty(current.positionId, current.basketId);
-        LibPosition.decrementObligation(current.positionId);
-        emit LoanRecovered(loanId, current.positionId, msg.sender, quoted.burnShares, quoted.unlockedShares);
+        emit LoanRecovered(loanId, current.borrower, msg.sender, quoted.burnShares, quoted.unlockedShares);
     }
 
     function _recoverAsset(
@@ -237,7 +222,7 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
             principals[i] = ls.principals[loanId][configured.assets[i]];
         }
         result = LoanView({
-            positionId: current.positionId,
+            borrower: current.borrower,
             basketId: current.basketId,
             collateralShares: current.collateralShares,
             feeShares: current.feeShares,
@@ -281,7 +266,7 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         returns (LibLending.Loan storage current)
     {
         current = ls.loans[loanId];
-        if (current.positionId == 0) revert LoanNotFound(loanId);
+        if (current.borrower == address(0)) revert LoanNotFound(loanId);
     }
 
     function _quoteRecovery(

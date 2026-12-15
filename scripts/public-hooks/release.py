@@ -15,7 +15,7 @@ IPFS_NAMES = ("StaticsBasketHook", "StaticsBasketTokenFactory", "StaticsBasketTo
 REQUIRED_PHASE_TWO_GAS_CASES = {
     "upgrade-cut", "max-basket-prepare", "max-basket-finalize",
     "max-basket-mint", "max-basket-redeem", "max-basket-pol-close", "max-basket-unwind",
-    "max-staged-first-eight", "max-staged-last-eight", "max-unseeded-launch",
+    "max-staged-first-four", "max-staged-middle-six", "max-staged-last-six", "max-unseeded-launch",
 }
 ETHEREUM_TRANSACTION_GAS_LIMIT = 2**24
 TARGET_CAP_GAS_CASES = {"max-basket-finalize"}
@@ -179,7 +179,7 @@ def check_dry_run(report, artifacts, destination, commit):
                 raise ValueError(f"simulated initcode differs from the frozen build: {name}")
             immutable_values = check_runtime(frozen[name], runtime)
         checked[label] = {**item, "artifact": name, "immutableValues": immutable_values}
-    if len(facet_addresses) != 51 or len(selectors) != 358:
+    if len(facet_addresses) != 50 or len(selectors) != 353:
         raise ValueError("incomplete Phase 1/2 selector simulation")
     enforce_embedded_token(hexbytes(checked["StaticsBasketTokenFactory"]["runtime"]),
                            hexbytes(frozen["StaticsBasketToken"]["bytecode"]["object"]))
@@ -193,7 +193,7 @@ def simulate(destination, artifacts, commit):
     report_path.parent.mkdir(parents=True, exist_ok=True)
     if report_path.exists():
         raise ValueError("dry-run report already exists")
-    environment = {**os.environ, "FOUNDRY_BYTECODE_HASH": "ipfs",
+    environment = {**os.environ, "FOUNDRY_BYTECODE_HASH": "ipfs", "FOUNDRY_CBOR_METADATA": "true",
                    "STATICS_PUBLIC_HOOK_FORK": "true", "STATICS_RELEASE_COMMIT": commit,
                    "STATICS_PUBLIC_HOOK_REPORT": str(report_path)}
     with (destination / "dry-run.log").open("w") as log:
@@ -303,73 +303,69 @@ def check_gas_evidence(run, summary):
 
 
 def check_impairment_evidence(run, requirements):
-    """Require frozen-asset rollback, token-free exits, and reward forfeiture."""
-    from execution_evidence import calls, read_inside, require
+    """Require frozen-asset rollback, token-free exits, and preserved wallet rewards."""
+    from execution_evidence import at_path, calls, read_inside, require
     rows = {row["case"]: row for row in map(json.loads,
             (run / "case-evidence.jsonl").read_text().splitlines())}
-    for name in ("impaired-owner", "impaired-mint-blocked", "impaired-ordinary-blocked",
-                 "impaired-minimum", "impaired-locked", "impaired-reward-unauthorized", "impaired-reward-replay"):
+    failures = ("impaired-owner", "impaired-mint-blocked", "impaired-ordinary-blocked",
+                "impaired-minimum", "impaired-locked", "impaired-reward-unauthorized", "impaired-reward-frozen")
+    for name in failures:
         require(requirements[name]["status"] == "0x0"
                 and "impairment" in requirements[name]["requiredState"], "impaired rollback evidence weakened")
     state = read_inside(run, rows["impaired-minimum"]["stateFile"])["before"]["impairment"]
     require(state["flagged"] is True and state["frozen"] is True, "asset was not impaired and frozen")
-    for name in ("impaired-repay", "impaired-wallet-exit", "impaired-position-exit", "impaired-reward-claim"):
+    successes = ("impaired-repay", "impaired-wallet-exit", "impaired-final-wallet-exit",
+                 "impaired-reward-claim", "impaired-reward-replay", "impaired-reward-dust")
+    for name in successes:
         require(requirements[name]["status"] == "0x1", "impaired settlement did not succeed")
         trace = read_inside(run, rows[name]["traceFile"])
         require(not any(call.get("to", "").lower() == state["asset"].lower()
                         for _, call, _ in calls(trace)), "impaired asset called during settlement")
+    replay = rows["impaired-reward-replay"]
+    call, _ = at_path(read_inside(run, replay["traceFile"]), replay["callPath"])
+    require(call.get("output") == "0x" + "00" * 32, "repeated healthy reward claim paid twice")
     check_impaired_reward_evidence(run, rows, state["asset"])
 
 
 def check_impaired_reward_evidence(run, rows, asset):
     from execution_evidence import at_path, read_inside, require
-    from phase_two_runtime import data, decoded
+    from phase_two_runtime import data
     row = rows["impaired-reward-claim"]
     receipt = read_inside(run, row["receiptFile"])
     evidence = read_inside(run, "impaired-reward-claim.json")
     require(evidence["transactionHash"] == receipt["transactionHash"]
             and evidence["blockHash"] == receipt["blockHash"], "reward claim receipt binding differs")
-    words = [int(row["calldata"][i:i+64], 16) for i in range(10, len(row["calldata"]), 64)]
-    require(len(words) == 3, "reward claim arguments missing")
-    position, basket, receiver = words
-    expected = list(map(int, evidence["earned"]))
-    assets = evidence["assets"]
-    require(len(assets) == len(expected) == 3 and assets[2].lower() == asset.lower()
-            and expected[0] > 0 and expected[1] == 0 and expected[2] > 0, "mixed reward evidence missing")
-    events = [log for log in receipt["logs"] if log["address"].lower() == row["to"].lower()]
-    forfeited = keccak(b"BasketRewardForfeited(uint256,uint256,address,uint256)")
-    claimed = keccak(b"BasketRewardClaimed(uint256,uint256,address,address,uint256)")
-    require(any(log["topics"][0] == forfeited and list(map(lambda x: int(x, 16), log["topics"][1:]))
-                == [position, basket, int(asset, 16)] and int(log["data"], 16) == expected[2]
-                for log in events), "exact reward forfeiture event missing")
-    require(any(log["topics"][0] == claimed and list(map(lambda x: int(x, 16), log["topics"][1:]))
-                == [position, basket, int(assets[0], 16)]
-                and int(log["data"][2:66], 16) == receiver and int(log["data"][66:], 16) == expected[0]
-                for log in events), "healthy reward payout event missing")
+    basket, reward_token, wallet = evidence["basket"], evidence["rewardToken"], evidence["wallet"]
+    require(row["sender"].lower() == wallet.lower()
+            and row["calldata"].lower() == data("claimBasketHolderReward(uint256,address)", basket, reward_token).lower(),
+            "direct wallet reward terms differ")
+    healthy, frozen, reserve = (int(evidence[k]) for k in ("healthyCredit", "frozenCredit", "frozenReserve"))
+    require(healthy > 0 and 0 < frozen <= reserve and reward_token.lower() != asset.lower(),
+            "mixed wallet reward evidence missing")
+    claim_event = keccak(b"BasketHolderRewardClaimed(uint256,address,address,uint256)")
+    require(any(log["address"].lower() == row["to"].lower() and log["topics"][0] == claim_event
+                and list(map(lambda x: int(x, 16), log["topics"][1:])) == [basket, int(reward_token, 16), int(wallet, 16)]
+                and int(log["data"], 16) == healthy for log in receipt["logs"]), "healthy wallet reward event missing")
     call, _ = at_path(read_inside(run, row["traceFile"]), row["callPath"])
-    output = decoded(subprocess.check_output(["cast", "abi-decode", "f()(address[],uint256[])", call["output"], "--json"], text=True))
-    require([x.lower() for x in output[0]] == [x.lower() for x in assets]
-            and list(map(int, output[1])) == [expected[0], 0, 0], "reward claim return differs")
+    require(call.get("output") == "0x" + f"{healthy:064x}", "wallet reward claim return differs")
     views = list(map(json.loads, (run / "observed-views.jsonl").read_text().splitlines()))
-    def observed(calldata, value):
-        return any(view["blockHash"] == receipt["blockHash"] and view["to"].lower() == row["to"].lower()
+
+    def observed(calldata, value, before=False):
+        return any(view["to"].lower() == row["to"].lower()
                    and view["request"]["data"].lower() == calldata.lower()
-                   and int(view["result"], 16) == value for view in views)
-    fee_account = keccak(b"statics.custody.account.fees")
-    reservation = data("reservedByAccount(bytes32,address)", fee_account, asset)
-    require(observed(reservation, int(evidence["feeReserved"])), "forfeited fee reservation observation missing")
-    require(any(view["to"].lower() == row["to"].lower() and view["request"]["data"].lower() == reservation.lower()
-                and int(view["result"], 16) == int(evidence["feeReserved"])
-                and int(view["blockNumber"], 16) < int(receipt["blockNumber"], 16) for view in views),
-            "pre-claim fee reservation observation missing")
-    state_call = data("basketRewardState(uint256,address)", basket, asset)
-    require(any(view["blockHash"] == receipt["blockHash"] and view["to"].lower() == row["to"].lower()
-                and view["request"]["data"].lower() == state_call.lower()
-                and len(view["result"]) == 2 + 5 * 64 and int(view["result"][-64:], 16) == 0
-                for view in views), "forfeited claim cleanup observation missing")
+                   and int(view["result"], 16) == value
+                   and (int(view["blockNumber"], 16) < int(receipt["blockNumber"], 16)
+                        if before else view["blockHash"] == receipt["blockHash"]) for view in views)
+
+    frozen_earned = data("basketHolderEarned(uint256,address,address)", basket, wallet, asset)
+    frozen_reserve = data("basketHolderRewardReserve(uint256,address)", basket, asset)
+    healthy_earned = data("basketHolderEarned(uint256,address,address)", basket, wallet, reward_token)
+    require(observed(frozen_earned, frozen, True) and observed(frozen_earned, frozen)
+            and observed(frozen_reserve, reserve, True) and observed(frozen_reserve, reserve)
+            and observed(healthy_earned, 0), "per-asset claim and retained credit observations missing")
 
 
-def check_rehearsal(destination, artifacts, commit):
+def check_rehearsal(destination, commit):
     """Require the pinned Cast/Anvil Phase 2 and later Morpho evidence."""
     import sys
     sys.path.insert(0, str(ROOT / "scripts/phase-one-rehearsal/helpers"))
@@ -397,7 +393,7 @@ def check_rehearsal(destination, artifacts, commit):
     require(summary.get("status") == "pass" and summary.get("kind") == "local-anvil-fork"
             and summary.get("sourceCommit") == commit and summary.get("forkBlock") == fixture["block"]
             and summary.get("forkBlockHash") == fixture["blockHash"]
-            and summary.get("facetCount") == 51 and summary.get("selectorCount") == 358
+            and summary.get("facetCount") == 50 and summary.get("selectorCount") == 353
             and summary.get("mandatoryCases") == len(module.MANDATORY), "Phase 2 rehearsal summary drift")
     require(morpho.get("status") == "pass" and morpho.get("kind") == "local-anvil-later-morpho"
             and morpho.get("sourceCommit") == commit, "later Morpho rehearsal summary drift")
@@ -431,7 +427,8 @@ def check_rehearsal(destination, artifacts, commit):
     return result
 
 
-def freeze(destination):
+def freeze(destination, extra_roots=(), extra_names=(), qualification=None):
+    names = (*IPFS_NAMES, *extra_names)
     status = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, text=True).splitlines()
     if any(not row[3:].startswith(".solidity-auditor/") for row in status):
         raise ValueError("commit the complete candidate before freezing")
@@ -444,10 +441,11 @@ def freeze(destination):
     roots = ["src/facets", "src/position/PositionNFTFacet.sol", "src/diamond/StaticsInterfaceInit.sol",
              "src/liquidity/StaticsBasketHook.sol", "src/liquidity/StaticsBasketTokenFactory.sol",
              "src/liquidity/StaticsLiquidityManager.sol", "src/diamond/StaticsPublicHookReleaseInit.sol"]
+    roots.extend(extra_roots)
     with (destination / "build.log").open("w") as log:
         # Importers of IPFS-restricted roots use this profile in the typed dry run.
         # Pin the same metadata mode for every artifact in this isolated release.
-        environment = {**os.environ, "FOUNDRY_BYTECODE_HASH": "ipfs"}
+        environment = {**os.environ, "FOUNDRY_BYTECODE_HASH": "ipfs", "FOUNDRY_CBOR_METADATA": "true"}
         subprocess.run(["forge", "build", *roots, "--use", "0.8.33", "--out", str(build / "out"),
                         "--cache-path", str(build / "cache"), "--build-info", "--build-info-path", str(build / "info")],
                        cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)
@@ -464,7 +462,7 @@ def freeze(destination):
         if len(target) != 1:
             continue
         source, name = next(iter(target.items()))
-        if not (is_facet(source) or name in IPFS_NAMES or name in
+        if not (is_facet(source) or name in names or name in
                 ("StaticsLiquidityManager", "StaticsPublicHookReleaseInit")):
             continue
         creation = hexbytes(a["bytecode"]["object"])
@@ -491,8 +489,20 @@ def freeze(destination):
             result = json.loads(output.stdout)
             if any(error.get("severity") == "error" for error in result.get("errors", [])):
                 raise ValueError("independent source reproduction failed")
-            reproduced[input_digest] = result["contracts"]
-        exact = reproduced[input_digest][source][name]
+            declarations = {}
+            def collect(node):
+                if isinstance(node, dict):
+                    if node.get("nodeType") == "VariableDeclaration" and node.get("mutability") == "immutable":
+                        declarations[str(node["id"])] = node["name"]
+                    for child in node.values():
+                        collect(child)
+                elif isinstance(node, list):
+                    for child in node:
+                        collect(child)
+            collect(result.get("sources", {}))
+            reproduced[input_digest] = (result["contracts"], declarations)
+        contracts, declarations = reproduced[input_digest]
+        exact = contracts[source][name]
         enforce_reproduction(a, exact)
 
         directory = destination / "contracts" / name
@@ -502,7 +512,9 @@ def freeze(destination):
             continue
         save(directory / "standard-input.json", standard)
         save(directory / "metadata.json", metadata)
-        save(directory / "artifact.json", {k: a[k] for k in ("abi", "bytecode", "deployedBytecode", "methodIdentifiers")})
+        frozen = {k: a[k] for k in ("abi", "bytecode", "deployedBytecode", "methodIdentifiers")}
+        frozen["immutableNames"] = {key: declarations[key] for key in a["deployedBytecode"].get("immutableReferences", {})}
+        save(directory / "artifact.json", frozen)
         constructor = next((v["inputs"] for v in a["abi"] if v.get("type") == "constructor"), [])
         entry = {"source": source, "name": name, "compiler": metadata["compiler"]["version"],
                  "creationKeccak": keccak(creation), "runtimeTemplateKeccak": keccak(runtime),
@@ -512,7 +524,7 @@ def freeze(destination):
         if len(runtime) > 24_576:
             raise ValueError(f"EIP-170 overflow: {name}")
         artifacts[name] = entry
-    for name in IPFS_NAMES:
+    for name in names:
         if name not in artifacts:
             raise ValueError(f"missing release root: {name}")
     # Assert the factory runtime embeds the same metadata-bearing token creation payload.
@@ -526,7 +538,8 @@ def freeze(destination):
     enforce_embedded_token(hexbytes(factory_artifact["deployedBytecode"]["object"]),
                            creation_of("StaticsBasketToken"))
     dry_run = simulate(destination, artifacts, commit)
-    rehearsal = check_rehearsal(destination, artifacts, commit)
+    rehearsal = check_rehearsal(destination, commit)
+    extra_evidence = qualification(destination, commit) if qualification else None
     if (any(not row[3:].startswith(".solidity-auditor/") for row in
             subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, text=True).splitlines())
             or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip() != commit):
@@ -536,6 +549,8 @@ def freeze(destination):
                 "foundry": subprocess.check_output(["forge", "--version"], text=True).strip(),
                 "dependencies": subprocess.check_output(["git", "submodule", "status", "--recursive"], cwd=ROOT, text=True).splitlines(),
                 "contracts": artifacts, "deployment": "TO_FILL_AFTER_DEPLOYMENT"}
+    if extra_evidence is not None:
+        manifest["conversion"] = extra_evidence
     manifest["releaseId"] = sha(canonical(manifest))
     save(destination / "manifest.json", manifest)
     print(json.dumps({"releaseId": manifest["releaseId"], "contracts": len(artifacts), "bundle": str(destination)}))

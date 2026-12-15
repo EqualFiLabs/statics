@@ -12,7 +12,7 @@ MANDATORY = {
     'morpho-unhealthy-liquidation', 'morpho-direct-topup', 'morpho-topup-sync',
     'morpho-exit-only', 'morpho-exit-deploy-blocked', 'morpho-exit-borrow-blocked', 'morpho-exit-repay',
     'morpho-healthy-liquidation', 'morpho-unsafe-surplus', 'morpho-surplus-withdrawal',
-    'morpho-recall', 'morpho-final-liquidation', 'morpho-loss-sync', 'morpho-liquidator-redemption',
+    'morpho-recall', 'morpho-final-liquidation', 'morpho-loss-sync', 'morpho-liquidator-receipt',
 }
 
 
@@ -44,32 +44,28 @@ def exercise(run):
     run.safe('later-morpho-cut', [run.diamond], [cut], case_target=run.diamond, case_data=cut)
     run.send(None, morpho, data('enableIrm(address)', ZERO), sender=run.executor)
     run.send(None, morpho, data('enableLltv(uint256)', 77*10**16), sender=run.executor)
-    market = (run.weth, run.token, oracle, ZERO, 77*10**16)
+    market = (run.weth, run.statics, oracle, ZERO, 77*10**16)
     encoded = command('cast','abi-encode','f('+MARKET+')', '('+','.join(map(str,market))+')')
     market_id = '0x'+keccak(bytes.fromhex(encoded[2:])).hex()
     run.send(None,morpho,data('createMarket('+MARKET+')',market))
-    config = [data('initializeMorphoIntegration(address,address,uint16)',morpho,run.weth,0),
-              data('setBasketDistributor(uint256,address,bool)',run.basket_id,morpho,True),
-              data('registerMorphoMarket('+MARKET+',uint8,uint256,uint8)',market,1,run.basket_id,1)]
-    run.safe('morpho-configuration',[run.diamond]*3,config,case_target=run.diamond,case_data=config[1])
-    require(run.scalar(run.diamond,'isBasketDistributor(uint256,address)(bool)',run.basket_id,morpho), 'Morpho approval missing after batch')
+    config = [data('initializeMorphoIntegration(address,address,uint16)', morpho, run.weth, 0),
+              data('registerMorphoMarket('+MARKET+',uint8)', market, 1)]
+    run.safe('morpho-configuration', [run.diamond]*2, config, case_target=run.diamond, case_data=config[1])
+    configured = run.scalar(run.diamond, 'morphoMarket(bytes32)(('+MARKET+',uint8))', market_id)
+    require(configured[0][1].lower() == run.statics.lower() and int(configured[1]) == 1, 'staked STATICS market missing')
     run.send(None,run.weth,data('deposit()'),sender=run.executor,value=1000*10**18)
     run.approve(run.weth,morpho,sender=run.executor)
     run.send(None,morpho,data('supply('+MARKET+',uint256,uint256,address,bytes)',market,1000*10**18,0,run.executor,'0x'),sender=run.executor)
-    quote=run.scalar(run.diamond,'quoteMint(uint256,uint256)(uint256[])',run.basket_id,200*10**18)
-    run.send(None,run.diamond,data('mint(uint256,uint256,address,uint256[])',run.basket_id,200*10**18,run.alice,quote))
-    run.approve(run.token,run.diamond)
-    position=int(run.scalar(run.diamond,'nextPositionId()(uint256)'))
-    run.send(None,run.diamond,data('createAndDepositBasketCollateral(uint256,uint256,address)',run.basket_id,100*10**18,run.alice),
-             value=int(run.scalar(run.diamond,'positionCreationFee()(uint256)')))
+    run.approve(run.statics, run.diamond)
+    position = int(run.scalar(run.diamond, 'nextPositionId()(uint256)'))
+    run.send(None, run.diamond, data('createAndStake(uint256,address,address[])', 100*10**18, run.alice, [run.weth]),
+             value=int(run.scalar(run.diamond, 'positionCreationFee()(uint256)')))
     run.positions.append(position)
     run.send('morpho-tracked-deposit',run.diamond,data('deployMorphoCollateral(uint256,bytes32,uint256)',position,market_id,80*10**18))
     run.send('morpho-borrow',run.diamond,data('borrowMorphoUsd(uint256,bytes32,uint256,uint256,address)',position,market_id,50*10**18,MAX,run.alice))
     run.morpho_context=dict(address=morpho,position=position,market=market_id)
     account=run.scalar(run.diamond,'morphoAccount(uint256)(address,bool)',position)
     run.approve(run.weth,morpho)
-    require(int(run.scalar(run.token,'balanceOf(address)(uint256)',run.liquidator)) == 0,
-            'liquidator already owns basket collateral')
     run.send(None,run.weth,data('deposit()'),sender=run.liquidator,value=10*10**18)
     run.approve(run.weth,morpho,sender=run.liquidator)
     # A successful real liquidation establishes that the oracle change crosses the boundary.
@@ -78,7 +74,6 @@ def exercise(run):
     liquidation=data('liquidate('+MARKET+',address,uint256,uint256,bytes)',market,account,10**18,0,'0x')
     run.send('morpho-unhealthy-liquidation',morpho,liquidation,sender=run.liquidator)
     require(run.rpc('evm_revert',[checkpoint]),'unhealthy baseline reset failed')
-    stake=run.call(run.diamond,'basketCollateralPosition(uint256,uint256)((uint256,uint256,uint256))',position,run.basket_id)
     global_stake=run.call(run.diamond,'stakePosition(uint256)((uint256,uint16,uint256,uint256))',position)
     # Keep actual funded reward accounting in the comparison, rather than only an empty claim view.
     run.warp(25*3600)
@@ -86,16 +81,19 @@ def exercise(run):
     run.swap(None,key,key[0].lower()!=run.token.lower(),-10**14)
     for asset in (run.token,run.weth):
         run.send(None,run.diamond,data('settleProtocolPoolRevenue(bytes32,address)',run.pool_id(key),asset))
-    rewards=run.call(run.diamond,'getBasketRewards(uint256,uint256)(address[],uint256[])',position,run.basket_id)
-    require(any(int(v)>0 for v in rewards[1]),'reward comparison has no funded reward')
-    run.approve(run.token,morpho)
+    wallet = run.wallet_state(run.token, run.alice)
+    reward_assets = (run.token, run.weth, run.statics)
+    rewards = [run.holder_earned(run.basket_id, run.alice, asset) for asset in reward_assets]
+    require(any(rewards), 'wallet reward comparison has no funded credit')
+    run.approve(run.statics, morpho)
     run.send('morpho-direct-topup',morpho,data('supplyCollateral('+MARKET+',uint256,address,bytes)',market,60*10**18,account,'0x'))
     run.send('morpho-topup-sync',run.diamond,data('syncMorpho(uint256,bytes32)',position,market_id))
     view=run.scalar(run.diamond,'morphoPositionMarket(uint256,bytes32)((uint256,uint256,uint256,uint256,bool))',position,market_id)
     require(list(map(int,view[:3]))==[80*10**18,140*10**18,60*10**18],'direct top-up incorrectly changes tracked collateral')
-    require(stake==run.call(run.diamond,'basketCollateralPosition(uint256,uint256)((uint256,uint256,uint256))',position,run.basket_id), 'direct top-up grants basket stake')
+    require(wallet == run.wallet_state(run.token, run.alice), 'direct top-up changed wallet eligibility or credit locks')
     require(global_stake==run.call(run.diamond,'stakePosition(uint256)((uint256,uint16,uint256,uint256))',position),'direct top-up grants STATICS stake')
-    require(rewards==run.call(run.diamond,'getBasketRewards(uint256,uint256)(address[],uint256[])',position,run.basket_id),'direct top-up grants funded rewards')
+    require(rewards == [run.holder_earned(run.basket_id, run.alice, asset) for asset in reward_assets],
+            'direct top-up changed funded wallet rewards')
     run.govern('morpho-exit-only','setMorphoMarketMode(bytes32,uint8)',market_id,2)
     run.send('morpho-exit-deploy-blocked',run.diamond,
              data('deployMorphoCollateral(uint256,bytes32,uint256)',position,market_id,10**18),
@@ -121,18 +119,21 @@ def exercise(run):
     run.send('morpho-surplus-withdrawal',run.diamond,withdrawal)
     run.send('morpho-recall',run.diamond,data('recallMorphoCollateral(uint256,bytes32,uint256)',position,market_id,5*10**18))
     run.send(None,oracle,data('setPrice(uint256)',5*10**35))
-    collateral_before = int(run.scalar(run.token,'balanceOf(address)(uint256)',run.liquidator))
-    run.send('morpho-final-liquidation',morpho,liquidation,sender=run.liquidator)
-    seized = int(run.scalar(run.token,'balanceOf(address)(uint256)',run.liquidator)) - collateral_before
-    require(seized >= 10**18, 'liquidator did not receive the seized basket collateral')
-    run.send('morpho-loss-sync',run.diamond,data('syncMorpho(uint256,bytes32)',position,market_id))
-    final=run.scalar(run.diamond,'morphoPositionMarket(uint256,bytes32)((uint256,uint256,uint256,uint256,bool))',position,market_id)
-    require(int(final[0])==74*10**18 and int(final[1])==74*10**18,'liquidation did not synchronize tracked loss')
-    run.send('morpho-liquidator-redemption',run.diamond,
-             data('redeem(uint256,uint256,address,uint256[])',run.basket_id,10**18,run.liquidator,[0,0]),
+    collateral_before = int(run.scalar(run.statics, 'balanceOf(address)(uint256)', run.liquidator))
+    run.send('morpho-final-liquidation', morpho, liquidation, sender=run.liquidator)
+    seized = int(run.scalar(run.statics, 'balanceOf(address)(uint256)', run.liquidator)) - collateral_before
+    require(seized == 10**18, 'liquidator did not receive exactly the seized STATICS collateral')
+    run.send('morpho-loss-sync', run.diamond, data('syncMorpho(uint256,bytes32)', position, market_id))
+    final = run.scalar(run.diamond, 'morphoPositionMarket(uint256,bytes32)((uint256,uint256,uint256,uint256,bool))',
+                       position, market_id)
+    require(int(final[0]) == 74*10**18 and int(final[1]) == 74*10**18,
+            'liquidation did not synchronize tracked loss')
+    recipient_before = int(run.scalar(run.statics, 'balanceOf(address)(uint256)', run.bob))
+    run.send('morpho-liquidator-receipt', run.statics, data('transfer(address,uint256)', run.bob, seized),
              sender=run.liquidator)
-    require(int(run.scalar(run.token,'balanceOf(address)(uint256)',run.liquidator)) == collateral_before + seized - 10**18,
-            'liquidator did not redeem seized collateral')
+    require(int(run.scalar(run.statics, 'balanceOf(address)(uint256)', run.bob)) - recipient_before == seized
+            and int(run.scalar(run.statics, 'balanceOf(address)(uint256)', run.liquidator)) == collateral_before,
+            'seized STATICS did not remain transferable')
     require(set(run.required)==MANDATORY,'later Morpho scenario missing')
     validate_cases(root,run.required)
     save(root/'case-requirements.json',run.required)

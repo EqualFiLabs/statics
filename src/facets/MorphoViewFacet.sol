@@ -30,7 +30,7 @@ contract MorphoViewFacet {
 
     function morphoMarket(bytes32 marketId_) external view returns (IStaticsMorpho.MarketConfigView memory view_) {
         LibMorpho.MarketConfig storage config = LibMorpho.requireMarket(marketId_);
-        view_ = IStaticsMorpho.MarketConfigView(config.params, config.kind, config.mode, config.basketId);
+        view_ = IStaticsMorpho.MarketConfigView(config.params, config.mode);
     }
 
     function morphoPositionMarket(uint256 positionId, bytes32 marketId_)
