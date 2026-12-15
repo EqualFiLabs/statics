@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {VmSafe} from "forge-std/Vm.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -80,6 +81,52 @@ contract StagedBasketLaunchTest is CanonicalPoolTestBase {
         vm.prank(alice);
         vm.expectRevert(BasketCreationFacet.InvalidBasketLaunchState.selector);
         staged.continueBasketLaunch(launch.id, launch.pools, launch.maximums, launch.deadline, 1);
+    }
+
+    function testSixteenAssetLaunchLeavesExecutionGasHeadroomAcrossThreeBatches() public {
+        Launch memory launch = _fixture(16);
+        _coolLaunchAccounts(launch);
+        uint256 beforeGas = gasleft();
+        _start(launch, 4, bytes32(0));
+        _assertLaunchExecutionGas("staged-token-and-first-four-gas", beforeGas - gasleft());
+        _assertProgress(launch, 4);
+
+        _coolLaunchAccounts(launch);
+        beforeGas = gasleft();
+        _continue(launch, 6);
+        _assertLaunchExecutionGas("staged-middle-six-gas", beforeGas - gasleft());
+        _assertProgress(launch, 10);
+
+        _coolLaunchAccounts(launch);
+        beforeGas = gasleft();
+        _continue(launch, 6);
+        _assertLaunchExecutionGas("staged-last-six-gas", beforeGas - gasleft());
+        _assertProgress(launch, 16);
+        assertEq(uint256(baskets.basketStatus(launch.id)), uint256(IStaticsBasket.BasketStatus.Active));
+        IStaticsBasketRewardLedger ledger = _assertBoundLedger(launch.token, launch.params.assets);
+        assertEq(ledger.effectiveEligibleShares(), 0);
+    }
+
+    function _assertLaunchExecutionGas(string memory label, uint256 used) private {
+        emit log_named_uint(label, used);
+        // Coverage compiles different bytecode. The budget is for the optimized release profile.
+        if (!vm.isContext(VmSafe.ForgeContext.Coverage)) assertLt(used, 15_000_000);
+    }
+
+    function _coolLaunchAccounts(Launch memory launch) private {
+        (address manager,) = basketLiquidity.liquidityManager();
+        vm.cool(IStaticsLiquidityManager(manager).positionManager());
+        vm.cool(manager);
+        vm.cool(address(poolManager));
+        vm.cool(address(diamond));
+        vm.cool(alice);
+        for (uint256 i; i < launch.params.assets.length; ++i) {
+            vm.cool(launch.params.assets[i]);
+        }
+        if (launch.token != address(0)) {
+            vm.cool(address(StaticsBasketToken(launch.token).rewardLedger()));
+            vm.cool(launch.token);
+        }
     }
 
     function testPreparedTokenSupportsStagedLaunch() public {
