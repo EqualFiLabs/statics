@@ -26,6 +26,7 @@ import {IStaticsBasketConversion} from "../interfaces/IStaticsBasketConversion.s
 import {IStaticsBasketArbitrage} from "../interfaces/IStaticsBasketArbitrage.sol";
 import {IStaticsBasketAdmin} from "../interfaces/IStaticsBasketAdmin.sol";
 import {IStaticsBasketCollateral} from "../interfaces/IStaticsBasketCollateral.sol";
+import {IStaticsBasketHolderRewards} from "../interfaces/IStaticsBasketHolderRewards.sol";
 import {IStaticsBasketRewards} from "../interfaces/IStaticsBasketRewards.sol";
 import {IStaticsAggregatedBatchRewards} from "../interfaces/IStaticsAggregatedBatchRewards.sol";
 import {IStaticsBatchRewards} from "../interfaces/IStaticsBatchRewards.sol";
@@ -519,11 +520,20 @@ library StaticsSelectors {
     }
 
     function basketRewards() internal pure returns (bytes4[] memory selectors) {
-        selectors = new bytes4[](4);
+        selectors = new bytes4[](13);
         selectors[0] = IStaticsBasketRewards.getBasketRewardAssets.selector;
         selectors[1] = IStaticsBasketRewards.getBasketRewards.selector;
         selectors[2] = IStaticsBasketRewards.claimBasketRewards.selector;
         selectors[3] = IStaticsBasketRewards.basketRewardState.selector;
+        selectors[4] = IStaticsBasketHolderRewards.fundBasketHolderRewards.selector;
+        selectors[5] = IStaticsBasketHolderRewards.basketHolderEarned.selector;
+        selectors[6] = IStaticsBasketHolderRewards.claimBasketHolderReward.selector;
+        selectors[7] = IStaticsBasketHolderRewards.claimBasketHolderRewardFor.selector;
+        selectors[8] = IStaticsBasketHolderRewards.claimForMany.selector;
+        selectors[9] = IStaticsBasketHolderRewards.basketHolderThirdPartyClaimsAllowed.selector;
+        selectors[10] = IStaticsBasketHolderRewards.setBasketHolderThirdPartyClaimsAllowed.selector;
+        selectors[11] = IStaticsBasketHolderRewards.basketHolderRewardReserve.selector;
+        selectors[12] = IStaticsBasketHolderRewards.syncBasketHolderRewardDust.selector;
     }
 
     function batchRewards() internal pure returns (bytes4[] memory selectors) {
