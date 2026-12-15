@@ -62,20 +62,7 @@ jobs:
       - name: Check reviewed baseline
         env:
           SLITHER_BIN: ${{ github.workspace }}/.slither-venv/bin/slither
-          SLITHER_RESULTS_DIR: ${{ runner.temp }}/slither-results
-        shell: bash
-        run: |
-          umask 077
-          log="$RUNNER_TEMP/slither-baseline.log"
-          status=0
-          scripts/run-slither.sh >"$log" 2>&1 || status=$?
-          warnings=$(awk '/^[Ww]arning([[:space:]]+\(|:|\[)/ { count++ } END { print count+0 }' "$log")
-          printf 'Slither baseline exited %s with %s warning diagnostics.\n' "$status" "$warnings"
-          if (( status != 0 )); then
-            grep -m 12 -A 5 -E '^[Ee]rror([[:space:](:\[]|$)|^Compiler run failed|^Slither (scope|baseline|produced)|^Blocking findings:' "$log" || true
-          fi
-          tail -n 12 "$log"
-          exit "$status"
+        run: scripts/run-slither.sh
 
   formal-verification:
     name: Formal verification / Halmos / ${{ matrix.target }}
@@ -290,19 +277,7 @@ jobs:
         with:
           version: nightly-bdd1162b2c24814d2424ffad4f8c587827f1a6ab
       - name: Build
-        shell: bash
-        run: |
-          umask 077
-          log="$RUNNER_TEMP/forge-build.log"
-          status=0
-          forge build >"$log" 2>&1 || status=$?
-          warnings=$(awk '/^[Ww]arning([[:space:]]+\(|:|\[)/ { count++ } END { print count+0 }' "$log")
-          printf 'Forge build exited %s with %s warning diagnostics.\n' "$status" "$warnings"
-          if (( status != 0 )); then
-            grep -m 12 -A 5 -E '^[Ee]rror([[:space:](:\[]|$)|^Compiler run failed' "$log" || true
-          fi
-          tail -n 12 "$log"
-          exit "$status"
+        run: forge build
       - name: Normalize V4 deployment artifacts
         shell: bash
         run: |
@@ -339,27 +314,7 @@ jobs:
         # The two largest setUps deploy the whole protocol in one synthetic EVM
         # transaction. Give those setup transactions explicit headroom; the
         # release rehearsal enforces the real per-transaction chain limits.
-        shell: bash
         run: |
-          umask 077
-          run_tests() {
-            local label="$1"
-            shift
-            local log="$RUNNER_TEMP/forge-test-${label}.log" status=0 warnings
-            "$@" >"$log" 2>&1 || status=$?
-            warnings=$(awk '/^[Ww]arning([[:space:]]+\(|:|\[)/ { count++ } END { print count+0 }' "$log")
-            printf 'Forge tests (%s) exited %s with %s warning diagnostics.\n' "$label" "$status" "$warnings"
-            if (( status != 0 )); then
-              grep -m 12 -A 5 -E '^[Ee]rror([[:space:](:\[]|$)|^Compiler run failed' "$log" || true
-              grep -m 30 -E '^\[FAIL|^Encountered |^Suite result: FAILED' "$log" || true
-              tail -n 24 "$log"
-            fi
-            if ! grep -E '^Ran [0-9]+ test suites? in ' "$log" && (( status == 0 )); then
-              tail -n 12 "$log"
-            fi
-            return "$status"
-          }
-
-          run_tests governance forge test -vv --gas-limit 4294967296 --match-contract '^DiamondGovernanceTest$'
-          run_tests invariants forge test -vv --gas-limit 4294967296 --match-contract '^UnifiedProtocolInvariantTest$'
-          run_tests remaining forge test -vv --no-match-contract '^(DiamondGovernanceTest|UnifiedProtocolInvariantTest)$'
+          forge test -vv --gas-limit 4294967296 --match-contract '^DiamondGovernanceTest$'
+          forge test -vv --gas-limit 4294967296 --match-contract '^UnifiedProtocolInvariantTest$'
+          forge test -vv --no-match-contract '^(DiamondGovernanceTest|UnifiedProtocolInvariantTest)$'
