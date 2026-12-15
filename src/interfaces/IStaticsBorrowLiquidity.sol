@@ -32,16 +32,14 @@ interface IStaticsBorrowLiquidity {
     );
     event BorrowedLiquidityProvided(
         uint256 indexed loanId,
-        uint256 indexed positionId,
+        address indexed borrower,
         uint256 indexed basketId,
-        address operator,
         address lpRecipient,
         uint256 sharesIn,
         uint256 basketSharesMinted,
         uint256[] v4TokenIds
     );
     function borrowAndProvideLiquidity(
-        uint256 positionId,
         uint256 basketId,
         uint256 sharesIn,
         LiquidityParams[] calldata pools,

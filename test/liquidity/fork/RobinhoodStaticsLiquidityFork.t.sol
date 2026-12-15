@@ -104,8 +104,8 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
     }
 
     function testCompletedStaticsLiquidityLifecycleUsesRobinhoodV4() public {
-        (uint256 basketId, address basketToken, uint256 positionId) = _createFundedBasket();
-        uint256 userTokenId = _provideCanonicalLiquidity(positionId, basketId);
+        (uint256 basketId, address basketToken) = _createFundedBasket();
+        uint256 userTokenId = _provideCanonicalLiquidity(basketId);
         assertEq(IERC721(address(positionManager)).ownerOf(userTokenId), alice);
         uint256[] memory quote = baskets.quoteMint(basketId, 10 ether);
         assetA.mint(alice, quote[0]);
@@ -140,8 +140,8 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
     }
 
     function testUniversalRouterQuotesAndSwapsCanonicalHookedPool() public {
-        (uint256 basketId, address basketToken, uint256 positionId) = _createFundedBasket();
-        _provideCanonicalLiquidity(positionId, basketId);
+        (uint256 basketId, address basketToken) = _createFundedBasket();
+        _provideCanonicalLiquidity(basketId);
 
         IStaticsBasketLiquidity.CanonicalPoolView memory configured =
             basketLiquidity.canonicalPool(basketId, address(assetA));
@@ -176,8 +176,8 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
     }
 
     function testGasCompareRestrictedHookWithOrdinaryTokenVanillaRobinhoodV4() public {
-        (uint256 basketId, address basketToken, uint256 positionId) = _createFundedBasket();
-        _provideCanonicalLiquidity(positionId, basketId);
+        (uint256 basketId, address basketToken) = _createFundedBasket();
+        _provideCanonicalLiquidity(basketId);
 
         IStaticsBasketLiquidity.CanonicalPoolView memory configured =
             basketLiquidity.canonicalPool(basketId, address(assetA));
@@ -310,7 +310,7 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
         assertGt(result, 0);
     }
 
-    function _createFundedBasket() private returns (uint256 basketId, address basketToken, uint256 positionId) {
+    function _createFundedBasket() private returns (uint256 basketId, address basketToken) {
         address[] memory assets = new address[](1);
         assets[0] = address(assetA);
         uint256[] memory amounts = new uint256[](1);
@@ -334,7 +334,7 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
         assetA.mint(alice, quote[0] + 100 ether);
         vm.startPrank(alice);
         assetA.approve(address(diamond), type(uint256).max);
-        (positionId,) = basketCollateral.createAndMintBasketCollateral(basketId, 100 ether, alice, quote);
+        baskets.mint(basketId, 100 ether, alice, quote);
         vm.stopPrank();
     }
 
@@ -362,7 +362,7 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
         vm.stopPrank();
     }
 
-    function _provideCanonicalLiquidity(uint256 positionId, uint256 basketId) private returns (uint256 tokenId) {
+    function _provideCanonicalLiquidity(uint256 basketId) private returns (uint256 tokenId) {
         IStaticsBorrowLiquidity.LiquidityParams[] memory pools = new IStaticsBorrowLiquidity.LiquidityParams[](1);
         pools[0] = IStaticsBorrowLiquidity.LiquidityParams({
             asset: address(assetA),
@@ -374,8 +374,8 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
             deadline: block.timestamp + 1 hours
         });
         vm.prank(alice);
-        (, uint256[] memory tokenIds) = IStaticsBorrowLiquidity(address(diamond))
-            .borrowAndProvideLiquidity(positionId, basketId, 20 ether, pools, alice);
+        (, uint256[] memory tokenIds) =
+            IStaticsBorrowLiquidity(address(diamond)).borrowAndProvideLiquidity(basketId, 20 ether, pools, alice);
         tokenId = tokenIds[0];
     }
 
