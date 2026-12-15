@@ -261,6 +261,7 @@ def run(output, count, mode, endpoint, pin, hops=1):
                     before = snapshot_books(local,f)
                     tx = {"from":f["buyer"], "to":f["router"] if path == "hook" else f["zap"], "data":f[path+"Data"], "gas":hex(CAP)}
                     # Only a fresh loopback node receives eth_sendTransaction.
+                    rpc(local,"evm_setNextBlockTimestamp",[int(f["blockTimestamp"])+idle+3+int(repeat)])
                     h = rpc(local,"eth_sendTransaction",[tx])
                     receipt = wait_receipt(local,h)
                     if not receipt or int(receipt["status"],16) != 1:
@@ -296,7 +297,8 @@ def run_wallet_round_trip(directory, profile, endpoint, pin):
     rows = []
     with prepared_fixture(directory, name, endpoint, pin) as (local, fixture):
         assert fixture["walletProfile"] == profile and sum(h == 0 for h in fixture["routeLengths"]) == 1
-        rpc(local, "evm_setNextBlockTimestamp", [int(fixture["blockTimestamp"]) + 26 * 3600 + 2])
+        timestamp = int(fixture["blockTimestamp"]) + 26 * 3600 + 3
+        rpc(local, "evm_setNextBlockTimestamp", [timestamp - 1])
         rpc(local, "evm_mine", [])
         baseline = rpc(local, "evm_snapshot", [])
         for path in ("hook", "zap"):
@@ -309,8 +311,9 @@ def run_wallet_round_trip(directory, profile, endpoint, pin):
             assert all(asset["basketRewards"]["reserve"] > 0 for asset in prebuy["assets"])
             adapter = fixture["router"] if path == "hook" else fixture["zap"]
             sell_data = fixture["roundTripRouterSellData" if path == "hook" else "roundTripZapSellData"]
-            purchase = wallet_receipt(local, directory, fixture, profile, path, "buy", adapter, fixture[path+"Data"])
-            liquidation = wallet_receipt(local, directory, fixture, profile, path, "sell", adapter, sell_data)
+            purchase = wallet_receipt(
+                local, directory, fixture, profile, path, "buy", adapter, fixture[path+"Data"], timestamp)
+            liquidation = wallet_receipt(local, directory, fixture, profile, path, "sell", adapter, sell_data, timestamp + 1)
             assert purchase["after"] == liquidation["before"], "wallet round trip states are discontinuous"
             assert purchase["after"]["buyerWallet"][1] == int(fixture["shares"]), "quote buy did not start warm-up"
             assert liquidation["after"]["buyerShares"] == 0 and liquidation["after"]["buyerWallet"][:2] == [0, 0]
@@ -319,7 +322,8 @@ def run_wallet_round_trip(directory, profile, endpoint, pin):
                 assert new["basketRewards"]["buyerEarned"] == old["basketRewards"]["buyerEarned"]
             claim_asset = fixture["assets"][0]
             claim_data = calldata("claimBasketHolderReward(uint256,address)", fixture["basketId"], claim_asset)
-            claim = wallet_receipt(local, directory, fixture, profile, path, "claim", fixture["core"], claim_data)
+            claim = wallet_receipt(
+                local, directory, fixture, profile, path, "claim", fixture["core"], claim_data, timestamp + 2)
             assert liquidation["after"] == claim["before"], "post-exit claim state is discontinuous"
             assert bool(claim["paid"]) == (profile == "established")
             for item in (purchase, liquidation, claim):
@@ -328,12 +332,13 @@ def run_wallet_round_trip(directory, profile, endpoint, pin):
     return rows
 
 
-def wallet_receipt(url, directory, fixture, profile, path, direction, target, payload):
+def wallet_receipt(url, directory, fixture, profile, path, direction, target, payload, timestamp):
     name = f"wallet-{profile}-{path}-{direction}"
     before = snapshot_books(url, fixture)
     claim_asset = fixture["assets"][0]
     old_balance = read(url, claim_asset, "balanceOf(address)", fixture["buyer"]) if direction == "claim" else None
     tx = {"from": fixture["buyer"], "to": target, "data": payload, "gas": hex(CAP)}
+    rpc(url, "evm_setNextBlockTimestamp", [timestamp])
     tx_hash = rpc(url, "eth_sendTransaction", [tx])
     receipt = wait_receipt(url, tx_hash)
     trace = rpc(url, "debug_traceTransaction", [tx_hash, {"tracer": "callTracer"}])
