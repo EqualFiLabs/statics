@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {MorphoMarketId, MorphoMarketParams} from "../../src/interfaces/IMorphoBlue.sol";
@@ -269,7 +270,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         morphoApi.deployMorphoCollateral(positionId, marketId, 5 ether);
         (address account,) = morphoApi.morphoAccount(positionId);
 
-        deal(token, bob, 2 ether);
+        _mintBobWalletShares(basketId, 2 ether);
         vm.startPrank(bob);
         IERC20(token).approve(address(morphoBlue), 2 ether);
         morphoBlue.supplyCollateral(morphoApi.morphoMarket(marketId).params, 2 ether, account, "");
@@ -315,7 +316,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         vm.prank(alice);
         morphoApi.deployMorphoCollateral(positionId, marketId, 5 ether);
         (address account,) = morphoApi.morphoAccount(positionId);
-        deal(token, bob, 1 ether);
+        _mintBobWalletShares(basketId, 1 ether);
         vm.startPrank(bob);
         IERC20(token).approve(address(morphoBlue), 1 ether);
         morphoBlue.supplyCollateral(morphoApi.morphoMarket(marketId).params, 1 ether, account, "");
@@ -342,7 +343,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         vm.stopPrank();
 
         (address account,) = morphoApi.morphoAccount(positionId);
-        deal(token, bob, 1 ether);
+        _mintBobWalletShares(basketId, 1 ether);
         vm.startPrank(bob);
         IERC20(token).approve(address(morphoBlue), 1 ether);
         morphoBlue.supplyCollateral(morphoApi.morphoMarket(marketId).params, 1 ether, account, "");
@@ -431,7 +432,7 @@ contract MorphoCollateralTest is StaticsTestBase {
             untrackedMarketId
         );
 
-        deal(token, bob, 1 ether);
+        _mintBobWalletShares(basketId, 1 ether);
         vm.startPrank(bob);
         IERC20(token).approve(address(morphoBlue), 1 ether);
         morphoBlue.supplyCollateral(untrackedParams, 1 ether, account, "");
@@ -766,12 +767,13 @@ contract MorphoCollateralTest is StaticsTestBase {
         assertEq(pending[1], 80 ether);
     }
 
-    function testNativeRepaySynchronizesDirectLiquidationBeforeSettlingRewards() public {
+    function testWalletRepayDoesNotTouchIndependentMorphoPosition() public {
         (uint256 basketId, address token) = _createDefaultBasket(0, 0);
         uint256 positionId = _mintBasketPosition(basketId, 20 ether);
+        _mintWalletSharesForCredit(basketId);
         vm.warp(block.timestamp + 25 hours);
         vm.prank(alice);
-        (uint256 loanId, uint256[] memory principals) = lending.borrow(positionId, basketId, 5 ether, alice);
+        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 5 ether, alice);
         _accrueBasketReward(basketId, 100 ether);
         bytes32 marketId = _registerMarket(token, IStaticsMorpho.CollateralKind.Basket, basketId);
         vm.startPrank(alice);
@@ -786,17 +788,20 @@ contract MorphoCollateralTest is StaticsTestBase {
         lending.repay(loanId);
         vm.stopPrank();
 
+        assertEq(morphoApi.morphoSyncBounty(alice, address(assetA)), 0);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 0);
+        vm.prank(alice);
+        morphoApi.syncMorpho(positionId, marketId);
         assertGt(morphoApi.morphoSyncBounty(alice, address(assetA)), 0);
-        (, uint256[] memory pending) = basketRewards.getBasketRewards(positionId, basketId);
-        assertLt(pending[1], 100 ether);
     }
 
-    function testNativeRecoverySynchronizesDirectLiquidationBeforeSettlingRewards() public {
+    function testWalletRecoveryDoesNotTouchIndependentMorphoPosition() public {
         (uint256 basketId, address token) = _createDefaultBasket(0, 0);
         uint256 positionId = _mintBasketPosition(basketId, 20 ether);
+        _mintWalletSharesForCredit(basketId);
         vm.warp(block.timestamp + 25 hours);
         vm.prank(alice);
-        (uint256 loanId,) = lending.borrow(positionId, basketId, 5 ether, alice);
+        (uint256 loanId,) = lending.borrow(basketId, 5 ether, alice);
         _accrueBasketReward(basketId, 100 ether);
         bytes32 marketId = _registerMarket(token, IStaticsMorpho.CollateralKind.Basket, basketId);
         vm.startPrank(alice);
@@ -809,9 +814,18 @@ contract MorphoCollateralTest is StaticsTestBase {
         vm.prank(bob);
         lending.recover(loanId);
 
+        assertEq(morphoApi.morphoSyncBounty(bob, address(assetA)), 0);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 0);
+        vm.prank(bob);
+        morphoApi.syncMorpho(positionId, marketId);
         assertGt(morphoApi.morphoSyncBounty(bob, address(assetA)), 0);
-        (, uint256[] memory pending) = basketRewards.getBasketRewards(positionId, basketId);
-        assertLt(pending[1], 100 ether);
+    }
+
+    function _mintWalletSharesForCredit(uint256 basketId) private {
+        uint256[] memory quote = baskets.quoteMint(basketId, 5 ether);
+        _fundAndApprove(alice, quote[0], quote[1]);
+        vm.prank(alice);
+        baskets.mint(basketId, 5 ether, alice, quote);
     }
 
     function _mintBasketPosition(uint256 basketId, uint256 shares) private returns (uint256 positionId) {
@@ -841,7 +855,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         scenario.closedStateNonce = IModularPositionNFT(address(diamond)).positionState(scenario.positionId).stateNonce;
         _assertClosedMorphoTrackingInactive(scenario, 0);
 
-        deal(collateralToken, bob, redeposited);
+        _mintBobWalletShares(basketId, redeposited);
         vm.startPrank(bob);
         IERC20(collateralToken).approve(address(morphoBlue), redeposited);
         morphoBlue.supplyCollateral(morphoApi.morphoMarket(scenario.marketId).params, redeposited, scenario.account, "");
@@ -874,6 +888,13 @@ contract MorphoCollateralTest is StaticsTestBase {
         assertEq(market.untrackedSurplus, expectedActualCollateral);
         assertEq(market.borrowShares, 0);
         assertFalse(market.debtActive);
+    }
+
+    function _mintBobWalletShares(uint256 basketId, uint256 shares) private {
+        uint256[] memory quote = baskets.quoteMint(basketId, shares);
+        _fundAndApprove(bob, quote[0], quote[1]);
+        vm.prank(bob);
+        baskets.mint(basketId, shares, bob, quote);
     }
 
     function _accrueBasketReward(uint256 basketId, uint256 amount) private {

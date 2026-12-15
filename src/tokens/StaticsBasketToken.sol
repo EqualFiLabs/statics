@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: BUSL-1.1
+// ============================================================================
+//                              STATICS PROTOCOL
+//                         Markets that work for you.
+//                       https://staticsprotocol.com
+//                              EqualFi Labs
+// ============================================================================
 pragma solidity 0.8.33;
 
 import {TransientSlot} from "@openzeppelin/contracts/utils/TransientSlot.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
+import {IStaticsBasketRewardLedger} from "../interfaces/IStaticsBasketRewardLedger.sol";
 import {IStaticsBasketToken} from "../interfaces/IStaticsBasketToken.sol";
 import {IStaticsBasket} from "../interfaces/IStaticsBasket.sol";
 import {IStaticsBasketAdmin} from "../interfaces/IStaticsBasketAdmin.sol";
@@ -28,12 +35,18 @@ contract StaticsBasketToken is ERC20, ERC20Permit, IStaticsBasketToken {
     // forge-lint: disable-next-line(screaming-snake-case-immutable)
     IPoolManager public immutable poolManager;
 
+    IStaticsBasketRewardLedger public override rewardLedger;
+    mapping(address account => uint256 shares) private lockedBalances;
+
     error OnlyProtocol(address caller);
     error InvalidSettlementAuthority(address authority);
+    error InvalidRewardLedger(address ledger);
     error TransferNotAuthorized(address from, address to, uint256 amount);
     error AuthorizationAlreadyPending(address from, address to, uint256 amount);
     error PoolManagerLocked();
     error SettlementBudgetExceeded(bool inbound, uint256 requested, uint256 available);
+    error InsufficientSpendableBalance(address account, uint256 requested, uint256 available);
+    error InvalidCreditLock(address account, uint256 lockedShares, uint256 burnedShares);
 
     constructor(string memory name, string memory symbol, address protocol_, uint256 basketId_, IPoolManager manager)
         ERC20(name, symbol)
@@ -52,12 +65,47 @@ contract StaticsBasketToken is ERC20, ERC20Permit, IStaticsBasketToken {
         _;
     }
 
+    /// @dev The Diamond binds the factory-created ledger atomically before the first mint.
+    function bindRewardLedger(IStaticsBasketRewardLedger ledger, bytes32 terms) external onlyProtocol {
+        if (
+            address(rewardLedger) != address(0) || totalSupply() != 0 || address(ledger).code.length == 0
+                || ledger.basketToken() != address(this) || ledger.protocol() != protocol
+                || ledger.poolManager() != address(poolManager) || ledger.rewardTermsHash() != terms
+        ) revert InvalidRewardLedger(address(ledger));
+        rewardLedger = ledger;
+    }
+
     function mint(address receiver, uint256 shares) external onlyProtocol {
         _mint(receiver, shares);
     }
 
     function burn(address owner, uint256 shares) external onlyProtocol {
         _burn(owner, shares);
+    }
+
+    function lockedBalanceOf(address account) external view returns (uint256) {
+        return lockedBalances[account];
+    }
+
+    function spendableBalanceOf(address account) external view returns (uint256) {
+        return balanceOf(account) - lockedBalances[account];
+    }
+
+    /// @dev Only the lending path changes the aggregate lock. Wallet ownership and reward weight are unchanged.
+    function lockCredit(address account, uint256 shares) external onlyProtocol {
+        if (shares == 0) revert InvalidCreditLock(account, shares, 0);
+        _checkSpendable(account, balanceOf(account), shares);
+        lockedBalances[account] += shares;
+    }
+
+    /// @dev The Diamond derives both amounts from the loan it closes. Other locks still constrain the burn.
+    function closeCredit(address account, uint256 lockedShares, uint256 burnedShares) external onlyProtocol {
+        uint256 aggregate = lockedBalances[account];
+        if (lockedShares == 0 || lockedShares > aggregate || burnedShares > lockedShares) {
+            revert InvalidCreditLock(account, lockedShares, burnedShares);
+        }
+        lockedBalances[account] = aggregate - lockedShares;
+        if (burnedShares != 0) _burn(account, burnedShares);
     }
 
     /// @dev No wildcard endpoints or amounts. Consumption happens before the balance update.
@@ -125,7 +173,24 @@ contract StaticsBasketToken is ERC20, ERC20Permit, IStaticsBasketToken {
                 }
             }
         }
+        if (amount != 0 && from != to) {
+            uint256 fromBalance = from == address(0) ? 0 : balanceOf(from);
+            if (from != address(0)) {
+                if (amount > fromBalance) revert ERC20InsufficientBalance(from, fromBalance, amount);
+                _checkSpendable(from, fromBalance, amount);
+            }
+            IStaticsBasketRewardLedger ledger = rewardLedger;
+            if (address(ledger) != address(0)) {
+                uint256 toBalance = to == address(0) ? 0 : balanceOf(to);
+                ledger.onBalanceChange(from, to, amount, fromBalance, toBalance);
+            }
+        }
         super._update(from, to, amount);
+    }
+
+    function _checkSpendable(address account, uint256 balance, uint256 amount) private view {
+        uint256 spendable = balance - lockedBalances[account];
+        if (amount > spendable) revert InsufficientSpendableBalance(account, amount, spendable);
     }
 
     function _transferSlot(address from, address to, uint256 amount) private pure returns (bytes32) {

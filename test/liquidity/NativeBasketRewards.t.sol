@@ -14,7 +14,6 @@ import {IStaticsBasketSettlement} from "../../src/interfaces/IStaticsBasketSettl
 import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.sol";
 import {IStaticsProtocolRevenue} from "../../src/interfaces/IStaticsProtocolRevenue.sol";
 import {IStaticsSwapFeeHook} from "../../src/interfaces/IStaticsSwapFeeHook.sol";
-import {LibCustody} from "../../src/libraries/LibCustody.sol";
 import {CanonicalPoolTestBase} from "../helpers/CanonicalPoolTestBase.sol";
 
 contract NativeBasketRewardsTest is CanonicalPoolTestBase {
@@ -22,63 +21,64 @@ contract NativeBasketRewardsTest is CanonicalPoolTestBase {
 
     struct NativeMarket {
         uint256 basketId;
-        uint256 positionId;
         PoolKey key;
     }
 
-    function testImpairedCollateralExitForfeitsFrozenRewardsAndPaysHealthyRewards() public {
+    function testImpairedExitPreservesFrozenCreditAndPaysOtherAsset() public {
         NativeMarket memory market = _createNativeMarket(true, true);
         _swapNative(market.key);
         vm.prank(alice);
         v4Router.swap(market.key, SwapParams(false, -int256(0.001 ether), TickMath.MAX_SQRT_PRICE - 1));
         IStaticsProtocolPools pools = IStaticsProtocolPools(address(diamond));
         pools.settleProtocolPoolRevenue(market.key.toId(), address(0));
-        address basketToken = baskets.basket(market.basketId).token;
-        pools.settleProtocolPoolRevenue(market.key.toId(), basketToken);
-        (, uint256[] memory earned) = basketRewards.getBasketRewards(market.positionId, market.basketId);
-        assertGt(earned[0], 0);
-        assertGt(earned[2], 0);
-        uint256 reserved = custody.reservedByAccount(LibCustody.feeAccount(), address(wrappedNative));
+        address token = baskets.basket(market.basketId).token;
+        pools.settleProtocolPoolRevenue(market.key.toId(), token);
+        uint256 shareCredit = holderRewards.basketHolderEarned(market.basketId, alice, token);
+        uint256 wethCredit = holderRewards.basketHolderEarned(market.basketId, alice, address(wrappedNative));
+        assertGt(shareCredit, 0);
+        assertGt(wethCredit, 0);
         IStaticsBasketImpairment impairment = IStaticsBasketImpairment(address(diamond));
         impairment.markBasketAssetImpaired(market.basketId, address(wrappedNative));
-        vm.mockCallRevert(address(wrappedNative), abi.encodeWithSelector(IERC20.balanceOf.selector), "frozen");
         vm.mockCallRevert(address(wrappedNative), abi.encodeWithSelector(IERC20.transfer.selector), "frozen");
         vm.prank(alice);
-        impairment.redeemImpairedBasketCollateral(
-            market.positionId, market.basketId, 0.5 ether, alice, new uint256[](2)
-        );
-        (, uint256[] memory visible) = basketRewards.getBasketRewards(market.positionId, market.basketId);
-        assertEq(visible[0], earned[0]);
-        assertEq(visible[2], 0);
-        uint256 beforeBalance = IERC20(basketToken).balanceOf(alice);
+        impairment.redeemImpaired(market.basketId, 0.5 ether, alice, new uint256[](2));
+
+        uint256 reserve = holderRewards.basketHolderRewardReserve(market.basketId, address(wrappedNative));
         vm.prank(alice);
-        (, uint256[] memory paid) = basketRewards.claimBasketRewards(market.positionId, market.basketId, alice);
-        assertEq(paid[0], earned[0]);
-        assertEq(paid[2], 0);
-        assertEq(IERC20(basketToken).balanceOf(alice) - beforeBalance, earned[0]);
-        assertEq(custody.reservedByAccount(LibCustody.feeAccount(), address(wrappedNative)), reserved);
-        assertEq(basketRewards.basketRewardState(market.basketId, address(wrappedNative)).totalClaimable, 0);
+        vm.expectRevert(bytes("frozen"));
+        holderRewards.claimBasketHolderReward(market.basketId, address(wrappedNative));
+        assertEq(holderRewards.basketHolderEarned(market.basketId, alice, address(wrappedNative)), wethCredit);
+        assertEq(holderRewards.basketHolderRewardReserve(market.basketId, address(wrappedNative)), reserve);
+        uint256 beforeBalance = IERC20(token).balanceOf(alice);
+        vm.prank(alice);
+        assertEq(holderRewards.claimBasketHolderReward(market.basketId, token), shareCredit);
+        assertEq(IERC20(token).balanceOf(alice) - beforeBalance, shareCredit);
+
+        vm.clearMockedCalls();
+        vm.prank(alice);
+        assertEq(holderRewards.claimBasketHolderReward(market.basketId, address(wrappedNative)), wethCredit);
     }
 
-    function testCurrencyEligibilityUsesBasketRewardAssetsAndMatureStake() public {
+    function testCurrencyEligibilityUsesBasketRewardAssetsAndMatureHoldings() public {
         NativeMarket memory market = _createNativeMarket(true, false);
         IStaticsBasketSettlement settlement = IStaticsBasketSettlement(address(diamond));
         PoolId id = market.key.toId();
         IStaticsBasket.BasketView memory basket = baskets.basket(market.basketId);
-        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, basket.token));
-        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, address(wrappedNative)));
+        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, basket.token, 1));
+        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, address(wrappedNative), 1));
 
         vm.warp(block.timestamp + 25 hours);
-        assertTrue(settlement.canAccrueBasketCurrencyRewards(id, basket.token));
+        assertTrue(settlement.canAccrueBasketCurrencyRewards(id, basket.token, 1));
+        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, basket.token, type(uint256).max));
         for (uint256 i; i < basket.assets.length; ++i) {
             assertEq(
-                settlement.canAccrueBasketCurrencyRewards(id, basket.assets[i]),
+                settlement.canAccrueBasketCurrencyRewards(id, basket.assets[i], 1),
                 basket.assets[i] == address(wrappedNative)
             );
         }
-        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, address(stakingAsset)));
-        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, address(0)));
-        assertFalse(settlement.canAccrueBasketCurrencyRewards(PoolId.wrap(keccak256("unknown")), basket.token));
+        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, address(stakingAsset), 1));
+        assertFalse(settlement.canAccrueBasketCurrencyRewards(id, address(0), 1));
+        assertFalse(settlement.canAccrueBasketCurrencyRewards(PoolId.wrap(keccak256("unknown")), basket.token, 1));
     }
 
     function testEligibleSwapAndSettlementDoNotReadFullPoolOrBasketViews() public {
@@ -178,7 +178,7 @@ contract NativeBasketRewardsTest is CanonicalPoolTestBase {
         _assertNativeBasketFallback(market.key);
     }
 
-    function testNativeFeesStillFallBackBeforeCollateralEligibility() public {
+    function testNativeFeesStillFallBackBeforeHolderEligibility() public {
         NativeMarket memory market = _createNativeMarket(true, false);
         assertFalse(IStaticsProtocolRevenue(address(diamond)).canAccrueBasketRewards(market.key.toId()));
         _assertNativeBasketFallback(market.key);
@@ -199,19 +199,40 @@ contract NativeBasketRewardsTest is CanonicalPoolTestBase {
         _claimWethBasketRewards(market, pending.basketStaker);
     }
 
-    function testInactivePolSendsLostPendingBasketEligibilityToTreasury() public {
-        NativeMarket memory market = _createNativeMarket(true, true, false);
+    function testActivePolAndMaintenanceTipLeaveLostPendingHolderShareWithTreasury() public {
+        NativeMarket memory market = _createNativeMarket(true, true);
         _swapNative(market.key);
         PoolId id = market.key.toId();
+        Currency native = Currency.wrap(address(0));
         IStaticsSwapFeeHook hook = IStaticsSwapFeeHook(address(market.key.hooks));
-        IStaticsSwapFeeHook.FeeDistribution memory before_ = hook.pendingFeeDistribution(id, Currency.wrap(address(0)));
-        assertGt(before_.basketStaker, 0);
-        vm.prank(guardian);
-        governance.quarantineBasket(market.basketId);
-        (uint256 gross,) = IStaticsProtocolPools(address(diamond)).settleProtocolPoolRevenue(id, address(0));
-        assertEq(gross, before_.basketStaker + before_.creator + before_.treasury);
-        assertEq(hook.pendingProtocolPol(id, Currency.wrap(address(0))), 0);
-        assertEq(hook.pendingFeeDistribution(id, Currency.wrap(address(0))).basketStaker, 0);
+        IStaticsSwapFeeHook.FeeDistribution memory pending = hook.pendingFeeDistribution(id, native);
+        uint256 configuredPol = hook.pendingProtocolPol(id, native);
+        assertGt(pending.basketStaker, 0);
+        assertGt(configuredPol, 0);
+
+        address token = baskets.basket(market.basketId).token;
+        uint256 balance = IERC20(token).balanceOf(alice);
+        vm.prank(alice);
+        baskets.redeem(market.basketId, balance, alice, new uint256[](2));
+        assertFalse(
+            IStaticsBasketSettlement(address(diamond)).canAccrueBasketCurrencyRewards(id, address(wrappedNative), 1)
+        );
+        IStaticsProtocolPools pools = IStaticsProtocolPools(address(diamond));
+        pools.setProtocolPoolMaintenanceConfig(IStaticsProtocolPools.ProtocolPoolMaintenanceConfig(2_000));
+        uint256 beforeTreasury = globalRewards.treasuryAccrued(address(wrappedNative));
+        uint256 beforeKeeper = wrappedNative.balanceOf(bob);
+        vm.prank(bob);
+        (uint256 gross, uint256 tip) = pools.settleProtocolPoolRevenue(id, address(0));
+        assertEq(gross, pending.basketStaker + pending.creator + pending.treasury);
+        assertEq(tip, pending.treasury * 2_000 / 10_000);
+        assertEq(wrappedNative.balanceOf(bob) - beforeKeeper, tip);
+        assertEq(
+            globalRewards.treasuryAccrued(address(wrappedNative)) - beforeTreasury,
+            pending.treasury + pending.basketStaker - tip
+        );
+        assertEq(hook.pendingProtocolPol(id, native), configuredPol);
+        assertEq(hook.pendingFeeDistribution(id, native).basketStaker, 0);
+        assertEq(holderRewards.basketHolderRewardReserve(market.basketId, address(wrappedNative)), 0);
     }
 
     function _createNativeMarket(bool includesWeth, bool mature) private returns (NativeMarket memory market) {
@@ -223,7 +244,7 @@ contract NativeBasketRewardsTest is CanonicalPoolTestBase {
         returns (NativeMarket memory market)
     {
         address token;
-        (market.basketId, token, market.positionId) = _createRewardBasket(includesWeth);
+        (market.basketId, token) = _createRewardBasket(includesWeth);
         stakingAsset.mint(alice, 10 ether);
         address[] memory rewardAssets = new address[](1);
         rewardAssets[0] = address(wrappedNative);
@@ -242,10 +263,7 @@ contract NativeBasketRewardsTest is CanonicalPoolTestBase {
         );
     }
 
-    function _createRewardBasket(bool includesWeth)
-        private
-        returns (uint256 basketId, address token, uint256 positionId)
-    {
+    function _createRewardBasket(bool includesWeth) private returns (uint256 basketId, address token) {
         IStaticsBasket.CreateBasketParams memory params = _defaultParams(0, 0);
         if (includesWeth) params.assets[1] = address(wrappedNative);
         (IStaticsBasket.PoolLaunchParams[] memory launch, uint256[] memory maximums) =
@@ -254,11 +272,8 @@ contract NativeBasketRewardsTest is CanonicalPoolTestBase {
         vm.prank(alice);
         (basketId, token) = baskets.createBasket{value: creationFee}(params, launch, maximums, type(uint256).max);
         uint256[] memory quote = baskets.quoteMint(basketId, 1 ether);
-        vm.startPrank(alice);
+        vm.prank(alice);
         baskets.mint(basketId, 1 ether, alice, quote);
-        IERC20(token).approve(address(diamond), 0.5 ether);
-        positionId = basketCollateral.createAndDepositBasketCollateral(basketId, 0.5 ether, alice);
-        vm.stopPrank();
     }
 
     function _createAdditionalNativeMarket(address token, bool activate) private returns (PoolKey memory key) {
@@ -284,22 +299,14 @@ contract NativeBasketRewardsTest is CanonicalPoolTestBase {
         uint256 charged = _swapNative(key);
         IStaticsSwapFeeHook hook = IStaticsSwapFeeHook(address(key.hooks));
         assertEq(hook.pendingFeeDistribution(key.toId(), Currency.wrap(address(0))).basketStaker, 0);
-        assertEq(
-            hook.pendingProtocolPol(key.toId(), Currency.wrap(address(0))),
-            charged * 1_500 / 10_000 + charged * 3_000 / 10_000
-        );
+        assertEq(hook.pendingProtocolPol(key.toId(), Currency.wrap(address(0))), charged * 1_500 / 10_000);
     }
 
     function _claimWethBasketRewards(NativeMarket memory market, uint256 expected) private {
         uint256 beforeBalance = wrappedNative.balanceOf(alice);
         vm.prank(alice);
-        (address[] memory assets, uint256[] memory amounts) =
-            basketRewards.claimBasketRewards(market.positionId, market.basketId, alice);
-        uint256 paid;
-        for (uint256 i; i < assets.length; ++i) {
-            if (assets[i] == address(wrappedNative)) paid = amounts[i];
-        }
-        assertEq(paid, expected);
-        assertEq(wrappedNative.balanceOf(alice) - beforeBalance, expected);
+        uint256 paid = holderRewards.claimBasketHolderReward(market.basketId, address(wrappedNative));
+        assertApproxEqAbs(paid, expected, 1);
+        assertEq(wrappedNative.balanceOf(alice) - beforeBalance, paid);
     }
 }

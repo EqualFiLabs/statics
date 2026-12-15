@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
+// ============================================================================
+//                              STATICS PROTOCOL
+//                         Markets that work for you.
+//                       https://staticsprotocol.com
+//                              EqualFi Labs
+// ============================================================================
 pragma solidity 0.8.33;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -49,13 +55,19 @@ library LibPoolRewards {
 
     function settleDistribution(PoolKey memory key, Currency currency)
         internal
-        returns (IStaticsSwapFeeHook.FeeDistribution memory distribution, address asset)
+        returns (IStaticsSwapFeeHook.FeeDistribution memory distribution, address asset, uint256 holderTreasuryFallback)
     {
         LibBasketLiquidity.LiquidityStorage storage ls = LibBasketLiquidity.liquidityStorage();
         address source = Currency.unwrap(currency);
         uint256 beforeBalance = LibCurrency.balance(source, address(this));
         if (source == address(0)) LibNativeReceipt.expect(ls.poolManager);
-        distribution = IStaticsSwapFeeHook(address(key.hooks)).settleFeeDistribution(key, currency, address(this));
+        address hook = address(key.hooks);
+        if (hook == LibBasketDeployment.deploymentStorage().basketHook) {
+            (distribution, holderTreasuryFallback) =
+                IStaticsBasketHook(hook).settleFeeDistribution(key, currency, address(this));
+        } else {
+            distribution = IStaticsSwapFeeHook(hook).settleFeeDistribution(key, currency, address(this));
+        }
         LibNativeReceipt.clear();
         uint256 amount =
             distribution.basketStaker + distribution.staticsStaker + distribution.creator + distribution.treasury;

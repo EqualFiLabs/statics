@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
+// ============================================================================
+//                              STATICS PROTOCOL
+//                         Markets that work for you.
+//                       https://staticsprotocol.com
+//                              EqualFi Labs
+// ============================================================================
 pragma solidity 0.8.33;
 
 import {IERC1155Receiver} from "@openzeppelin/contracts/token/ERC1155/IERC1155Receiver.sol";
@@ -25,9 +31,11 @@ import {IStaticsBasketArbitrage} from "../interfaces/IStaticsBasketArbitrage.sol
 import {IStaticsBasketMarkets} from "../interfaces/IStaticsBasketMarkets.sol";
 import {IStaticsHookAdministration} from "../interfaces/IStaticsHookAdministration.sol";
 import {IStaticsPublicHookPolicy} from "../interfaces/IStaticsPublicHookPolicy.sol";
+import {IStaticsBasketConversion} from "../interfaces/IStaticsBasketConversion.sol";
 import {IStaticsBasketAdmin} from "../interfaces/IStaticsBasketAdmin.sol";
 import {IStaticsBasketCollateral} from "../interfaces/IStaticsBasketCollateral.sol";
 import {IStaticsBasketLiquidity} from "../interfaces/IStaticsBasketLiquidity.sol";
+import {IStaticsBasketHolderRewards} from "../interfaces/IStaticsBasketHolderRewards.sol";
 import {IStaticsBasketRewards} from "../interfaces/IStaticsBasketRewards.sol";
 import {IStaticsBorrowLiquidity} from "../interfaces/IStaticsBorrowLiquidity.sol";
 import {IStaticsCustody} from "../interfaces/IStaticsCustody.sol";
@@ -115,8 +123,15 @@ library LibDeploymentPhases {
         ds.supportedInterfaces[type(IStaticsBasketMarkets).interfaceId] = true;
         ds.supportedInterfaces[type(IStaticsBasketArbitrage).interfaceId] = true;
         ds.supportedInterfaces[type(IStaticsBasketAdmin).interfaceId] = true;
+        if (
+            ds.selectorToFacetAndPosition[IStaticsBasketConversion.basketConversionConfiguration.selector].facetAddress
+                != address(0)
+        ) {
+            ds.supportedInterfaces[type(IStaticsBasketConversion).interfaceId] = true;
+        }
         ds.supportedInterfaces[type(IStaticsBasketCollateral).interfaceId] = true;
         ds.supportedInterfaces[type(IStaticsBasketRewards).interfaceId] = true;
+        ds.supportedInterfaces[type(IStaticsBasketHolderRewards).interfaceId] = true;
         ds.supportedInterfaces[type(IStaticsGenesisIntegration).interfaceId] = true;
         ds.supportedInterfaces[type(IStaticsBasketLiquidity).interfaceId] = true;
         ds.supportedInterfaces[type(IStaticsBorrowLiquidity).interfaceId] = true;

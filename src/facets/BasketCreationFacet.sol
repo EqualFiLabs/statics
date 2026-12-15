@@ -10,6 +10,7 @@ pragma solidity 0.8.33;
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IStaticsBasket} from "../interfaces/IStaticsBasket.sol";
+import {IStaticsBasketToken} from "../interfaces/IStaticsBasketToken.sol";
 import {IStaticsBasketAdmin} from "../interfaces/IStaticsBasketAdmin.sol";
 import {IStaticsBasketLaunchModule} from "../interfaces/IStaticsBasketLaunchModule.sol";
 import {IStaticsBasketStaging} from "../interfaces/IStaticsBasketStaging.sol";
@@ -85,7 +86,7 @@ contract BasketCreationFacet is ReentrancyGuard, IStaticsBasketStaging {
         if (LibBasket.basketStorage().creationFeeAmount == 0) LibDiamond.enforceIsContractOwner();
         if (
             LibBasketDeployment.deploymentStorage().staged[basketId].terms
-                != _launchTerms(pools, maxAmountsIn, deadline)
+                != _launchTerms(configured.token, pools, maxAmountsIn, deadline)
         ) {
             revert LibBasketDeployment.PreparationIntentMismatch();
         }
@@ -115,11 +116,13 @@ contract BasketCreationFacet is ReentrancyGuard, IStaticsBasketStaging {
     }
 
     function _launchTerms(
+        address token,
         IStaticsBasket.PoolLaunchParams[] calldata pools,
         uint256[] calldata maximums,
         uint256 deadline
-    ) private pure returns (bytes32) {
-        return keccak256(abi.encode(pools, maximums, deadline));
+    ) private view returns (bytes32) {
+        bytes32 rewardTerms = IStaticsBasketToken(token).rewardLedger().rewardTermsHash();
+        return keccak256(abi.encode(pools, maximums, deadline, rewardTerms));
     }
 
     function _stage(
@@ -222,7 +225,7 @@ contract BasketCreationFacet is ReentrancyGuard, IStaticsBasketStaging {
         } else {
             configured.status = IStaticsBasket.BasketStatus.Pending;
             LibBasketDeployment.StagedLaunch storage launch = LibBasketDeployment.deploymentStorage().staged[basketId];
-            launch.terms = _launchTerms(pools, maxAmountsIn, deadline);
+            launch.terms = _launchTerms(configured.token, pools, maxAmountsIn, deadline);
             launch.assetDebits = new uint256[](pools.length);
             _stage(basketId, pools, maxAmountsIn, firstBatch);
         }
@@ -237,7 +240,7 @@ contract BasketCreationFacet is ReentrancyGuard, IStaticsBasketStaging {
         uint256 basketId
     ) private returns (address token) {
         if (preparationId == bytes32(0)) {
-            token = LibBasketDeployment.factory().deployNextBasketToken(params.name, params.symbol, basketId);
+            token = LibBasketDeployment.deployToken(bytes32(0), params, basketId);
             LibBasket.registerToken(token, basketId);
         } else {
             LibBasketDeployment.PreparedContracts storage prepared =

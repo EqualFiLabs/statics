@@ -178,8 +178,12 @@ contract OptionalBasketPolTest is CanonicalPoolTestBase {
         assertEq(hook.pendingProtocolPol(id, currency), 0);
         _swap(key);
         uint256 chargedAfter = hook.claimLiability(currency) - chargedBefore;
-        // No eligible Basket/Statics stake: Basket share falls to POL only after activation.
-        assertEq(hook.pendingProtocolPol(id, currency), chargedAfter * 1500 / 10_000 + chargedAfter * 3000 / 10_000);
+        uint256 configuredPol = chargedAfter * 1500 / 10_000;
+        assertEq(hook.pendingProtocolPol(id, currency), configuredPol);
+        assertEq(
+            hook.pendingFeeDistribution(id, currency).treasury - treasuryBefore,
+            chargedAfter - chargedAfter * 500 / 10_000 - configuredPol
+        );
         protocol.settleProtocolPoolPol(id, address(assetA), 0);
         protocol.settleProtocolPoolRevenue(id, address(assetA));
         assertEq(hook.claimLiability(currency), 0);
