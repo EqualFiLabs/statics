@@ -28,7 +28,6 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
     IStaticsProtocolRevenue private revenue;
     IStaticsSwapFeeHook private hook;
     address[2] private tokens;
-    uint256[2] private positions;
     PoolKey private key;
     PoolId private poolId;
     uint256 private globalPosition;
@@ -74,8 +73,6 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
         vm.startPrank(alice);
         IERC20(tokens[0]).approve(address(diamond), type(uint256).max);
         baskets.mint(parent, 4 ether, alice, quote);
-        IERC20(parentToken).approve(address(diamond), 1 ether);
-        uint256 parentPosition = basketCollateral.createAndDepositBasketCollateral(parent, 1 ether, alice);
         IERC20(parentToken).approve(address(v4Router), type(uint256).max);
         vm.stopPrank();
         vm.warp(block.timestamp + 25 hours);
@@ -93,20 +90,20 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
         assertGt(parentFee, 0);
         pools.settleProtocolPoolRevenue(poolId, tokens[0]);
         pools.settleProtocolPoolRevenue(poolId, parentToken);
-        assertEq(basketRewards.basketRewardState(0, tokens[0]).indexedReserve, childFee);
+        assertEq(holderRewards.basketHolderRewardReserve(0, tokens[0]), childFee);
         // The parent can earn its constituent in other flows, but this pool's child-token fee belongs to the child.
-        assertEq(basketRewards.basketRewardState(parent, tokens[0]).indexedReserve, 0);
-        assertEq(basketRewards.basketRewardState(parent, parentToken).indexedReserve, parentFee);
+        assertEq(holderRewards.basketHolderRewardReserve(parent, tokens[0]), 0);
+        assertEq(holderRewards.basketHolderRewardReserve(parent, parentToken), parentFee);
         uint256 beforeChild = IERC20(tokens[0]).balanceOf(alice);
         uint256 beforeParent = IERC20(parentToken).balanceOf(alice);
         vm.startPrank(alice);
-        basketRewards.claimBasketRewards(positions[0], 0, alice);
-        (, uint256[] memory parentPaid) = basketRewards.claimBasketRewards(parentPosition, parent, alice);
+        uint256 childPaid = holderRewards.claimBasketHolderReward(0, tokens[0]);
+        uint256 parentPaid = holderRewards.claimBasketHolderReward(parent, parentToken);
         vm.stopPrank();
-        assertEq(parentPaid[0], parentFee);
-        assertEq(parentPaid[1], 0);
-        assertEq(IERC20(tokens[0]).balanceOf(alice) - beforeChild, childFee);
-        assertEq(IERC20(parentToken).balanceOf(alice) - beforeParent, parentFee);
+        assertApproxEqAbs(childPaid, childFee, 1);
+        assertApproxEqAbs(parentPaid, parentFee, 1);
+        assertEq(IERC20(tokens[0]).balanceOf(alice) - beforeChild, childPaid);
+        assertEq(IERC20(parentToken).balanceOf(alice) - beforeParent, parentPaid);
         assertGe(IERC20(tokens[0]).balanceOf(address(diamond)), custody.globalReservedByToken(tokens[0]));
     }
 
@@ -131,13 +128,11 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
                 // Each leg rounds separately; rounding tolerance is bounded by the four swaps.
                 assertApproxEqAbs(pending.creator, charged * 500 / 10_000, 4);
                 assertApproxEqAbs(pending.basketStaker, eligible ? charged * 3000 / 10_000 : 0, 4);
-                assertApproxEqAbs(
-                    hook.pendingProtocolPol(poolId, currency), pol ? charged * (eligible ? 1500 : 4500) / 10_000 : 0, 8
-                );
-                uint256 otherIndex = basketRewards.basketRewardState(1 - i, tokens[1 - i]).indexRay;
+                assertApproxEqAbs(hook.pendingProtocolPol(poolId, currency), pol ? charged * 1500 / 10_000 : 0, 8);
+                uint256 otherReserve = holderRewards.basketHolderRewardReserve(1 - i, tokens[1 - i]);
                 pools.settleProtocolPoolRevenue(poolId, tokens[i]);
-                assertEq(basketRewards.basketRewardState(i, tokens[i]).indexedReserve, pending.basketStaker);
-                assertEq(basketRewards.basketRewardState(1 - i, tokens[1 - i]).indexRay, otherIndex);
+                assertEq(holderRewards.basketHolderRewardReserve(i, tokens[i]), pending.basketStaker);
+                assertEq(holderRewards.basketHolderRewardReserve(1 - i, tokens[1 - i]), otherReserve);
             }
             assertTrue(vm.revertToStateAndDelete(snapshot));
         }
@@ -166,17 +161,12 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
         assertEq(tokens[0] < tokens[1], basketZeroLow);
         _fundAndApprove(alice, 1000 ether, 1000 ether);
         for (uint256 i; i < 2; ++i) {
-            uint256[] memory quote = baskets.quoteMint(i, 100 ether);
-            vm.startPrank(alice);
-            baskets.mint(i, 100 ether, alice, quote);
-            IERC20(tokens[i]).approve(address(v4Router), type(uint256).max);
-            if (flags & (1 << i) != 0) {
-                IERC20(tokens[i]).approve(address(diamond), 1 ether);
-                positions[i] = basketCollateral.createAndDepositBasketCollateral(i, 1 ether, alice);
-            }
-            vm.stopPrank();
+            if (flags & (1 << i) != 0) _mintTradeShares(i);
         }
         vm.warp(block.timestamp + 25 hours);
+        for (uint256 i; i < 2; ++i) {
+            if (flags & (1 << i) == 0) _mintTradeShares(i);
+        }
         key = PoolKey(
             Currency.wrap(basketZeroLow ? tokens[0] : tokens[1]),
             Currency.wrap(basketZeroLow ? tokens[1] : tokens[0]),
@@ -209,6 +199,14 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
         }
         assertFalse(settlement.canAccrueBasketCurrencyRewards(poolId, address(assetA), 1));
         assertFalse(settlement.canAccrueBasketCurrencyRewards(PoolId.wrap(bytes32(uint256(123))), tokens[0], 1));
+    }
+
+    function _mintTradeShares(uint256 basketId) private {
+        uint256[] memory quote = baskets.quoteMint(basketId, 100 ether);
+        vm.startPrank(alice);
+        baskets.mint(basketId, 100 ether, alice, quote);
+        IERC20(tokens[basketId]).approve(address(v4Router), type(uint256).max);
+        vm.stopPrank();
     }
 
     function _launch(address owner, bool first, bool basketZeroLow) private {
@@ -283,13 +281,13 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
             assertGt(pending.basketStaker, 0);
             assertGt(global, 0);
             assertEq(hook.claimLiability(currency), pending.basketStaker + pending.creator + pending.treasury + global);
-            uint256 otherIndex = basketRewards.basketRewardState(1 - i, tokens[1 - i]).indexRay;
+            uint256 otherReserve = holderRewards.basketHolderRewardReserve(1 - i, tokens[1 - i]);
             pools.settleProtocolPoolRevenue(poolId, tokens[i]);
-            assertEq(basketRewards.basketRewardState(i, tokens[i]).indexedReserve, pending.basketStaker);
-            assertEq(basketRewards.basketRewardState(1 - i, tokens[1 - i]).indexRay, otherIndex);
+            assertEq(holderRewards.basketHolderRewardReserve(i, tokens[i]), pending.basketStaker);
+            assertEq(holderRewards.basketHolderRewardReserve(1 - i, tokens[1 - i]), otherReserve);
             // A repeated settlement must not credit either index again.
             pools.settleProtocolPoolRevenue(poolId, tokens[i]);
-            assertEq(basketRewards.basketRewardState(i, tokens[i]).indexedReserve, pending.basketStaker);
+            assertEq(holderRewards.basketHolderRewardReserve(i, tokens[i]), pending.basketStaker);
             assertEq(globalRewards.settlePublicSwapRewards(tokens[i], type(uint256).max), global);
             assertEq(hook.claimLiability(currency), 0);
             assertEq(globalRewards.unfundedSwapRewards(tokens[i]), 0);
@@ -305,9 +303,9 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
             assertEq(IERC20(tokens[i]).balanceOf(creator) - beforeBalance, pending.creator);
             beforeBalance = IERC20(tokens[i]).balanceOf(alice);
             vm.prank(alice);
-            (, uint256[] memory paid) = basketRewards.claimBasketRewards(positions[i], i, alice);
-            assertEq(paid[0], pending.basketStaker);
-            assertEq(IERC20(tokens[i]).balanceOf(alice) - beforeBalance, pending.basketStaker);
+            uint256 paid = holderRewards.claimBasketHolderReward(i, tokens[i]);
+            assertApproxEqAbs(paid, pending.basketStaker, 1);
+            assertEq(IERC20(tokens[i]).balanceOf(alice) - beforeBalance, paid);
             assertGe(IERC20(tokens[i]).balanceOf(address(diamond)), custody.globalReservedByToken(tokens[i]));
         }
         assertEq(globalRewards.pendingRewards(globalPosition, _rewardAssets()), earnedGlobal);

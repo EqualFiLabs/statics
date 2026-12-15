@@ -110,22 +110,13 @@ contract BasketConversionForkTest is BasketConversionForkBase {
     }
 
     function _assertClaimAuthority(Strategy memory s) internal {
-        (address[] memory rewardAssets, uint256[] memory earned) =
-            basketRewards.getBasketRewards(s.position, s.f.basketId);
-        uint256[] memory balances = new uint256[](rewardAssets.length);
-        for (uint256 i; i < balances.length; ++i) {
-            balances[i] = IERC20(rewardAssets[i]).balanceOf(bob);
+        address[] memory assets = baskets.basket(s.f.basketId).assets;
+        uint256 claimed = _claimWalletReward(s.f.basketId, s.f.token);
+        for (uint256 i; i < assets.length; ++i) {
+            claimed += _claimWalletReward(s.f.basketId, assets[i]);
         }
-        assertGt(earned[0] + earned[1] + earned[2], 0);
+        assertGt(claimed, 0);
         uint256 beforeQuote = IERC20(USDG).balanceOf(bob);
-        vm.prank(alice);
-        vm.expectRevert();
-        basketRewards.claimBasketRewards(s.position, s.f.basketId, alice);
-        vm.prank(bob);
-        basketRewards.claimBasketRewards(s.position, s.f.basketId, bob);
-        for (uint256 i; i < balances.length; ++i) {
-            assertEq(IERC20(rewardAssets[i]).balanceOf(bob), balances[i] + earned[i]);
-        }
         uint8[] memory slots = new uint8[](1);
         slots[0] = 1;
         vm.prank(alice);
@@ -136,6 +127,14 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         assertGt(paid[0], 0);
         assertEq(IERC20(USDG).balanceOf(bob), beforeQuote + paid[0]);
         _checkNativeFees(s);
+    }
+
+    function _claimWalletReward(uint256 basketId, address asset) private returns (uint256 amount) {
+        amount = holderRewards.basketHolderEarned(basketId, alice, asset);
+        uint256 beforeBalance = IERC20(asset).balanceOf(alice);
+        vm.prank(bob);
+        assertEq(holderRewards.claimBasketHolderRewardFor(basketId, alice, asset), amount);
+        assertEq(IERC20(asset).balanceOf(alice) - beforeBalance, amount);
     }
 
     function _checkNativeFees(Strategy memory s) private {
@@ -593,7 +592,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
 
     function testEvalConversionMintRevenueIsIndexedOnce() public {
         Fixture memory f = _fixture(2);
-        uint256 position = _stakeForPrimaryFees(f);
+        _stakeForPrimaryFees(f);
         uint16 share = 7_500;
         basketAdmin.setBasketMintRedemptionStakerShareBps(f.basketId, share);
         address[] memory assets = baskets.basket(f.basketId).assets;
@@ -603,13 +602,12 @@ contract BasketConversionForkTest is BasketConversionForkBase {
             treasuryBefore[i] = globalRewards.treasuryAccrued(assets[i]);
         }
         _trade(f, true, 10 ether, false, false);
-        (, uint256[] memory rewards) = basketRewards.getBasketRewards(position, f.basketId);
         for (uint256 i; i < assets.length; ++i) {
             uint256 fee = required[i] - 0.01 ether;
             uint256 stakerAmount = fee * share / 10_000;
-            assertEq(rewards[i + 1], stakerAmount);
+            assertApproxEqAbs(holderRewards.basketHolderEarned(f.basketId, alice, assets[i]), stakerAmount, 1);
             assertEq(globalRewards.treasuryAccrued(assets[i]) - treasuryBefore[i], fee - stakerAmount);
-            assertEq(basketRewards.basketRewardState(f.basketId, assets[i]).indexedReserve, stakerAmount);
+            assertEq(holderRewards.basketHolderRewardReserve(f.basketId, assets[i]), stakerAmount);
         }
         _creditBooks(f);
     }
@@ -702,7 +700,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         shares = bound(shares, 1 ether, 10 ether);
         idle = bound(idle, 0, 48 hours);
         Fixture memory f = _fixture(2);
-        uint256 position = _stakeForPrimaryFees(f);
+        _stakeForPrimaryFees(f);
         basketAdmin.setBasketMintRedemptionStakerShareBps(f.basketId, 7_500);
         vm.warp(block.timestamp + idle);
         uint256 baseline = vm.snapshotState();
@@ -710,36 +708,43 @@ contract BasketConversionForkTest is BasketConversionForkBase {
             if (direction != 0) assertTrue(vm.revertToState(baseline));
             bool premium = direction == 0;
             PoolKey memory market = _secondaryMarket(f, premium);
-            _assertConversionRevenue(f, market, premium, shares, position);
+            _assertConversionRevenue(f, market, premium, shares);
         }
     }
 
-    function _assertConversionRevenue(
-        Fixture memory f,
-        PoolKey memory market,
-        bool premium,
-        uint256 shares,
-        uint256 position
-    ) private {
-        address[] memory aa = baskets.basket(f.basketId).assets;
+    struct PrimaryFeeSnapshot {
+        uint256 reserved;
+        uint256 treasury;
+    }
+
+    function _assertConversionRevenue(Fixture memory f, PoolKey memory market, bool premium, uint256 shares) private {
+        address[] memory assets = baskets.basket(f.basketId).assets;
         uint256[] memory quote =
             premium ? baskets.quoteMint(f.basketId, shares) : baskets.quoteRedeem(f.basketId, shares);
-        (, uint256[] memory pending) = basketRewards.getBasketRewards(position, f.basketId);
-        uint256[2] memory treasuryBefore;
-        for (uint256 i; i < 2; ++i) {
-            treasuryBefore[i] = globalRewards.treasuryAccrued(aa[i]);
+        PrimaryFeeSnapshot[2] memory beforeFees;
+        for (uint256 i; i < assets.length; ++i) {
+            address asset = assets[i];
+            beforeFees[i] = PrimaryFeeSnapshot(
+                holderRewards.basketHolderRewardReserve(f.basketId, asset), globalRewards.treasuryAccrued(asset)
+            );
         }
-        uint256 backingBefore = baskets.vaultBalance(f.basketId, aa[0]);
+        uint256 backingBefore = baskets.vaultBalance(f.basketId, assets[0]);
         _cycle(f, market, premium, shares);
-        (, uint256[] memory next) = basketRewards.getBasketRewards(position, f.basketId);
-        uint256 backingAfter = baskets.vaultBalance(f.basketId, aa[0]);
+        uint256 backingAfter = baskets.vaultBalance(f.basketId, assets[0]);
         uint256 base = premium ? backingAfter - backingBefore : backingBefore - backingAfter;
-        for (uint256 i; i < 2; ++i) {
+        for (uint256 i; i < assets.length; ++i) {
             uint256 fee = premium ? quote[i] - base : base - quote[i];
-            uint256 stakerAmount = fee * 7_500 / 10_000;
-            assertEq(next[i + 1] - pending[i + 1], stakerAmount, "single basket reward credit");
-            assertEq(globalRewards.treasuryAccrued(aa[i]) - treasuryBefore[i], fee - stakerAmount);
+            _assertPrimaryFee(f.basketId, assets[i], fee, beforeFees[i]);
         }
         _creditBooks(f);
+    }
+
+    function _assertPrimaryFee(uint256 basketId, address asset, uint256 fee, PrimaryFeeSnapshot memory beforeFee)
+        private
+        view
+    {
+        uint256 holderAmount = fee * 7_500 / 10_000;
+        assertEq(holderRewards.basketHolderRewardReserve(basketId, asset) - beforeFee.reserved, holderAmount);
+        assertEq(globalRewards.treasuryAccrued(asset) - beforeFee.treasury, fee - holderAmount);
     }
 }

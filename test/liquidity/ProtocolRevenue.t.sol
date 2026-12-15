@@ -139,7 +139,7 @@ contract ProtocolRevenueTest is CanonicalPoolTestBase {
         IERC20(tokenA).approve(address(diamond), basketStakerAmount);
 
         // Synthetic hook input is required to reach the post-pull callback-race guard: under an
-        // ordinary call the hook converts the same zero-denominator share to POL before redemption.
+        // ordinary call the hook assigns the same zero-denominator share to treasury before redemption.
         vm.prank(canonical.hook);
         revenue.routeProtocolSwapFees(canonical.poolId, tokenA, _distribution(basketStakerAmount, 0, 0, 0));
 

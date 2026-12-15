@@ -23,7 +23,6 @@ import {Plan, Planner} from "@uniswap/v4-periphery/test/shared/Planner.sol";
 
 import {IStaticsBasket} from "../../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsBasketLiquidity} from "../../../src/interfaces/IStaticsBasketLiquidity.sol";
-import {IStaticsBasketRewards} from "../../../src/interfaces/IStaticsBasketRewards.sol";
 import {IStaticsBorrowLiquidity} from "../../../src/interfaces/IStaticsBorrowLiquidity.sol";
 import {IStaticsProtocolPools} from "../../../src/interfaces/IStaticsProtocolPools.sol";
 import {StaticsLiquidityManager} from "../../../src/liquidity/StaticsLiquidityManager.sol";
@@ -108,6 +107,10 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
         (uint256 basketId, address basketToken, uint256 positionId) = _createFundedBasket();
         uint256 userTokenId = _provideCanonicalLiquidity(positionId, basketId);
         assertEq(IERC721(address(positionManager)).ownerOf(userTokenId), alice);
+        uint256[] memory quote = baskets.quoteMint(basketId, 10 ether);
+        assetA.mint(alice, quote[0]);
+        vm.prank(alice);
+        baskets.mint(basketId, 10 ether, alice, quote);
 
         vm.warp(block.timestamp + 25 hours);
         _swapCanonical(basketId, basketToken);
@@ -119,11 +122,10 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
         IStaticsProtocolPools(address(diamond)).settleProtocolPoolRevenue(canonical.poolId, address(assetA));
         IStaticsProtocolPools(address(diamond)).settleProtocolPoolPol(canonical.poolId, basketToken, 0);
         IStaticsProtocolPools(address(diamond)).settleProtocolPoolPol(canonical.poolId, address(assetA), 0);
-        IStaticsBasketRewards basketRewards = IStaticsBasketRewards(address(diamond));
-        (, uint256[] memory pendingBasketRewards) = basketRewards.getBasketRewards(positionId, basketId);
-        assertGt(pendingBasketRewards[0] + pendingBasketRewards[1], 0);
+        uint256 pending = holderRewards.basketHolderEarned(basketId, alice, basketToken);
+        assertGt(pending, 0);
         vm.prank(alice);
-        basketRewards.claimBasketRewards(positionId, basketId, alice);
+        assertEq(holderRewards.claimBasketHolderReward(basketId, basketToken), pending);
 
         assertGt(IStaticsProtocolPools(address(diamond)).protocolPool(canonical.poolId).activePolPositions, 0);
 
