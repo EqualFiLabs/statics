@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
+// ============================================================================
+//                              STATICS PROTOCOL
+//                         Markets that work for you.
+//                       https://staticsprotocol.com
+//                              EqualFi Labs
+// ============================================================================
 pragma solidity 0.8.33;
 
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
@@ -43,7 +49,7 @@ contract BasketPreparationFacet is ReentrancyGuard {
         id = configured.preparedSaltFor(msg.sender, configuration, tokenNonce);
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
         basketId = bs.basketCount++;
-        token = configured.deployBasketToken(id, params.name, params.symbol, basketId);
+        token = LibBasketDeployment.deployToken(id, params, basketId);
         LibBasket.registerToken(token, basketId);
         LibBasketDeployment.deploymentStorage().deployed[id] =
             LibBasketDeployment.PreparedContracts(basketId + 1, token, false, msg.sender, configuration);
@@ -64,7 +70,7 @@ contract BasketPreparationFacet is ReentrancyGuard {
         IStaticsBasket.PoolLaunchParams[] calldata pools,
         uint256[] calldata maxAmountsIn,
         uint256 deadline
-    ) external pure returns (bytes32) {
+    ) external view returns (bytes32) {
         return LibBasketDeployment.configurationHash(params, pools, maxAmountsIn, deadline);
     }
 }

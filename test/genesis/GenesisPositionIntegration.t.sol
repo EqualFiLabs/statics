@@ -7,9 +7,9 @@ import {Test} from "forge-std/Test.sol";
 import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
 import {IERC5192} from "../../src/interfaces/IERC5192.sol";
 import {IModularPositionNFT} from "../../src/interfaces/IModularPositionNFT.sol";
-import {IStaticsBasketCollateral} from "../../src/interfaces/IStaticsBasketCollateral.sol";
 import {IStaticsGenesisIntegration} from "../../src/interfaces/IStaticsGenesisIntegration.sol";
 import {IStaticsGlobalRewards} from "../../src/interfaces/IStaticsGlobalRewards.sol";
+import {IStaticsBasketToken} from "../../src/interfaces/IStaticsBasketToken.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {IStaticsPosition} from "../../src/interfaces/IStaticsPosition.sol";
 import {IStaticsPositionPortfolio} from "../../src/interfaces/IStaticsPositionPortfolio.sol";
@@ -147,14 +147,14 @@ contract GenesisPositionIntegrationTest is StaticsTestBase {
         GenesisIntegrationInitHarness(address(diamond))
             .initializeGenesisIntegration(
                 LibGenesisIntegration.InitArgs({
-                genesis: address(genesis),
-                vault: address(vault),
-                activationRegistry: address(activationRegistry),
-                feeReceiver: address(feeReceiver),
-                statics: address(stakingAsset),
-                numeraire: address(numeraire),
-                genesisRewardShareBps: 9_000
-            })
+                    genesis: address(genesis),
+                    vault: address(vault),
+                    activationRegistry: address(activationRegistry),
+                    feeReceiver: address(feeReceiver),
+                    statics: address(stakingAsset),
+                    numeraire: address(numeraire),
+                    genesisRewardShareBps: 9_000
+                })
             );
 
         feeReceiver.proposeDistributor(address(diamond));
@@ -529,7 +529,7 @@ contract GenesisPositionIntegrationTest is StaticsTestBase {
     }
 
     function testPermissionlessRecoveryPreservesComposedPositionState() external {
-        (uint256 basketId,) = _createDefaultBasket(0, 0);
+        (uint256 basketId, address basketToken) = _createDefaultBasket(0, 0);
         _buyAndRegister(alice, 14);
         _activate(alice, 14, 4);
 
@@ -543,11 +543,11 @@ contract GenesisPositionIntegrationTest is StaticsTestBase {
         integration.linkGenesis(positionId, 14);
         vm.stopPrank();
 
-        uint256[] memory mintInputs = baskets.quoteMint(basketId, 10 ether);
+        uint256[] memory mintInputs = baskets.quoteMint(basketId, 5 ether);
         _fundAndApprove(alice, mintInputs[0], mintInputs[1]);
         vm.startPrank(alice);
-        basketCollateral.mintBasketCollateral(positionId, basketId, 10 ether, mintInputs);
-        (uint256 loanId,) = lending.borrow(positionId, basketId, 5 ether, alice);
+        baskets.mint(basketId, 5 ether, alice, mintInputs);
+        (uint256 loanId,) = lending.borrow(basketId, 5 ether, alice);
         vm.stopPrank();
 
         vm.warp(epochEnd);
@@ -568,7 +568,7 @@ contract GenesisPositionIntegrationTest is StaticsTestBase {
         vm.prank(alice);
         globalRewards.stake(positionId, 20 ether);
         ComposedRecoverySnapshot memory beforeRecovery =
-            _composedRecoverySnapshot(positionId, basketId, loanId, rewardAssets);
+            _composedRecoverySnapshot(positionId, basketToken, loanId, rewardAssets);
         assertGt(beforeRecovery.rewardA, 0);
         assertGt(beforeRecovery.rewardB, 0);
 
@@ -576,7 +576,7 @@ contract GenesisPositionIntegrationTest is StaticsTestBase {
         vault.recoverGenesisCredit(14);
 
         ComposedRecoverySnapshot memory afterRecovery =
-            _composedRecoverySnapshot(positionId, basketId, loanId, rewardAssets);
+            _composedRecoverySnapshot(positionId, basketToken, loanId, rewardAssets);
         assertEq(afterRecovery.collateralHash, beforeRecovery.collateralHash);
         assertEq(afterRecovery.loanHash, beforeRecovery.loanHash);
         assertEq(afterRecovery.portfolioHash, beforeRecovery.portfolioHash);
@@ -591,10 +591,6 @@ contract GenesisPositionIntegrationTest is StaticsTestBase {
         assertFalse(IERC5192(address(diamond)).locked(positionId));
         assertTrue(
             IStaticsPosition(address(diamond)).isLegActive(positionId, LibPosition.stakingLegKey(address(diamond)))
-        );
-        assertTrue(
-            IStaticsPosition(address(diamond))
-                .isLegActive(positionId, LibPosition.basketLegKey(address(diamond), basketId))
         );
 
         vm.prank(alice);
@@ -714,7 +710,7 @@ contract GenesisPositionIntegrationTest is StaticsTestBase {
 
     function _composedRecoverySnapshot(
         uint256 positionId,
-        uint256 basketId,
+        address basketToken,
         uint256 loanId,
         address[] memory rewardAssets
     ) private returns (ComposedRecoverySnapshot memory snapshot) {
@@ -725,13 +721,14 @@ contract GenesisPositionIntegrationTest is StaticsTestBase {
         vm.stopPrank();
         IModularPositionNFT.PositionState memory structural =
             IModularPositionNFT(address(diamond)).positionState(positionId);
-        IStaticsBasketCollateral.BasketCollateralPosition memory collateral =
-            basketCollateral.basketCollateralPosition(positionId, basketId);
+        IStaticsBasketToken walletShares = IStaticsBasketToken(basketToken);
         IStaticsLending.LoanView memory loan = lending.loan(loanId);
         IStaticsPositionPortfolio.PositionPortfolioCounts memory portfolio =
             positionPortfolio.positionPortfolioCounts(positionId);
         snapshot = ComposedRecoverySnapshot({
-            collateralHash: keccak256(abi.encode(collateral)),
+            collateralHash: keccak256(
+                abi.encode(walletShares.lockedBalanceOf(alice), walletShares.spendableBalanceOf(alice))
+            ),
             loanHash: keccak256(abi.encode(loan)),
             portfolioHash: keccak256(abi.encode(portfolio)),
             rewardA: pending[0],

@@ -2,7 +2,6 @@
 pragma solidity 0.8.33;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
@@ -10,108 +9,96 @@ import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/Reentrancy
 import {IStaticsFlashLoan} from "../../src/interfaces/IStaticsFlashLoan.sol";
 import {IStaticsGlobalRewards} from "../../src/interfaces/IStaticsGlobalRewards.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
-import {IModularPositionNFT} from "../../src/interfaces/IModularPositionNFT.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
-import {IStaticsBasketCollateral} from "../../src/interfaces/IStaticsBasketCollateral.sol";
 import {IStaticsCustody} from "../../src/interfaces/IStaticsCustody.sol";
 import {BasketCreationFacet} from "../../src/facets/BasketCreationFacet.sol";
 import {FlashLoanFacet} from "../../src/facets/FlashLoanFacet.sol";
 import {LendingFacet} from "../../src/facets/LendingFacet.sol";
+import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
 import {MockFlashBorrower} from "../mocks/MockFlashBorrower.sol";
 import {MockERC20, MockFeeOnTransferERC20, MockOutboundFeeERC20, MockReentrantERC20} from "../mocks/MockERC20.sol";
 import {StaticsTestBase} from "../helpers/StaticsTestBase.sol";
 
-contract PositionStateObserver {
-    IModularPositionNFT private immutable _positions;
-    uint256 public observedNonce;
-    uint256 public observedObligations;
+contract WalletCreditObserver {
+    IStaticsLending private immutable lending;
+    uint256 public observedLock;
+    bool public observedOpen;
 
-    constructor(address positions_) {
-        _positions = IModularPositionNFT(positions_);
+    constructor(IStaticsLending lending_) {
+        lending = lending_;
     }
 
-    function observe(uint256 positionId) external {
-        IModularPositionNFT.PositionState memory state = _positions.positionState(positionId);
-        observedNonce = state.stateNonce;
-        observedObligations = state.unresolvedObligationCount;
+    function observe(StaticsBasketToken token, address borrower, uint256 loanId) external {
+        observedLock = token.lockedBalanceOf(borrower);
+        observedOpen = false;
+        try lending.loan(loanId) returns (IStaticsLending.LoanView memory current) {
+            observedOpen = current.borrower == borrower;
+        } catch {}
     }
 }
 
 contract LendingAndFlashTest is StaticsTestBase {
-    function testOriginationFeeBurnsPositionSharesAndLoanAppliesLtv() public {
+    function testOriginationFeeBurnsWalletSharesAndLoanAppliesLtv() public {
         (uint256 basketId, address token) = _createDefaultBasket(0, 0);
         uint256 launchSupply = IERC20(token).totalSupply();
         uint256 launchVault = baskets.vaultBalance(basketId, address(assetA));
-        uint256 positionId = _mintPositionShares(basketId, alice, 10 ether);
+        _mintWalletShares(basketId, alice, 10 ether);
 
         vm.prank(alice);
-        (uint256 loanId, uint256[] memory principals) = lending.borrow(positionId, basketId, 5 ether, alice);
+        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 5 ether, alice);
 
         IStaticsLending.LoanView memory opened = lending.loan(loanId);
-        assertEq(opened.positionId, positionId);
+        assertEq(opened.borrower, alice);
         assertEq(opened.feeShares, 0.05 ether);
         assertEq(opened.collateralShares, 4.95 ether);
         assertEq(principals[0], 9.405 ether);
         assertEq(principals[1], 23.5125 ether);
-        assertEq(IERC20(token).balanceOf(address(diamond)), 9.95 ether);
+        assertEq(IERC20(token).balanceOf(alice), 9.95 ether);
         assertEq(IERC20(token).totalSupply(), launchSupply + 9.95 ether);
         assertEq(baskets.vaultBalance(basketId, address(assetA)), launchVault + 10.495 ether);
         assertEq(globalRewards.treasuryAccrued(address(assetA)), 0.1 ether);
         assertEq(lending.outstandingPrincipal(basketId, address(assetA)), 9.405 ether);
-        IModularPositionNFT.PositionState memory structural =
-            IModularPositionNFT(address(diamond)).positionState(positionId);
-        assertEq(structural.stateNonce, 3);
-        assertEq(structural.unresolvedObligationCount, 1);
-
-        IStaticsBasketCollateral.BasketCollateralPosition memory position =
-            basketCollateral.basketCollateralPosition(positionId, basketId);
-        assertEq(position.depositedShares, 9.95 ether);
-        assertEq(position.lockedShares, 4.95 ether);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 4.95 ether);
+        assertEq(StaticsBasketToken(token).spendableBalanceOf(alice), 5 ether);
     }
 
-    function testRepayRestoresExactPrincipalAndUnlocksPositionCollateral() public {
+    function testAnyWalletCanRepayExactPrincipalAndUnlockBorrowerCollateral() public {
         (uint256 basketId, address token) = _createDefaultBasket(0, 0);
         uint256 launchVault = baskets.vaultBalance(basketId, address(assetA));
-        uint256 positionId = _mintPositionShares(basketId, alice, 10 ether);
+        _mintWalletShares(basketId, alice, 10 ether);
         vm.prank(alice);
-        (uint256 loanId, uint256[] memory principals) = lending.borrow(positionId, basketId, 5 ether, alice);
+        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 5 ether, alice);
 
-        vm.startPrank(alice);
-        assetA.approve(address(diamond), principals[0]);
-        assetB.approve(address(diamond), principals[1]);
+        _fundAndApprove(bob, principals[0], principals[1]);
+        vm.prank(bob);
         lending.repay(loanId);
-        vm.stopPrank();
 
-        IStaticsBasketCollateral.BasketCollateralPosition memory position =
-            basketCollateral.basketCollateralPosition(positionId, basketId);
-        assertEq(position.depositedShares, 9.95 ether);
-        assertEq(position.lockedShares, 0);
-        assertEq(IERC20(token).balanceOf(address(diamond)), 9.95 ether);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 0);
+        assertEq(StaticsBasketToken(token).spendableBalanceOf(alice), 9.95 ether);
+        assertEq(IERC20(token).balanceOf(alice), 9.95 ether);
         assertEq(lending.outstandingPrincipal(basketId, address(assetA)), 0);
         assertEq(baskets.vaultBalance(basketId, address(assetA)), launchVault + 19.9 ether);
-        IModularPositionNFT.PositionState memory structural =
-            IModularPositionNFT(address(diamond)).positionState(positionId);
-        assertEq(structural.stateNonce, 4);
-        assertEq(structural.unresolvedObligationCount, 0);
+        vm.expectRevert(abi.encodeWithSelector(LendingFacet.LoanNotFound.selector, loanId));
+        lending.repay(loanId);
     }
 
     struct ExtensionSnapshot {
-        uint256 structuralNonce;
+        uint256 lockedBefore;
         address[] assets;
         uint256[] quotedFees;
         uint256 supplyBefore;
         uint256 vaultBefore;
-        uint256 eligibleBefore;
+        uint256 walletBalanceBefore;
         uint256 principalBefore;
         uint256 maturityBefore;
     }
 
     function testExtensionChargesStoredUnderlyingPrincipalsAndPreservesBasketState() public {
         (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintPositionShares(basketId, alice, 10 ether);
+        _mintWalletShares(basketId, alice, 10 ether);
         vm.prank(alice);
-        (uint256 loanId,) = lending.borrow(positionId, basketId, 5 ether, alice);
-        ExtensionSnapshot memory snap = _prepareExtension(basketId, positionId, loanId, token);
+        (uint256 loanId,) = lending.borrow(basketId, 5 ether, alice);
+        ExtensionSnapshot memory snap = _prepareExtension(basketId, loanId, token);
 
         vm.startPrank(alice);
         assetA.approve(address(diamond), snap.quotedFees[0]);
@@ -119,34 +106,33 @@ contract LendingAndFlashTest is StaticsTestBase {
         uint256[] memory received = lending.extend(loanId, snap.quotedFees);
         vm.stopPrank();
 
-        _assertExtensionOutcome(basketId, positionId, loanId, token, received, snap);
+        _assertExtensionOutcome(basketId, loanId, token, received, snap);
     }
 
-    function _prepareExtension(uint256 basketId, uint256 positionId, uint256 loanId, address token)
+    function _prepareExtension(uint256 basketId, uint256 loanId, address token)
         private
         returns (ExtensionSnapshot memory snap)
     {
-        snap.structuralNonce = IModularPositionNFT(address(diamond)).positionState(positionId).stateNonce;
+        snap.lockedBefore = StaticsBasketToken(token).lockedBalanceOf(alice);
         (snap.assets, snap.quotedFees) = lending.quoteExtension(loanId);
         assetA.mint(alice, snap.quotedFees[0]);
         assetB.mint(alice, snap.quotedFees[1]);
         snap.supplyBefore = IERC20(token).totalSupply();
         snap.vaultBefore = baskets.vaultBalance(basketId, address(assetA));
-        snap.eligibleBefore = basketCollateral.basketCollateralPosition(positionId, basketId).depositedShares;
+        snap.walletBalanceBefore = IERC20(token).balanceOf(alice);
         snap.principalBefore = lending.loan(loanId).principals[0];
         snap.maturityBefore = lending.loan(loanId).maturity;
     }
 
     function _assertExtensionOutcome(
         uint256 basketId,
-        uint256 positionId,
         uint256 loanId,
         address token,
         uint256[] memory received,
         ExtensionSnapshot memory snap
     ) private view {
         IStaticsLending.LoanView memory afterLoan = lending.loan(loanId);
-        assertEq(IModularPositionNFT(address(diamond)).positionState(positionId).stateNonce, snap.structuralNonce);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), snap.lockedBefore);
         assertEq(snap.assets[0], address(assetA));
         assertEq(snap.assets[1], address(assetB));
         assertEq(snap.quotedFees[0], 0.0235125 ether);
@@ -156,7 +142,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         assertEq(globalRewards.treasuryAccrued(address(assetA)), 0.1235125 ether);
         assertEq(IERC20(token).totalSupply(), snap.supplyBefore);
         assertEq(baskets.vaultBalance(basketId, address(assetA)), snap.vaultBefore);
-        assertEq(basketCollateral.basketCollateralPosition(positionId, basketId).depositedShares, snap.eligibleBefore);
+        assertEq(IERC20(token).balanceOf(alice), snap.walletBalanceBefore);
         assertEq(lending.loan(loanId).principals[0], snap.principalBefore);
     }
 
@@ -172,8 +158,8 @@ contract LendingAndFlashTest is StaticsTestBase {
         taxed.approve(address(diamond), type(uint256).max);
         assetB.approve(address(diamond), type(uint256).max);
         uint256[] memory mintInputs = baskets.quoteMint(basketId, 10 ether);
-        (uint256 positionId,) = basketCollateral.createAndMintBasketCollateral(basketId, 10 ether, alice, mintInputs);
-        (uint256 loanId,) = lending.borrow(positionId, basketId, 5 ether, alice);
+        baskets.mint(basketId, 10 ether, alice, mintInputs);
+        (uint256 loanId,) = lending.borrow(basketId, 5 ether, alice);
         (, uint256[] memory requiredFees) = lending.quoteExtension(loanId);
         uint256[] memory grossAmounts = new uint256[](2);
         grossAmounts[0] = Math.mulDiv(requiredFees[0], 100, 99, Math.Rounding.Ceil);
@@ -195,9 +181,9 @@ contract LendingAndFlashTest is StaticsTestBase {
 
     function testExtensionUnderpaymentRevertsWithoutAdvancingMaturity() public {
         (uint256 basketId,) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintPositionShares(basketId, alice, 10 ether);
+        _mintWalletShares(basketId, alice, 10 ether);
         vm.prank(alice);
-        (uint256 loanId,) = lending.borrow(positionId, basketId, 5 ether, alice);
+        (uint256 loanId,) = lending.borrow(basketId, 5 ether, alice);
         (, uint256[] memory requiredFees) = lending.quoteExtension(loanId);
         uint40 maturityBefore = lending.loan(loanId).maturity;
         uint256 revenueBefore = globalRewards.treasuryAccrued(address(assetA));
@@ -218,9 +204,9 @@ contract LendingAndFlashTest is StaticsTestBase {
 
     function testExtensionRejectsMalformedFeeVector() public {
         (uint256 basketId,) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintPositionShares(basketId, alice, 10 ether);
+        _mintWalletShares(basketId, alice, 10 ether);
         vm.prank(alice);
-        (uint256 loanId,) = lending.borrow(positionId, basketId, 5 ether, alice);
+        (uint256 loanId,) = lending.borrow(basketId, 5 ether, alice);
 
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(LendingFacet.InvalidExtensionInputLength.selector, 1, 2));
@@ -229,9 +215,9 @@ contract LendingAndFlashTest is StaticsTestBase {
 
     function testExpiredAndPausedLoansCannotExtend() public {
         (uint256 basketId,) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintPositionShares(basketId, alice, 10 ether);
+        _mintWalletShares(basketId, alice, 10 ether);
         vm.prank(alice);
-        (uint256 loanId,) = lending.borrow(positionId, basketId, 5 ether, alice);
+        (uint256 loanId,) = lending.borrow(basketId, 5 ether, alice);
         (, uint256[] memory fees) = lending.quoteExtension(loanId);
 
         vm.prank(guardian);
@@ -252,9 +238,9 @@ contract LendingAndFlashTest is StaticsTestBase {
         (uint256 firstBasket,) = _createDefaultBasket(0, 0);
         (uint256 secondBasket, address secondToken) = _createDefaultBasket(0, 0);
         _mintShares(secondBasket, secondToken, bob, 1 ether);
-        uint256 positionId = _mintPositionShares(firstBasket, alice, 10 ether);
+        _mintWalletShares(firstBasket, alice, 10 ether);
         vm.prank(alice);
-        (uint256 loanId,) = lending.borrow(positionId, firstBasket, 5 ether, alice);
+        (uint256 loanId,) = lending.borrow(firstBasket, 5 ether, alice);
         (, uint256[] memory fees) = lending.quoteExtension(loanId);
         assetA.mint(alice, fees[0]);
         assetB.mint(alice, fees[1]);
@@ -282,7 +268,6 @@ contract LendingAndFlashTest is StaticsTestBase {
         uint256 launchSupply;
         uint256 launchVault;
         uint256 launchBasketReserved;
-        uint256 positionId;
         uint256 loanId;
         uint256 stakingPositionId;
         address[] rewardAssets;
@@ -299,27 +284,20 @@ contract LendingAndFlashTest is StaticsTestBase {
         assertEq(borrowQuote.debtShares, 20 ether);
         assertEq(borrowQuote.penaltyShares, 1 ether);
         IStaticsLending.RecoveryQuote memory recoveryQuote = lending.quoteRecovery(scenario.loanId);
-        (uint256[] memory indexedLoans,) = positionPortfolio.loanIdsOfPosition(scenario.positionId, 0, 100);
-        assertEq(indexedLoans.length, 1);
-        assertEq(indexedLoans[0], scenario.loanId);
         assertEq(recoveryQuote.burnShares, 21 ether);
         assertEq(recoveryQuote.unlockedShares, 79 ether);
         assertEq(recoveryQuote.callerAmounts[0], 0.4 ether);
         assertEq(recoveryQuote.protocolAmounts[0], 1.6 ether);
 
         vm.warp(recoveryQuote.recoverableAt);
-        uint256 nonceBeforeFailedRecovery =
-            IModularPositionNFT(address(diamond)).positionState(scenario.positionId).stateNonce;
+        uint256 lockBeforeFailedRecovery = StaticsBasketToken(scenario.token).lockedBalanceOf(alice);
         vm.expectRevert(
             abi.encodeWithSelector(
                 LendingFacet.LoanNotRecoverable.selector, scenario.loanId, recoveryQuote.recoverableAt
             )
         );
         lending.recover(scenario.loanId);
-        assertEq(
-            IModularPositionNFT(address(diamond)).positionState(scenario.positionId).stateNonce,
-            nonceBeforeFailedRecovery
-        );
+        assertEq(StaticsBasketToken(scenario.token).lockedBalanceOf(alice), lockBeforeFailedRecovery);
         vm.warp(block.timestamp + 1);
         vm.prank(bob);
         lending.recover(scenario.loanId);
@@ -336,9 +314,9 @@ contract LendingAndFlashTest is StaticsTestBase {
         scenario.launchVault = baskets.vaultBalance(scenario.basketId, address(assetA));
         scenario.launchBasketReserved =
             custody.reservedByAccount(custody.basketCustodyAccount(scenario.basketId), address(assetA));
-        scenario.positionId = _mintPositionShares(scenario.basketId, alice, 100 ether);
+        _mintWalletShares(scenario.basketId, alice, 100 ether);
         vm.prank(alice);
-        (scenario.loanId,) = lending.borrow(scenario.positionId, scenario.basketId, 100 ether, alice);
+        (scenario.loanId,) = lending.borrow(scenario.basketId, 100 ether, alice);
         scenario.rewardAssets = new address[](2);
         scenario.rewardAssets[0] = address(assetA);
         scenario.rewardAssets[1] = address(assetB);
@@ -350,22 +328,17 @@ contract LendingAndFlashTest is StaticsTestBase {
     }
 
     function _assertLowLtvRecoveryOutcome(LowLtvRecovery memory scenario) private {
-        (uint256[] memory activeLoans,) = positionPortfolio.loanIdsOfPosition(scenario.positionId, 0, 100);
-        assertEq(activeLoans.length, 0);
-
-        IStaticsBasketCollateral.BasketCollateralPosition memory position =
-            basketCollateral.basketCollateralPosition(scenario.positionId, scenario.basketId);
-        assertEq(position.depositedShares, 79 ether);
-        assertEq(position.lockedShares, 0);
+        vm.expectRevert(abi.encodeWithSelector(LendingFacet.LoanNotFound.selector, scenario.loanId));
+        lending.recover(scenario.loanId);
+        assertEq(StaticsBasketToken(scenario.token).lockedBalanceOf(alice), 0);
         assertEq(IERC20(scenario.token).totalSupply(), scenario.launchSupply + 79 ether);
-        assertEq(IERC20(scenario.token).balanceOf(address(diamond)), 79 ether);
+        assertEq(IERC20(scenario.token).balanceOf(alice), 79 ether);
         assertEq(assetA.balanceOf(bob), 0.4 ether);
         vm.prank(alice);
         uint256[] memory pending = globalRewards.pendingRewards(scenario.stakingPositionId, scenario.rewardAssets);
         assertEq(pending[0], 1.44 ether);
         assertEq(globalRewards.treasuryAccrued(address(assetA)), 0.16 ether);
         assertEq(lending.outstandingPrincipal(scenario.basketId, address(assetA)), 0);
-        assertEq(IModularPositionNFT(address(diamond)).positionState(scenario.positionId).unresolvedObligationCount, 0);
         assertEq(baskets.vaultBalance(scenario.basketId, address(assetA)), scenario.launchVault + 158 ether);
         assertEq(
             custody.reservedByAccount(custody.basketCustodyAccount(scenario.basketId), address(assetA)),
@@ -380,9 +353,9 @@ contract LendingAndFlashTest is StaticsTestBase {
         params.recoveryPenaltyBps = 500;
         (uint256 basketId, address token) = _launchBasket(params, alice, 1 ether);
         uint256 launchSupply = IERC20(token).totalSupply();
-        uint256 positionId = _mintPositionShares(basketId, alice, 100 ether);
+        _mintWalletShares(basketId, alice, 100 ether);
         vm.prank(alice);
-        (uint256 loanId,) = lending.borrow(positionId, basketId, 100 ether, alice);
+        (uint256 loanId,) = lending.borrow(basketId, 100 ether, alice);
 
         IStaticsLending.RecoveryQuote memory quoted = lending.quoteRecovery(loanId);
         assertEq(quoted.burnShares, 99.75 ether);
@@ -390,12 +363,9 @@ contract LendingAndFlashTest is StaticsTestBase {
         vm.warp(quoted.recoverableAt + 1);
         lending.recover(loanId);
 
-        IStaticsBasketCollateral.BasketCollateralPosition memory position =
-            basketCollateral.basketCollateralPosition(positionId, basketId);
-        assertEq(position.depositedShares, 0.25 ether);
-        assertEq(position.lockedShares, 0);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 0);
         assertEq(IERC20(token).totalSupply(), launchSupply + 0.25 ether);
-        assertEq(IERC20(token).balanceOf(address(diamond)), 0.25 ether);
+        assertEq(IERC20(token).balanceOf(alice), 0.25 ether);
     }
 
     function testFuzzRecoveryBurnsOnlyDebtAndConfiguredPenalty(
@@ -412,13 +382,13 @@ contract LendingAndFlashTest is StaticsTestBase {
         params.recoveryPenaltyBps = uint16(penaltyBps);
         (uint256 basketId, address token) = _launchBasket(params, alice, 1 ether);
         uint256 launchSupply = IERC20(token).totalSupply();
-        uint256 positionId = _mintPositionShares(basketId, alice, shares);
+        _mintWalletShares(basketId, alice, shares);
 
         IStaticsLending.BorrowQuote memory borrowQuote = lending.quoteBorrow(basketId, shares);
         assertEq(borrowQuote.debtShares, Math.mulDiv(shares, ltvBps, 10_000, Math.Rounding.Ceil));
         assertEq(borrowQuote.penaltyShares, Math.mulDiv(borrowQuote.debtShares, penaltyBps, 10_000, Math.Rounding.Ceil));
         vm.prank(alice);
-        (uint256 loanId,) = lending.borrow(positionId, basketId, shares, alice);
+        (uint256 loanId,) = lending.borrow(basketId, shares, alice);
         IStaticsLending.RecoveryQuote memory recoveryQuote = lending.quoteRecovery(loanId);
         assertEq(recoveryQuote.burnShares, borrowQuote.debtShares + borrowQuote.penaltyShares);
         assertEq(recoveryQuote.unlockedShares, shares - recoveryQuote.burnShares);
@@ -426,10 +396,8 @@ contract LendingAndFlashTest is StaticsTestBase {
         vm.warp(recoveryQuote.recoverableAt + 1);
         lending.recover(loanId);
 
-        IStaticsBasketCollateral.BasketCollateralPosition memory position =
-            basketCollateral.basketCollateralPosition(positionId, basketId);
-        assertEq(position.depositedShares, recoveryQuote.unlockedShares);
-        assertEq(position.lockedShares, 0);
+        assertEq(IERC20(token).balanceOf(alice), recoveryQuote.unlockedShares);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 0);
         assertEq(IERC20(token).totalSupply(), launchSupply + recoveryQuote.unlockedShares);
     }
 
@@ -442,9 +410,9 @@ contract LendingAndFlashTest is StaticsTestBase {
         uint256 launchSupply = IERC20(token).totalSupply();
         uint256 launchVaultA = baskets.vaultBalance(basketId, address(assetA));
         uint256 launchVaultB = baskets.vaultBalance(basketId, address(assetB));
-        uint256 positionId = _mintPositionShares(basketId, alice, 100 ether);
+        _mintWalletShares(basketId, alice, 100 ether);
         vm.prank(alice);
-        (uint256 loanId,) = lending.borrow(positionId, basketId, 100 ether, alice);
+        (uint256 loanId,) = lending.borrow(basketId, 100 ether, alice);
 
         _mintShares(basketId, token, bob, 37 ether);
         vm.startPrank(bob);
@@ -470,127 +438,152 @@ contract LendingAndFlashTest is StaticsTestBase {
         assertEq(lending.outstandingPrincipal(basketId, address(assetB)), 0);
     }
 
-    function testPositionTransferMovesLoanExtensionAuthority() public {
-        (uint256 basketId,) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintPositionShares(basketId, alice, 10 ether);
+    function testOnlyBorrowerCanExtendEvenWhenAnotherWalletReceivedThePrincipal() public {
+        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
+        _mintWalletShares(basketId, alice, 10 ether);
         vm.prank(alice);
-        (uint256 loanId,) = lending.borrow(positionId, basketId, 5 ether, alice);
-        vm.prank(alice);
-        IERC721(address(diamond)).transferFrom(alice, bob, positionId);
-
-        vm.prank(alice);
-        vm.expectRevert();
+        (uint256 loanId,) = lending.borrow(basketId, 5 ether, bob);
+        uint40 maturity = lending.loan(loanId).maturity;
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(LendingFacet.UnauthorizedBorrower.selector, loanId, bob));
         lending.extend(loanId, new uint256[](2));
+        assertEq(lending.loan(loanId).maturity, maturity);
 
         (, uint256[] memory fees) = lending.quoteExtension(loanId);
-        assetA.mint(bob, fees[0]);
-        assetB.mint(bob, fees[1]);
-        vm.startPrank(bob);
-        assetA.approve(address(diamond), fees[0]);
-        assetB.approve(address(diamond), fees[1]);
+        _fundAndApprove(alice, fees[0], fees[1]);
+        vm.prank(alice);
         lending.extend(loanId, fees);
-        vm.stopPrank();
-        assertEq(lending.loan(loanId).positionId, positionId);
+        assertEq(lending.loan(loanId).borrower, alice);
+        assertEq(lending.loan(loanId).maturity, uint256(maturity) + 30 days);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 4.95 ether);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(bob), 0);
     }
 
     function testMultipleTranchesLockAndRepayIndependently() public {
-        (uint256 basketId,) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintPositionShares(basketId, alice, 10 ether);
+        (uint256 basketId, address basketToken) = _createDefaultBasket(0, 0);
+        StaticsBasketToken token = StaticsBasketToken(basketToken);
+        _mintWalletShares(basketId, alice, 10 ether);
         vm.startPrank(alice);
-        (uint256 firstLoan, uint256[] memory firstPrincipal) = lending.borrow(positionId, basketId, 3 ether, alice);
-        (uint256 secondLoan,) = lending.borrow(positionId, basketId, 4 ether, alice);
+        (uint256 firstLoan, uint256[] memory firstPrincipal) = lending.borrow(basketId, 3 ether, alice);
+        (uint256 secondLoan,) = lending.borrow(basketId, 4 ether, alice);
         vm.stopPrank();
 
-        IModularPositionNFT.PositionState memory twoLoans =
-            IModularPositionNFT(address(diamond)).positionState(positionId);
-        assertEq(twoLoans.unresolvedObligationCount, 2);
+        assertEq(token.lockedBalanceOf(alice), 6.93 ether);
+        assertEq(token.spendableBalanceOf(alice), 3 ether);
+        vm.prank(alice);
+        vm.expectPartialRevert(StaticsBasketToken.InsufficientSpendableBalance.selector);
+        lending.borrow(basketId, 3 ether + 1, alice);
+        assertEq(token.lockedBalanceOf(alice), 6.93 ether);
 
-        assertEq(basketCollateral.basketCollateralPosition(positionId, basketId).lockedShares, 6.93 ether);
-        vm.startPrank(alice);
-        assetA.approve(address(diamond), firstPrincipal[0]);
-        assetB.approve(address(diamond), firstPrincipal[1]);
+        _fundAndApprove(bob, firstPrincipal[0], firstPrincipal[1]);
+        vm.prank(bob);
         lending.repay(firstLoan);
-        vm.stopPrank();
-
-        assertEq(basketCollateral.basketCollateralPosition(positionId, basketId).lockedShares, 3.96 ether);
+        assertEq(token.lockedBalanceOf(alice), 3.96 ether);
         assertEq(lending.loan(secondLoan).collateralShares, 3.96 ether);
-        IModularPositionNFT.PositionState memory oneLoan =
-            IModularPositionNFT(address(diamond)).positionState(positionId);
-        assertEq(oneLoan.unresolvedObligationCount, 1);
     }
 
-    function testLoanCallbacksObserveLiveObligationUntilRepaymentCompletes() public {
-        (uint256 basketId, MockReentrantERC20 reentrant, address token) = _createReentrantFlashBasket();
-        _mintReentrantBasketSupply(basketId, token, reentrant, 10 ether);
-        uint256 positionId = _mintPositionShares(basketId, alice, 5 ether);
-        PositionStateObserver observer = new PositionStateObserver(address(diamond));
-
-        reentrant.setCallback(
-            address(diamond), address(observer), abi.encodeCall(PositionStateObserver.observe, (positionId))
-        );
+    function testWalletRedeemsSpendableSharesAndExitsAfterRepayment() public {
+        (uint256 basketId, address basketToken) = _createDefaultBasket(0, 0);
+        StaticsBasketToken token = StaticsBasketToken(basketToken);
+        _mintWalletShares(basketId, alice, 10 ether);
         vm.prank(alice);
-        (uint256 loanId, uint256[] memory principals) = lending.borrow(positionId, basketId, 1 ether, alice);
-        assertEq(observer.observedObligations(), 1);
+        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 4 ether, alice);
 
-        reentrant.setCallback(alice, address(observer), abi.encodeCall(PositionStateObserver.observe, (positionId)));
+        uint256 spendable = token.spendableBalanceOf(alice);
+        uint256 locked = token.lockedBalanceOf(alice);
+        vm.prank(alice);
+        baskets.redeem(basketId, spendable, alice, new uint256[](2));
+        assertEq(token.balanceOf(alice), locked);
+        vm.prank(alice);
+        vm.expectPartialRevert(StaticsBasketToken.InsufficientSpendableBalance.selector);
+        baskets.redeem(basketId, 1, alice, new uint256[](2));
+
+        _fundAndApprove(bob, principals[0], principals[1]);
+        vm.prank(bob);
+        lending.repay(loanId);
+        vm.prank(alice);
+        baskets.redeem(basketId, locked, alice, new uint256[](2));
+        assertEq(token.balanceOf(alice), 0);
+        assertEq(token.lockedBalanceOf(alice), 0);
+    }
+
+    function testLoanCallbacksObserveWalletLockUntilRepaymentCompletes() public {
+        (uint256 basketId, MockReentrantERC20 reentrant, address basketToken) = _createReentrantFlashBasket();
+        _mintReentrantBasketSupply(basketId, basketToken, reentrant, 10 ether);
+        StaticsBasketToken token = StaticsBasketToken(basketToken);
+        WalletCreditObserver observer = new WalletCreditObserver(lending);
+
+        // The default first loan ID is observable during the outgoing principal transfer.
+        bytes memory observation = abi.encodeCall(WalletCreditObserver.observe, (token, alice, uint256(0)));
+        reentrant.setCallback(address(diamond), address(observer), observation);
+        vm.prank(alice);
+        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 1 ether, alice);
+        assertEq(loanId, 0);
+        assertEq(observer.observedLock(), lending.loan(loanId).collateralShares);
+        assertTrue(observer.observedOpen());
+
+        reentrant.setCallback(alice, address(observer), observation);
         vm.startPrank(alice);
         reentrant.approve(address(diamond), principals[0]);
         assetB.approve(address(diamond), principals[1]);
         lending.repay(loanId);
         vm.stopPrank();
 
-        assertEq(observer.observedObligations(), 1);
-        assertEq(IModularPositionNFT(address(diamond)).positionState(positionId).unresolvedObligationCount, 0);
+        assertEq(observer.observedLock(), 0.99 ether);
+        assertTrue(observer.observedOpen());
+        assertEq(token.lockedBalanceOf(alice), 0);
     }
 
-    function testRecoveryCallbackObservesObligationUntilCleanupCompletes() public {
-        (uint256 basketId, MockReentrantERC20 reentrant, address token) = _createReentrantFlashBasket();
-        _mintReentrantBasketSupply(basketId, token, reentrant, 10 ether);
-        uint256 positionId = _mintPositionShares(basketId, alice, 5 ether);
+    function testRecoveryCallbackObservesClosedLoanBeforePenaltyPayout() public {
+        (uint256 basketId, MockReentrantERC20 reentrant, address basketToken) = _createReentrantFlashBasket();
+        _mintReentrantBasketSupply(basketId, basketToken, reentrant, 10 ether);
+        StaticsBasketToken token = StaticsBasketToken(basketToken);
         vm.prank(alice);
-        (uint256 loanId,) = lending.borrow(positionId, basketId, 1 ether, alice);
-        PositionStateObserver observer = new PositionStateObserver(address(diamond));
+        (uint256 loanId,) = lending.borrow(basketId, 1 ether, alice);
+        WalletCreditObserver observer = new WalletCreditObserver(lending);
+        // Record a live observation to ensure the payout callback must update it.
+        observer.observe(token, alice, loanId);
+        assertTrue(observer.observedOpen());
         reentrant.setCallback(
-            address(diamond), address(observer), abi.encodeCall(PositionStateObserver.observe, (positionId))
+            address(diamond), address(observer), abi.encodeCall(WalletCreditObserver.observe, (token, alice, loanId))
         );
 
         vm.warp(lending.quoteRecovery(loanId).recoverableAt + 1);
         vm.prank(bob);
         lending.recover(loanId);
 
-        assertEq(observer.observedObligations(), 1);
-        assertEq(IModularPositionNFT(address(diamond)).positionState(positionId).unresolvedObligationCount, 0);
+        assertFalse(observer.observedOpen());
+        assertEq(observer.observedLock(), 0);
     }
 
     function testRecoveringOneTrancheLeavesSiblingDebtAndCollateralIntact() public {
-        (uint256 basketId,) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintPositionShares(basketId, alice, 10 ether);
+        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
+        _mintWalletShares(basketId, alice, 10 ether);
         vm.startPrank(alice);
-        (uint256 firstLoan,) = lending.borrow(positionId, basketId, 3 ether, alice);
-        (uint256 secondLoan, uint256[] memory secondPrincipal) = lending.borrow(positionId, basketId, 4 ether, alice);
+        (uint256 firstLoan,) = lending.borrow(basketId, 3 ether, alice);
+        (uint256 secondLoan, uint256[] memory secondPrincipal) = lending.borrow(basketId, 4 ether, alice);
         vm.stopPrank();
 
-        vm.warp(uint256(lending.loan(firstLoan).maturity) + 1 hours + 1);
+        vm.warp(lending.quoteRecovery(firstLoan).recoverableAt + 1);
         vm.prank(bob);
         lending.recover(firstLoan);
 
-        assertEq(lending.loan(secondLoan).positionId, positionId);
-        assertEq(basketCollateral.basketCollateralPosition(positionId, basketId).lockedShares, 3.96 ether);
+        assertEq(lending.loan(secondLoan).borrower, alice);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 3.96 ether);
         assertEq(lending.outstandingPrincipal(basketId, address(assetA)), secondPrincipal[0]);
         assertEq(lending.outstandingPrincipal(basketId, address(assetB)), secondPrincipal[1]);
-        assertEq(IModularPositionNFT(address(diamond)).positionState(positionId).unresolvedObligationCount, 1);
     }
 
-    function testLockedCollateralDoesNotCreateBasketSpecificRewards() public {
+    function testLockedSharesDoNotEarnPrimaryFeesDuringWarmup() public {
         (uint256 basketId, address token) = _createDefaultBasket(0.1 ether, 0);
         uint256 launchTreasury = globalRewards.treasuryAccrued(address(assetA));
-        uint256 positionId = _mintPositionShares(basketId, alice, 10 ether);
+        _mintWalletShares(basketId, alice, 10 ether);
         vm.prank(alice);
-        lending.borrow(positionId, basketId, 5 ether, alice);
+        lending.borrow(basketId, 5 ether, alice);
         _mintShares(basketId, token, bob, 1 ether);
 
         assertEq(globalRewards.treasuryAccrued(address(assetA)), launchTreasury + 0.5 ether);
-        assertEq(basketCollateral.basketCollateralPosition(positionId, basketId).lockedShares, 4.95 ether);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 4.95 ether);
     }
 
     function testBasketMayConfigureLowerLtv() public {
@@ -624,20 +617,20 @@ contract LendingAndFlashTest is StaticsTestBase {
         params.originationFeeBps = 0;
         params.extensionFeeBps = 0;
         params.ltvBps = 9_500;
-        (uint256 basketId,) = _launchBasket(params, alice, 1 ether);
-        uint256 positionId = _mintPositionShares(basketId, alice, 1 ether);
+        (uint256 basketId, address token) = _launchBasket(params, alice, 1 ether);
+        _mintWalletShares(basketId, alice, 1 ether);
 
         uint256 layerShares = 1 ether;
         uint256 totalDeposited = layerShares;
         uint256 debtEquivalentShares;
         for (uint256 i; i < 24; ++i) {
             vm.prank(alice);
-            (, uint256[] memory principals) = lending.borrow(positionId, basketId, layerShares, alice);
+            (, uint256[] memory principals) = lending.borrow(basketId, layerShares, alice);
             uint256 nextLayer = principals[0] / 2;
             assertApproxEqAbs(principals[1], nextLayer * 5, 10);
             uint256[] memory maximums = baskets.quoteMint(basketId, nextLayer);
             vm.prank(alice);
-            basketCollateral.mintBasketCollateral(positionId, basketId, nextLayer, maximums);
+            baskets.mint(basketId, nextLayer, alice, maximums);
             debtEquivalentShares += nextLayer;
             totalDeposited += nextLayer;
             layerShares = nextLayer;
@@ -645,7 +638,7 @@ contract LendingAndFlashTest is StaticsTestBase {
 
         assertLt(totalDeposited, 20 ether);
         assertLt(debtEquivalentShares, 19 ether);
-        assertEq(basketCollateral.basketCollateralPosition(positionId, basketId).depositedShares, totalDeposited);
+        assertEq(IERC20(token).balanceOf(alice), totalDeposited);
     }
 
     function testFlashLoanUsesOnlyUnderlyingLiquidityAndRoutesFees() public {
@@ -934,44 +927,40 @@ contract LendingAndFlashTest is StaticsTestBase {
 
     function testGuardianCanPauseBorrowWithoutBlockingRepay() public {
         (uint256 basketId,) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintPositionShares(basketId, alice, 10 ether);
+        _mintWalletShares(basketId, alice, 10 ether);
         vm.prank(guardian);
         governance.pause(1 << 1);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(LendingFacet.ActionPaused.selector, 1 << 1));
-        lending.borrow(positionId, basketId, 1 ether, alice);
+        lending.borrow(basketId, 1 ether, alice);
     }
 
     function testFuzzBorrowRepayUsesStoredExactPrincipals(uint256 rawSharesIn) public {
         uint256 sharesIn = bound(rawSharesIn, 1e12, 10 ether);
         (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintPositionShares(basketId, alice, 20 ether);
+        _mintWalletShares(basketId, alice, 20 ether);
 
         vm.startPrank(alice);
-        (uint256 loanId, uint256[] memory principals) = lending.borrow(positionId, basketId, sharesIn, alice);
+        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, sharesIn, alice);
         assetA.approve(address(diamond), principals[0]);
         assetB.approve(address(diamond), principals[1]);
         lending.repay(loanId);
         vm.stopPrank();
 
-        IStaticsLending.LoanView memory closed;
-        vm.expectRevert();
-        closed = lending.loan(loanId);
-        assertEq(closed.positionId, 0);
+        vm.expectRevert(abi.encodeWithSelector(LendingFacet.LoanNotFound.selector, loanId));
+        lending.loan(loanId);
         assertEq(lending.outstandingPrincipal(basketId, address(assetA)), 0);
         assertEq(lending.outstandingPrincipal(basketId, address(assetB)), 0);
-        assertEq(
-            IERC20(token).balanceOf(address(diamond)),
-            basketCollateral.basketCollateralPosition(positionId, basketId).depositedShares
-        );
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 0);
+        assertEq(StaticsBasketToken(token).spendableBalanceOf(alice), IERC20(token).balanceOf(alice));
     }
 
     function testFuzzExtensionQuotesStoredPrincipalsWithUpwardRounding(uint256 rawSharesIn) public {
         uint256 sharesIn = bound(rawSharesIn, 1e12, 10 ether);
         (uint256 basketId,) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintPositionShares(basketId, alice, 20 ether);
+        _mintWalletShares(basketId, alice, 20 ether);
         vm.prank(alice);
-        (uint256 loanId, uint256[] memory principals) = lending.borrow(positionId, basketId, sharesIn, alice);
+        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, sharesIn, alice);
         (, uint256[] memory fees) = lending.quoteExtension(loanId);
 
         assertEq(fees[0], Math.mulDiv(principals[0], 25, 10_000, Math.Rounding.Ceil));
@@ -1017,9 +1006,9 @@ contract LendingAndFlashTest is StaticsTestBase {
         assetA.approve(address(diamond), type(uint256).max);
         lowDecimal.approve(address(diamond), type(uint256).max);
         uint256[] memory mintInputs = baskets.quoteMint(basketId, 100 ether);
-        (uint256 positionId,) = basketCollateral.createAndMintBasketCollateral(basketId, 100 ether, alice, mintInputs);
+        baskets.mint(basketId, 100 ether, alice, mintInputs);
         for (uint256 i; i < 100; ++i) {
-            (uint256 loanId, uint256[] memory principals) = lending.borrow(positionId, basketId, 1 ether, alice);
+            (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 1 ether, alice);
             assetA.approve(address(diamond), principals[0]);
             lowDecimal.approve(address(diamond), principals[1]);
             lending.repay(loanId);
@@ -1029,11 +1018,11 @@ contract LendingAndFlashTest is StaticsTestBase {
         assertEq(globalRewards.treasuryAccrued(address(lowDecimal)), 2);
     }
 
-    function _mintPositionShares(uint256 basketId, address user, uint256 shares) private returns (uint256 positionId) {
+    function _mintWalletShares(uint256 basketId, address user, uint256 shares) private {
         uint256[] memory quote = baskets.quoteMint(basketId, shares);
         _fundAndApprove(user, quote[0], quote[1]);
         vm.prank(user);
-        (positionId,) = basketCollateral.createAndMintBasketCollateral(basketId, shares, user, quote);
+        baskets.mint(basketId, shares, user, quote);
     }
 
     function _createReentrantFlashBasket()
@@ -1061,10 +1050,7 @@ contract LendingAndFlashTest is StaticsTestBase {
     }
 
     function _mintShares(uint256 basketId, address token, address user, uint256 shares) private {
-        uint256[] memory quote = baskets.quoteMint(basketId, shares);
-        _fundAndApprove(user, quote[0], quote[1]);
-        vm.prank(user);
-        baskets.mint(basketId, shares, user, quote);
+        _mintWalletShares(basketId, user, shares);
         assertEq(IERC20(token).balanceOf(user), shares);
     }
 }

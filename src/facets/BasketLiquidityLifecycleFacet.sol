@@ -157,9 +157,7 @@ contract BasketLiquidityLifecycleFacet is ReentrancyGuard {
 
     function _settleHookAsset(IStaticsSwapFeeHook hook, PoolKey memory key, PoolId poolId, Currency currency) private {
         address token = Currency.unwrap(currency);
-        // Distribution settlement can reclassify an ineligible basket-staker share into POL.
-        // Normalize and accrue revenue first so the following POL drain includes that final amount.
-        (IStaticsSwapFeeHook.FeeDistribution memory distribution, address rewardAsset) =
+        (IStaticsSwapFeeHook.FeeDistribution memory distribution, address rewardAsset,) =
             LibPoolRewards.settleDistribution(key, currency);
         _accrueDistribution(poolId, rewardAsset, distribution);
 

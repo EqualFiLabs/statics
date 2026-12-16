@@ -22,15 +22,16 @@ class PreDeploymentGateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             failures = ("impaired-owner", "impaired-mint-blocked", "impaired-ordinary-blocked",
-                        "impaired-minimum", "impaired-locked", "impaired-reward-unauthorized", "impaired-reward-replay")
-            successes = ("impaired-repay", "impaired-wallet-exit", "impaired-position-exit", "impaired-reward-claim")
+                        "impaired-minimum", "impaired-locked", "impaired-reward-unauthorized", "impaired-reward-frozen")
+            successes = ("impaired-repay", "impaired-wallet-exit", "impaired-final-wallet-exit",
+                         "impaired-reward-claim", "impaired-reward-replay", "impaired-reward-dust")
             requirements = {name: dict(status="0x0", requiredState=["impairment"]) for name in failures}
             requirements.update({name: dict(status="0x1") for name in successes})
-            rows = [dict(case=name, traceFile="trace.json", stateFile="state.json") for name in requirements]
+            rows = [dict(case=name, traceFile="trace.json", stateFile="state.json", callPath=[]) for name in requirements]
             (root / "case-evidence.jsonl").write_text("\n".join(map(json.dumps, rows)))
             state = dict(before=dict(impairment=dict(asset="0x" + "a" * 40, flagged=True, frozen=True)))
             r.save(root / "state.json", state)
-            r.save(root / "trace.json", dict(to="0x" + "b" * 40))
+            r.save(root / "trace.json", dict(to="0x" + "b" * 40, output="0x" + "00" * 32))
             r.check_impairment_evidence(root, requirements)
             r.save(root / "trace.json", dict(to="0x" + "b" * 40, calls=[dict(type="STATICCALL", to=state["before"]["impairment"]["asset"])]))
             with self.assertRaisesRegex(ValueError, "impaired asset called"):
@@ -44,61 +45,58 @@ class PreDeploymentGateTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "rollback evidence weakened"):
                 r.check_impairment_evidence(root, requirements)
 
-    def test_impaired_reward_gate_requires_bound_payout_forfeiture_and_cleanup(self):
+    def test_impaired_reward_gate_requires_bound_payout_and_preserved_frozen_credit(self):
         sys.path.insert(0, str(r.ROOT / "scripts/phase-one-rehearsal/helpers"))
         from phase_two_runtime import data
         from copy import deepcopy
         address = lambda x: "0x" + f"{x:040x}"
         word = lambda x: "0x" + f"{x:064x}"
-        diamond, token, healthy, bad, receiver = map(address, range(1, 6))
-        assets, earned = [token, healthy, bad], [7, 0, 11]
+        diamond, token, bad, wallet = map(address, range(1, 5))
+        basket, healthy, frozen, reserve = 9, 7, 11, 12
         tx, block = word(20), word(21)
-        def event(signature, asset, payload):
-            return dict(address=diamond, topics=[r.keccak(signature.encode()), word(17), word(9), word(int(asset, 16))],
-                        data="0x" + "".join(f"{x:064x}" for x in payload))
-        row = dict(to=diamond, calldata=data("claimBasketRewards(uint256,uint256,address)", 17, 9, receiver),
+        event = dict(address=diamond, topics=[r.keccak(b"BasketHolderRewardClaimed(uint256,address,address,uint256)"),
+                     word(basket), word(int(token, 16)), word(int(wallet, 16))], data=word(healthy))
+        row = dict(to=diamond, sender=wallet, calldata=data("claimBasketHolderReward(uint256,address)", basket, token),
                    receiptFile="receipt.json", traceFile="trace.json", callPath=[])
-        receipt = dict(transactionHash=tx, blockHash=block, blockNumber="0x2", logs=[
-            event("BasketRewardForfeited(uint256,uint256,address,uint256)", bad, [11]),
-            event("BasketRewardClaimed(uint256,uint256,address,address,uint256)", token, [int(receiver, 16), 7])])
-        output = subprocess.check_output(["cast", "abi-encode", "f(address[],uint256[])",
-            "[" + ",".join(assets) + "]", "[7,0,0]"], text=True).strip()
-        reservation = data("reservedByAccount(bytes32,address)", r.keccak(b"statics.custody.account.fees"), bad)
-        views = [dict(blockHash=block, blockNumber="0x2", to=diamond,
-                      request=dict(data=reservation), result=word(11)),
-                 dict(blockHash=word(19), blockNumber="0x1", to=diamond,
-                      request=dict(data=reservation), result=word(11)),
-                 dict(blockHash=block, blockNumber="0x2", to=diamond,
-                      request=dict(data=data("basketRewardState(uint256,address)", 9, bad)),
-                      result="0x" + "00" * 160)]
-        evidence = dict(transactionHash=tx, blockHash=block, assets=assets, earned=earned, feeReserved=11)
+        receipt = dict(transactionHash=tx, blockHash=block, blockNumber="0x2", logs=[event])
+        frozen_earned = data("basketHolderEarned(uint256,address,address)", basket, wallet, bad)
+        frozen_reserve = data("basketHolderRewardReserve(uint256,address)", basket, bad)
+        healthy_earned = data("basketHolderEarned(uint256,address,address)", basket, wallet, token)
+        views = [dict(blockHash=block if current else word(19), blockNumber="0x2" if current else "0x1",
+                      to=diamond, request=dict(data=payload), result=word(amount))
+                 for payload, amount in ((frozen_earned, frozen), (frozen_reserve, reserve))
+                 for current in (True, False)]
+        views.append(dict(blockHash=block, blockNumber="0x2", to=diamond,
+                          request=dict(data=healthy_earned), result=word(0)))
+        evidence = dict(transactionHash=tx, blockHash=block, basket=basket, wallet=wallet,
+                        rewardToken=token, healthyCredit=healthy, frozenCredit=frozen, frozenReserve=reserve)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            def write(observed_receipt=receipt, observed_evidence=evidence, observed_views=views, observed_output=output):
+
+            def write(observed_receipt=receipt, observed_evidence=evidence, observed_views=views, observed_output=word(healthy)):
                 r.save(root / "receipt.json", observed_receipt)
                 r.save(root / "trace.json", dict(output=observed_output))
                 r.save(root / "impaired-reward-claim.json", observed_evidence)
                 (root / "observed-views.jsonl").write_text("\n".join(map(json.dumps, observed_views)))
+
             def check():
                 r.check_impaired_reward_evidence(root, {"impaired-reward-claim": row}, bad)
+
             write()
             check()
-            for index in range(2):
-                altered = deepcopy(receipt)
-                altered["logs"][index]["data"] = word(0)
-                write(observed_receipt=altered)
-                with self.assertRaisesRegex(ValueError, "event missing"):
-                    check()
+            altered = deepcopy(receipt)
+            altered["logs"][0]["data"] = word(0)
+            write(observed_receipt=altered)
+            with self.assertRaisesRegex(ValueError, "event missing"):
+                check()
             write(observed_evidence={**evidence, "transactionHash": word(99)})
             with self.assertRaisesRegex(ValueError, "receipt binding"):
                 check()
-            for index in range(3):
+            for index in range(len(views)):
                 write(observed_views=[v for i, v in enumerate(views) if i != index])
-                with self.assertRaisesRegex(ValueError, "observation missing"):
+                with self.assertRaisesRegex(ValueError, "observation"):
                     check()
-            wrong = subprocess.check_output(["cast", "abi-encode", "f(address[],uint256[])",
-                "[" + ",".join(assets) + "]", "[7,0,11]"], text=True).strip()
-            write(observed_output=wrong)
+            write(observed_output=word(frozen))
             with self.assertRaisesRegex(ValueError, "return differs"):
                 check()
 
@@ -207,7 +205,8 @@ class PreDeploymentGateTest(unittest.TestCase):
         creation = b"constructor" + runtime + b"auxiliary code"
         settings = {"metadata": {"bytecodeHash": "ipfs"}}
         r.enforce_ipfs_metadata(settings, creation, runtime)
-        for altered in ({"metadata": {"bytecodeHash": "none"}}, {}):
+        for altered in ({"metadata": {"bytecodeHash": "none"}},
+                        {"metadata": {"bytecodeHash": "ipfs", "appendCBOR": False}}, {}):
             with self.assertRaises(ValueError): r.enforce_ipfs_metadata(altered, creation, runtime)
         with self.assertRaises(ValueError): r.enforce_ipfs_metadata(settings, b"wrong payload", runtime)
 
@@ -218,6 +217,65 @@ class PreDeploymentGateTest(unittest.TestCase):
                                   (b"factory", b"")):
             with self.assertRaises(ValueError):
                 r.enforce_embedded_token(runtime, creation)
+
+    def test_factory_and_deployer_embed_the_exact_nested_wallet_creation_code(self):
+        ledger = b"reward ledger metadata and creation"
+        deployer_runtime = b"runtime" + ledger
+        deployer = b"create" + deployer_runtime
+        factory = b"factory" + deployer
+        r.enforce_embedded_wallet_rewards(factory, deployer, deployer_runtime, ledger)
+        for replacement in ((b"wrong factory", deployer, deployer_runtime, ledger),
+                            (factory, deployer, b"wrong runtime", ledger),
+                            (factory, b"", deployer_runtime, ledger),
+                            (factory, deployer, deployer_runtime, b"")):
+            with self.assertRaises(ValueError):
+                r.enforce_embedded_wallet_rewards(*replacement)
+
+    def test_wallet_release_binds_nested_immutable_roles_and_reward_terms(self):
+        address = lambda n: "0x" + f"{n:040x}"
+        diamond, manager, factory, deployer, token, asset = map(address, range(1, 7))
+        zeroes = "[" + ",".join([address(0)] * 3) + "]"
+        assets = "[" + asset + "]"
+        enc = lambda sig, *args: subprocess.check_output(["cast", "abi-encode", sig, *args], text=True).strip()
+        interface = "f(bytes32,uint256,uint256,uint8,address,address,address[],address[3])"
+        terms = enc(interface, r.keccak(b"statics.basket.wallet-rewards.v1"), "86400", "3600", "25",
+                    diamond, manager, assets, zeroes)
+        ctor = enc("f(address,address,address,address[],address[3])", diamond, manager, token, assets, zeroes)
+        factory_args = enc("f(address,address)", diamond, manager)
+        ledger_code = b"ledger creation"
+        deployer_code = b"deployer creation" + ledger_code
+        factory_code = b"factory creation" + deployer_code
+        token_code = b"token creation"
+        roles = {
+            "StaticsBasketTokenFactory": (factory_code, factory, factory_args,
+                 dict(staticsDiamond=diamond, poolManager=manager, rewardLedgerDeployer=deployer,
+                      tokenCreationCodeHash=r.keccak(token_code))),
+            "StaticsBasketRewardLedgerDeployer": (deployer_code, deployer, factory_args,
+                 dict(protocol=diamond, poolManager=manager, tokenFactory=factory)),
+            "StaticsBasketRewardLedger": (ledger_code, address(7), ctor,
+                 dict(protocol=diamond, poolManager=manager, basketToken=token, rewardTermsHash=r.keccak(r.hexbytes(terms)))),
+            "StaticsBasketToken": (token_code, token, "0x", {}),
+        }
+        frozen, checked = {}, {}
+        for name, (code, deployed, args, values) in roles.items():
+            frozen[name] = {"bytecode": {"object": code.hex()},
+                            "immutableNames": {str(i): k for i, k in enumerate(values)}}
+            checked[name] = dict(address=deployed, constructorArgs=args, runtime=code.hex(),
+                                 immutableValues={str(i): "0x" + v[2:].zfill(64)
+                                                  for i, v in enumerate(values.values())})
+        r._check_wallet_reward_deployments(frozen, checked, diamond)
+        checked["StaticsBasketRewardLedger"]["constructorArgs"] = enc(
+            "f(address,address,address,address[],address[3])", diamond, manager, address(8), assets, zeroes)
+        with self.assertRaisesRegex(ValueError, "constructor differs"):
+            r._check_wallet_reward_deployments(frozen, checked, diamond)
+
+    def test_immutable_ranges_cannot_mask_cbor_metadata(self):
+        trailer = bytes.fromhex("a2646970667358221220") + bytes(32) + bytes.fromhex("64736f6c6343000821")
+        runtime = b"example runtime" + trailer + b"\x003"
+        artifact = {"deployedBytecode": {"object": runtime.hex(), "immutableReferences": {
+            "51": [{"start": len(b"example runtime") + 15, "length": 32}]}}}
+        with self.assertRaisesRegex(ValueError, "immutable reference"):
+            r.check_runtime(artifact, runtime)
 
     def test_creation_runtime_metadata_and_immutable_drift_fail(self):
         artifact = {"bytecode": {"object": "0x6000"},
@@ -294,12 +352,12 @@ class PreDeploymentGateTest(unittest.TestCase):
                   patch.dict(os.environ, {"ROBINHOOD_MAINNET": "configured"}),
                   patch.object(r, "run_logged", side_effect=run) as execution,
                   patch.object(r, "check_test_results") as tests,
-                  patch.object(r, "check_dry_run", return_value={"facetCount": 51, "selectorCount": 358}) as checks):
+                  patch.object(r, "check_dry_run", return_value={"facetCount": 50, "selectorCount": 353}) as checks):
                 result = r.simulate(destination, {}, "candidate")
                 execution.assert_called_once()
                 tests.assert_called_once_with({})
                 checks.assert_called_once()
-                self.assertEqual(result["facetCount"], 51)
+                self.assertEqual(result["facetCount"], 50)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
+// ============================================================================
+//                              STATICS PROTOCOL
+//                         Markets that work for you.
+//                       https://staticsprotocol.com
+//                              EqualFi Labs
+// ============================================================================
 pragma solidity 0.8.33;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -6,14 +12,10 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 import {LibBasket} from "./LibBasket.sol";
-import {LibBasketRewards} from "./LibBasketRewards.sol";
 import {LibGlobalRewards} from "./LibGlobalRewards.sol";
 import {LibCustody} from "./LibCustody.sol";
 import {LibGovernance} from "./LibGovernance.sol";
 import {LibLending} from "./LibLending.sol";
-import {LibPosition} from "../position/LibPosition.sol";
-import {LibPositionPortfolio} from "./LibPositionPortfolio.sol";
-import {LibMorpho} from "./LibMorpho.sol";
 
 library LibLoanOrigination {
     error BasketNotFound(uint256 basketId);
@@ -25,10 +27,9 @@ library LibLoanOrigination {
     error MaturityOverflow();
 
     struct OriginationRequest {
-        uint256 positionId;
         uint256 basketId;
         uint256 sharesIn;
-        address operator;
+        address borrower;
         address eventReceiver;
         address principalReceiver;
     }
@@ -48,8 +49,6 @@ library LibLoanOrigination {
             revert ActionPaused(LibGovernance.PAUSE_BORROW);
         }
         if (request.eventReceiver == address(0)) revert InvalidReceiver();
-        LibPosition.enforceAuthorized(request.positionId, request.operator);
-        LibMorpho.syncIfInitialized(request.positionId, request.operator);
 
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
         LibBasket.Basket storage configured = basket(bs, request.basketId);
@@ -60,35 +59,22 @@ library LibLoanOrigination {
         OriginationState memory state;
         state.custodyAccount = LibCustody.basketAccount(request.basketId);
         state.supplyBeforeFee = IERC20(configured.token).totalSupply();
-        LibBasketRewards.lockForLoan(
-            request.positionId,
-            request.basketId,
-            configured,
-            request.sharesIn,
-            quoted.feeShares,
-            quoted.collateralShares
-        );
-        if (quoted.feeShares != 0) {
-            LibCustody.release(state.custodyAccount, configured.token, quoted.feeShares);
-            StaticsBasketToken(configured.token).burn(address(this), quoted.feeShares);
-        }
+        StaticsBasketToken token = StaticsBasketToken(configured.token);
+        token.lockCredit(request.borrower, quoted.collateralShares);
+        if (quoted.feeShares != 0) token.burn(request.borrower, quoted.feeShares);
 
         _createLoan(configured, request, quoted, state);
         loanId = state.loanId;
         _accountPrincipals(bs, configured, request, quoted, state);
 
-        // Publish the live obligation only after all loan accounting is complete,
-        // but before a principal receiver can observe state through a token callback.
-        LibPosition.incrementObligation(request.positionId);
         if (request.principalReceiver != address(0)) {
             _transferPrincipals(configured, request, state, principals);
         }
 
         emit IStaticsLending.LoanOriginated(
             loanId,
-            request.positionId,
+            request.borrower,
             request.basketId,
-            request.operator,
             request.eventReceiver,
             request.sharesIn,
             quoted.feeShares,
@@ -112,7 +98,7 @@ library LibLoanOrigination {
         if (maturityValue > type(uint40).max) revert MaturityOverflow();
         state.maturity = uint40(maturityValue);
         ls.loans[state.loanId] = LibLending.Loan({
-            positionId: request.positionId,
+            borrower: request.borrower,
             basketId: request.basketId,
             collateralShares: quoted.collateralShares,
             feeShares: quoted.feeShares,
@@ -120,7 +106,6 @@ library LibLoanOrigination {
             penaltyShares: quoted.penaltyShares,
             maturity: state.maturity
         });
-        LibPositionPortfolio.addLoan(request.positionId, state.loanId);
     }
 
     function _accountPrincipals(
