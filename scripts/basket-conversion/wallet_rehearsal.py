@@ -1,6 +1,7 @@
 """Rehearse wallet rewards with freshly exported fixtures on pinned local forks."""
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -100,6 +101,15 @@ def run_wallet(case, fixtures, output, endpoint, pin):
         return report
 
 
+def checkout():
+    """Identify the base revision without labeling local edits as committed code."""
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=execution.ROOT, text=True).strip()
+    changes = subprocess.check_output(
+        ["git", "status", "--porcelain", "--ignore-submodules=none"], cwd=execution.ROOT
+    )
+    return head, bool(changes)
+
+
 def run(cases):
     if not __debug__:
         raise RuntimeError("Wallet rehearsal requires Python assertions")
@@ -111,7 +121,7 @@ def run(cases):
     root.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="wallet-", dir=root))
     print(f"Local rehearsal output: {directory.relative_to(execution.ROOT)}", flush=True)
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=execution.ROOT, text=True).strip()
+    commit, dirty = checkout()
     fixtures = directory / "fixtures"
     fixtures.mkdir()
     exports = set()
@@ -122,7 +132,7 @@ def run(cases):
     if "assets" in cases:
         exports.add((2, "buy"))
     for count, mode in sorted(exports):
-        execution.export_fixture(fixtures, commit, count, mode, 1)
+        execution.export_fixture(fixtures, commit + ("-dirty" if dirty else ""), count, mode, 1)
     results = {}
     for case in cases:
         print(f"Running {case}", flush=True)
@@ -138,7 +148,17 @@ def run(cases):
         (output / "summary.json").write_text(json.dumps(result, indent=2))
         results[case] = {key: result[key] for key in ("receipts", "reverted")}
         print(f"PASS {case} {results[case]}", flush=True)
-    manifest = {"commit": commit, "fork": pin, "cases": results}
+    if checkout() != (commit, dirty):
+        raise RuntimeError("Checkout changed during rehearsal. Rerun before using these results.")
+    manifest = {
+        "commit": commit,
+        "dirty": dirty,
+        "fork": pin,
+        "cases": results,
+        "fixtureSha256": {
+            path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in fixtures.glob("*.json")
+        },
+    }
     (directory / "manifest.json").write_text(json.dumps(manifest, indent=2))
 
 

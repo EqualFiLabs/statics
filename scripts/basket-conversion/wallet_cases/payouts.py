@@ -96,6 +96,9 @@ class PayoutCases:
         request = {"from": sender, "gas": hex(execution.CAP), "value": hex(value), "data": payload}
         if target is not None:
             request["to"] = target
+        latest = self.rpc("eth_getBlockByNumber", ["latest", False])
+        timestamp = int(latest["timestamp"], 16) + 1
+        self.rpc("evm_setNextBlockTimestamp", [timestamp])
         tx_hash = self.rpc("eth_sendTransaction", [request])
         receipt = execution.wait_receipt(self.url, tx_hash)
         transaction = self.rpc("eth_getTransactionByHash", [tx_hash])
@@ -117,6 +120,7 @@ class PayoutCases:
 
         assert receipt["transactionHash"] == transaction["hash"] == tx_hash, case
         assert receipt["blockHash"] == transaction["blockHash"] == block["hash"], case
+        assert int(block["timestamp"], 16) == timestamp, case
         assert tx_hash in block["transactions"], case
         assert transaction["from"].lower() == sender.lower(), case
         assert (transaction["to"] or "").lower() == (target or "").lower(), case

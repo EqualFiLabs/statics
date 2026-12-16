@@ -422,10 +422,21 @@ class WalletModel:
         return r
 
     def zap(self, u, buy, size, at=None):
-        x = self.fx("buy" if buy else "sell")["zapData"]
+        operation = "buy" if buy else "sell"
+        x = self.fx(operation)["zapData"]
         pool, _, _, req = decode(ZT, bytes.fromhex(x[10:]))
         payload = x[:10] + encode(ZT, (pool, size, u, (self.stamp + 200 * DAY, *req[1:]))).hex()
-        self.send("buy" if buy else "sell", u, self.fixture["zap"], payload, at=at)
+        prev = self.state
+        self.send(operation, u, self.fixture["zap"], payload, at=at)
+        share_delta = self.state["balance", u] - prev["balance", u]
+        usd_delta = self.state["usd", u] - prev["usd", u]
+        expected_shares = size if buy else -size
+        assert size > 0 and share_delta == expected_shares, (
+            f"Zap {operation} changed share balance by {share_delta}, expected {expected_shares}"
+        )
+        assert usd_delta < 0 if buy else usd_delta > 0, (
+            f"Zap {operation} changed USDG balance in the wrong direction ({usd_delta})"
+        )
 
     def direct(self, u, mint, size, err=None, bad=False, at=None):
         quote = self.call(
@@ -537,11 +548,14 @@ class WalletModel:
                 (zero, -n, 4295128740 if zero else 1461446703485210103287273052203988822378723970341),
             ],
         )
+        operation = "swap-out" if sell else "swap-in"
         prev = self.state
-        self.send("swap-out" if sell else "swap-in", u, self.market_router, selector(sig) + args.hex())
-        assert (prev["balance", u] > self.state["balance", u]) == sell and (
-            self.state["usd", u] > prev["usd", u]
-        ) == sell
+        self.send(operation, u, self.market_router, selector(sig) + args.hex())
+        share_delta = self.state["balance", u] - prev["balance", u]
+        usd_delta = self.state["usd", u] - prev["usd", u]
+        spent, received = (-share_delta, usd_delta) if sell else (-usd_delta, share_delta)
+        assert 0 < spent == n, f"{operation} spent {spent} input units, expected {n}"
+        assert received > 0, f"{operation} received {received} output units, expected a positive amount"
 
     def settle_pool(self, a):
         self.send(
