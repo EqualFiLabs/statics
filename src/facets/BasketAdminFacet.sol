@@ -33,7 +33,7 @@ contract BasketAdminFacet is IStaticsBasketAdmin {
     function setBasketMintRedemptionStakerShareBps(uint256 basketId, uint16 shareBps) external {
         LibDiamond.enforceIsContractOwner();
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
-        LibBasket.requireBasket(basketId);
+        LibBasket.enforceExists(bs.baskets[basketId], basketId);
         if (shareBps > LibBasket.BPS) revert InvalidBasketMintRedemptionStakerShareBps(shareBps);
         uint16 previous = LibBasket.mintRedemptionStakerShareBps(basketId);
         bs.mintRedemptionStakerShare[basketId] = shareBps + 1;
@@ -41,7 +41,7 @@ contract BasketAdminFacet is IStaticsBasketAdmin {
     }
 
     function basketMintRedemptionStakerShareBps(uint256 basketId) external view returns (uint16) {
-        LibBasket.requireBasket(basketId);
+        LibBasket.enforceExists(LibBasket.basketStorage().baskets[basketId], basketId);
         return LibBasket.mintRedemptionStakerShareBps(basketId);
     }
 

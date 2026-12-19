@@ -90,6 +90,10 @@ library LibBasket {
     /// @dev Existence is independent of the status and action policy applied by the caller.
     function requireBasket(uint256 basketId) internal view returns (Basket storage configured) {
         configured = basketStorage().baskets[basketId];
+        enforceExists(configured, basketId);
+    }
+
+    function enforceExists(Basket storage configured, uint256 basketId) internal view {
         if (configured.token == address(0)) revert BasketNotFound(basketId);
     }
 
