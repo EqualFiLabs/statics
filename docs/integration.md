@@ -42,6 +42,7 @@ Use compiled ABIs from these sources:
 | Global rewards | `src/interfaces/IStaticsGlobalRewards.sol` | Stake, select reward assets, claim, distribute treasury fees, and inspect asset books |
 | Basket lending | `src/interfaces/IStaticsLending.sol` | Quote, borrow, repay, extend, recover, and inspect loans |
 | Canonical liquidity | `src/interfaces/IStaticsBasketLiquidity.sol` | Pool lifecycle, fee configuration, and ExitOnly unwind |
+| Public hook fees | `src/interfaces/IStaticsSwapFeeHook.sol` for General pools and `src/interfaces/IStaticsBasketHook.sol` for Basket pending fees and settlement | Inspect claim-backed fee inventory and decode the correct pool-class distribution |
 | Public range gauges | `src/interfaces/IStaticsRangeGauge.sol` | Configure direct-slot allocator shares, fund continuous LP and allocator streams with funder-side share protection, inspect reserved protocol slot 0 and lifetime index-capacity usage, manage PositionNFT-owned v4 range positions, claim or forfeit LP rewards, exit principal, and inspect position state |
 | Protocol gauge incentives | `src/interfaces/IStaticsGaugeIncentives.sol` | Fund and activate the STATICS reserve schedule, set persistent PositionNFT PoolId allocations, checkpoint bounded weekly reserve rollover and continuous pool routing, configure the allocation cooldown, claim or explicitly forfeit creator-funded allocator rewards, and inspect reserve, allocation, pool-weight, and index state |
 | Canonical market tape | `src/interfaces/IStaticsMarketTape.sol` | Read gapless external and internal volume, Statics fees, swap counts, tick cumulative, current native LP fee rate, and the canonical sequence |
@@ -145,9 +146,20 @@ fee previews; the existing Global Rewards and Range Gauge ABIs expose the
 corresponding detailed state. ERC-2981 royalty information is marketplace
 signaling only and is not enforced by `transferFrom` or `safeTransferFrom`.
 
-`IStaticsSwapFeeHook` exposes hook fee configuration and claim-backed pending
-POL inventory. Ordinary user LP positions
-remain available through Uniswap v4 periphery. Phase 1 additionally installs a
+Read effective public hook fee configuration through the Diamond's protocol
+pool views. Use the deployed pool's hook address to inspect claim-backed pending
+fee inventory. `IStaticsSwapFeeHook` describes the General hook and
+`IStaticsBasketHook` describes the Basket-specific pending and settlement results.
+The Basket `pendingFeeDistribution` returns one tuple with five fields. In
+order, they are `basketStaker`, `staticsStaker`, `creator`, `treasury`, and
+`holderTreasuryFallback`. Basket `settleFeeDistribution` returns the first four
+fields as a tuple followed by a separate `holderTreasuryFallback` result. In
+both reads, the fallback is already included in `treasury` and excluded from
+the maintenance tip base. The General pending and settlement methods each return
+only the four-field tuple. The ABI keeps the `basketStaker` label for the Basket
+wallet-holder share.
+
+Ordinary user LP positions remain available through Uniswap v4 periphery. Phase 1 additionally installs a
 Statics liquidity manager for opt-in PositionNFT range-gauge positions; the
 manager immutably binds the Diamond, canonical PoolManager, PositionManager,
 and Permit2. Managed POL uses ordinary PositionManager NFTs held by the same
@@ -311,11 +323,12 @@ when the basket has no eligible shares or the constituent is reward restricted.
 
 ## Basket holder rewards
 
-BasketTokens held in a wallet mature at the first hourly boundary at least
-24 hours after receipt. Outgoing movement consumes pending shares first.
-Transfers, redemptions, and recoveries checkpoint earnings before reducing
-wallet weight. A credit lock keeps the shares in the wallet and preserves their
-eligibility until a burn or transfer. A basket's reward asset set consists of
+A new pending BasketToken balance matures at the first hourly boundary at least
+24 hours after receipt. Further receipts recompute the pending balance's weighted
+start and maturity. Existing mature shares retain their eligibility. Outgoing
+movement consumes pending shares first. Transfers, redemptions, and recoveries
+checkpoint earnings before reducing wallet weight. A credit lock keeps the
+shares in the wallet and preserves their eligibility until a burn or transfer. A basket's reward asset set consists of
 its constituents and its BasketToken.
 
 Use the token's `rewardLedger()` with `walletEligibility(wallet)` to show
@@ -420,7 +433,9 @@ The origination fee burns shares and routes their represented backing through
 the global non-swap fee ledger. The remaining collateral locks in the same
 wallet and keeps its existing holder-reward eligibility.
 
-`repay(loanId)` pulls the stored principal vector and unlocks only that tranche.
+For a healthy basket, any payer can approve the stored principal vector and call
+`repay(loanId)` to unlock that tranche in the borrower's wallet. The impaired
+constituent repayment rules are documented in the [Basket Impairment ADR](adr/basket-impairment.md).
 `quoteExtension` returns fees derived from stored principal. `extend` accepts a
 gross input vector; every measured receipt must meet its quote and the complete
 receipt routes through global Statics-staker fees. Extension changes neither
@@ -433,9 +448,9 @@ funds the recovery penalty. The caller receives 20% and the ordinary protocol
 fee route receives 80%. Call `quoteRecovery(loanId)` for the exact recoverable
 time, burned and unlocked shares, and per-asset caller and protocol amounts.
 
-At 95% LTV, an ideal zero-fee recursive sequence converges below 20 times
-initial collateral shares and 19 times initial debt. External looping helpers
-must impose depth, approval, quote-freshness, and slippage limits. Statics has
+At 95% LTV, a finite zero-fee loop stays below 20 times the initial collateral
+shares and 19 times the initial collateral expressed as debt shares. External
+looping helpers must impose depth, approval, quote-freshness, and slippage limits. Statics has
 no arbitrary execution surface.
 
 ## Protocol pools and managed POL
@@ -489,7 +504,7 @@ Display input and output hook fees separately from native v4 LP fees:
 native v4 LP fee: creator selected per pool (static, 0 through 999,999 pips)
 default input hook fee:   500 pips (5 BPS) on the realized input leg
 default output hook fee:  500 pips (5 BPS) on the realized output leg
-launch split: 15% managed POL / 30% deposited BasketTokens /
+launch split: 15% managed POL / 30% eligible BasketToken holders /
               30% global Statics stakers /
               5% creator (fixed) / 20% treasury
 ```
@@ -586,16 +601,15 @@ to 10,000 BPS. The initial launch-default profiles are:
 ```text
                         basket pool    general pool
 managed POL             1,500 BPS      4,000 BPS
-basket stakers           3,000 BPS      0 BPS
+basket holders           3,000 BPS      0 BPS
 global Statics stakers   3,000 BPS      3,500 BPS
 creator, fixed             500 BPS        500 BPS
 treasury                 2,000 BPS      2,000 BPS
 total                   10,000 BPS     10,000 BPS
 ```
 
-General pools have no basket-staker share; the profile encodes this explicitly
-rather than relying on a runtime fallback. Changing a global allocation profile
-affects only subsequent accrual and never rewrites accrued creator credits,
+The General pool profile allocates zero to basket holders. Changing a global
+allocation profile affects only subsequent accrual and never rewrites accrued creator credits,
 basket rewards, Statics-staker rewards, treasury revenue, or POL
 inventory. Governance may override only the effective POL share for a PoolId,
 using the current POL-plus-Treasury bucket; the balance remains Treasury. A
@@ -617,24 +631,23 @@ That account receives creator revenue and controls paid POL activation. Canonica
 launch pools retain their designated basket creator. Revenue claims remain
 restricted to the recorded pool creator through `claimCreatorRevenue`.
 
-For a basket A / basket B market, the basket-staker allocation collected in A
-enters A's existing basket reward index; the allocation collected in B enters
-B's index. This also applies when one basket holds the other as a constituent.
-Basket/non-basket markets retain their registered basket beneficiary and reward
-asset eligibility rules. Eligibility is checked separately for each collected
-currency. An unavailable basket share follows the existing POL/Treasury fallback,
-never the other basket's index. Global STATICS-staker allocations remain separate
-and follow each staker's currency opt-ins. Both swap legs continue to incur their
+In a basket A / basket B market, the holder allocation collected in A enters A's
+wallet reward index. The allocation collected in B enters B's index. This also
+applies when one basket holds the other as a constituent. Basket/non-basket
+markets follow their registered basket beneficiary and reward asset eligibility
+rules. The Basket hook checks eligibility separately for each collected currency
+and sends any unavailable holder share to treasury. Global STATICS-staker
+allocations follow each staker's currency opt-ins. Both swap legs continue to incur their
 configured hook fees.
 
 The hook records bilateral fees as PoolManager ERC-6909 claims without routing
 or managing positions in the swap callback. Any caller may settle one pool
 currency with `settleProtocolPoolRevenue(poolId, asset)`. The Diamond redeems
-that currency's non-POL claims, pays the configured maintenance tip solely from
-the treasury share, and records the remaining basket-staker, creator, and
-treasury liabilities. STATICS-staker ownership is crystallized during the swap
-using the eligible weight at fee generation; its claim backing may be settled
-later without changing ownership.
+that currency's non-POL claims and records the holder, creator, and treasury
+liabilities. It pays the configured maintenance tip from treasury after
+excluding the Basket holder fallback from the tip base. STATICS-staker reward
+ownership is determined by the eligible weight during the swap. Claim backing
+can be settled later without changing ownership.
 
 Any caller may separately settle activated POL claims with
 `settleProtocolPoolPol(poolId, asset, maximumAmount)`. Settled amounts enter the
@@ -683,9 +696,10 @@ enter the PoolId-specific POL principal account.
 
 ## Optional borrow-to-liquidity flow
 
-`borrowAndProvideLiquidity(positionId, basketId, sharesIn, pools, lpRecipient)`
-is optional; ordinary `borrow` remains available. The combined call requires
-one active registered canonical pool per constituent with no duplicates.
+Call `borrowAndProvideLiquidity(basketId, sharesIn, pools, lpRecipient)` from
+the wallet holding the spendable BasketTokens. The combined call locks
+collateral in that wallet and requires one active registered canonical pool
+per constituent with no duplicates.
 Each entry supplies an aligned tick range, exact liquidity, per-currency
 maximums, and a deadline.
 

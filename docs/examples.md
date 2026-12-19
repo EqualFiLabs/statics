@@ -16,15 +16,17 @@ equivalent configured amount in the network's native asset. That comparison is
 economic only: the contract charges an exact native amount and does not use a
 dollar oracle for basket creation.
 
-The creator supplies the quoted assets needed for ordinary-fee backing and
-permanent seed liquidity. One atomic creation transaction:
+In this example the creator activates managed POL for both pools and supplies
+the quoted assets for fee-paying mint and seed liquidity. One atomic creation
+transaction:
 
-1. deploys the BasketToken;
-2. records its immutable constituent bundle and lending parameters;
-3. initializes a BasketToken/project-token pool;
-4. initializes a BasketToken/USDG pool;
-5. establishes ordinary redemption backing; and
-6. places creator-funded permanent full-range liquidity into both pools.
+1. deploys the BasketToken and records its immutable bundle and lending parameters;
+2. initializes a BasketToken/project-token pool and a BasketToken/USDG pool using
+   `StaticsBasketHook`;
+3. mints the seed BasketTokens with ordinary redemption backing and fees; and
+4. opens creator-funded protocol-owned positions in both pools.
+
+A creator can also launch either pool with a zero seed and fund it later.
 
 The result is more than a listing. The project now has a redeemable composite
 asset, two canonical markets, mint and redemption paths, arbitrage connections,
@@ -34,11 +36,10 @@ third-party LPs. Nothing guarantees demand or earnings; activity must occur.
 The creator can deliberately start small. For example, it might seed roughly
 $2,000 of full-range liquidity in each canonical pool. That will be shallow for
 large trades, but it is enough to make both markets executable and expose them
-to arbitrage. Under the current launch-default split, 10% of each charged hook
-fee leg enters permanent protocol-owned liquidity. Any unavailable canonical-LP,
-BasketToken-staker, or STATICS-staker allocation also redirects there. As
-matched BasketToken and constituent fee inventory accumulates, the hook adds it
-back as permanent full-range liquidity.
+to arbitrage. Under the launch-default split, an activated pool earmarks 15%
+of each charged hook fee leg for managed POL. After settlement, an authorized
+operator can deploy the inventory in that pool. Native LP fees earned by those
+positions go to treasury.
 
 The shared USDG constituent also connects this basket to every other Statics
 basket and external venue using USDG. If another project launches `BASKET-B`
@@ -56,9 +57,9 @@ graph. A new basket can therefore benefit from existing network liquidity and
 price discovery rather than depending only on its own direct project-token
 pool.
 
-## Depositing a basket and borrowing constituents
+## Borrowing against wallet-held BasketTokens
 
-Suppose Alice deposits 100 BasketTokens in PositionNFT 42. The basket's loan
+Suppose Alice holds 100 eligible BasketTokens in her wallet. The basket's loan
 configuration is:
 
 ```text
@@ -80,45 +81,43 @@ The fee shares are burned. Their represented constituent backing enters the
 global non-swap fee route. The loan transfers the constituent vector represented
 by 18.81 basket shares to Alice and records an independent maturity.
 
-After origination, PositionNFT 42 has 99.80 deposited shares: 19.80 are locked
-and 80 are unlocked. All 99.80 remaining deposited shares continue in the
-basket-reward denominator. The 0.20 burned fee shares no longer earn.
+After origination, Alice's wallet holds 99.80 shares. Of these, 19.80 are locked
+and 80 are spendable. All 99.80 shares retain their reward eligibility. The
+0.20 burned fee shares stop earning, and any accrued rewards stay with Alice.
 
 Repayment requires the stored constituent principal vector and unlocks the
-19.80 collateral shares. If the loan expires, permissionless recovery burns
-only debt plus the configured debt-relative penalty and leaves surplus
-collateral in the PositionNFT.
+19.80 collateral shares. After maturity and the recovery grace period,
+permissionless recovery burns the debt shares plus the configured debt-relative
+penalty and makes surplus collateral spendable again in Alice's wallet.
 
 ## Recursively increasing basket exposure
 
-Alice can use borrowed constituents to mint more BasketTokens, deposit those
-tokens into the PositionNFT, and borrow again:
+Alice can use borrowed constituents to mint more BasketTokens to her wallet
+and borrow against the new spendable shares:
 
 ```text
-deposit BasketTokens
-    -> borrow proportional constituents
+lock spendable BasketTokens to borrow proportional constituents
     -> supply any required mint-fee top-ups
-    -> mint additional BasketTokens
-    -> deposit the new BasketTokens
-    -> repeat
+    -> mint additional BasketTokens to the wallet
+    -> repeat using the new spendable shares
 ```
 
 Each iteration creates a separate loan and pays a new origination fee. Each
 remint pays the applicable static basket mint fee. The next borrowing base is
 therefore smaller than the prior base even before operational slippage. At 95%
-LTV, an ideal zero-fee geometric sequence converges below 20 times the initial
-deposited shares and 19 times initial debt; real Statics loops remain lower
-because fees, rounding, liquidity, and user-selected depth reduce them.
+LTV, a finite zero-fee loop stays below 20 times the initial collateral shares
+and 19 times the initial collateral expressed as debt shares. Fees, rounding,
+liquidity, and user-selected depth reduce those totals.
 
-The strategy increases exposure and basket reward weight, but it also creates
-multiple maturities and repayment obligations. A safe interface must show every
-loan rather than presenting the loop as a single perpetual position.
+New shares increase basket reward weight when their pending balance matures.
+Each loan creates its own repayment obligation and maturity, which the interface
+can show alongside the wallet's total and spendable balances.
 
 ## Finishing the loop with canonical liquidity
 
-Instead of reminting and redepositing on the final leg, Alice calls
-`borrowAndProvideLiquidity` with one liquidity request for every basket
-constituent and selects her wallet as `lpRecipient`.
+On the final leg, Alice calls `borrowAndProvideLiquidity` with one liquidity
+request for every constituent and selects her wallet as `lpRecipient`. The loan
+locks spendable shares in her borrowing wallet.
 
 The atomic call:
 
@@ -130,10 +129,9 @@ The atomic call:
 5. transfers the LP NFTs, unused principal, and PositionManager refunds to
    Alice's selected recipient.
 
-The earlier deposited BasketTokens remain basket-reward eligible while locked.
-The external LP NFTs are not PositionNFT legs and remain under Alice's direct
-control. They earn the pool's configured native Uniswap v4 LP fee through
-ordinary PositionManager accounting; Statics does not custody or stake them.
+Alice's locked BasketTokens keep their existing reward eligibility. The v4 LP
+NFTs stay under Alice's direct control and earn the pool's configured native
+Uniswap v4 LP fee through ordinary PositionManager accounting.
 
 ## Splitting canonical swap fees
 
@@ -142,22 +140,23 @@ fee leg under the current launch-default allocation:
 
 ```text
 Managed protocol-owned liquidity:    15
-Deposited BasketTokens:               30
+Eligible BasketToken holders:         30
 Eligible STATICS stakers:             30
 Creator:                               5
 Treasury:                             20
 ```
 
-Each currency is accounted independently. If basket staking cannot accept the
-asset, its allocation redirects to activated managed POL. If STATICS staking
-cannot accept it, that allocation redirects to treasury.
+Each currency is accounted independently. The unavailable wallet-holder share
+and the unavailable global STATICS-staker share both go to treasury. An inactive
+POL allocation also goes to treasury. The wallet-holder fallback is excluded
+from the maintenance tip.
 
 The current global hook-fee default is 5 basis points on realized input and
-5 basis points on realized output. Basket pools inherit it. A general-pool
-creator may select higher initial rates when each leg is at least the live
-default and their sum does not exceed 200 BPS. Selecting the exact default
-continues inheritance; a higher selection stores both legs as a PoolId
-override. Governance may update the global default, replace or clear
+5 basis points on realized output. Basket pools inherit their hook's current
+default. A General pool creator may select an initial rate of at least 10 pips
+per leg and at most 20,000 pips (200 BPS) combined. Selecting the exact General
+default retains inheritance. A different selection stores both legs as a
+PoolId override. Governance may update the global default, replace or clear
 PoolId-specific overrides, and configure the global allocation profiles, so
 integrators must read effective onchain configuration rather than hardcode this
 example.
@@ -264,11 +263,10 @@ profile from silently masking another profile's impairment.
 
 ## Transferring a PositionNFT
 
-If Alice transfers PositionNFT 42 to Bob, Bob receives control over every
-attached protocol leg, including deposited and locked BasketTokens, reward
-claims, outstanding loan obligations, STATICS stake, Dollar legs, and LP NFTs
-voluntarily held by the Diamond. Externally held v4 LP NFTs do not transfer with
-the PositionNFT.
+If Alice transfers PositionNFT 42 to Bob, Bob receives control over its attached
+protocol legs, including STATICS stake and selected rewards, Morpho positions,
+and Dollar legs. Alice retains her wallet's BasketTokens, holder reward claims, basket loans, and
+externally held v4 LP NFTs.
 
 The PositionNFT metadata identifies the account but does not visualize its
 contents. Bob must inspect `positionState` and the module-specific views before

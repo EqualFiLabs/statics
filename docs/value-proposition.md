@@ -10,7 +10,8 @@ Statics is designed so a creator can begin with modest liquidity and build
 protocol-owned market depth from use. A project might initially place an
 illustrative $2,000 into each BasketToken/constituent pool rather than funding
 institutional depth on day one. The Statics hook directs a governed portion of
-every charged swap-fee leg into PoolId-bound POL inventory. A custody-constrained
+each charged swap-fee leg into PoolId-bound POL inventory once the pool's POL
+is active. A custody-constrained
 operator can deploy that inventory across explicit Uniswap v4 positions without
 gaining authority to withdraw principal, refunds, or position NFTs. Native fees
 earned by those positions remain treasury revenue. The project cannot withdraw
@@ -44,24 +45,23 @@ arbitrage graph rather than creating only one disconnected pair.
   canonical BasketToken/constituent market per asset. Differences between the
   basket's fixed redemption bundle, canonical pool prices, and external markets
   create opportunities for ordinary and flash-loan arbitrage.
-- Users deposit BasketTokens into PositionNFTs and earn routed activity fees in
-  both BasketTokens and underlying constituents. BasketTokens held outside a
-  deposited position remain transferable but do not earn this allocation.
-- Deposited BasketTokens become self-backed collateral. Users borrow the
-  represented constituents while the locked BasketTokens continue earning
-  basket rewards.
-- Users can recursively borrow, mint more BasketTokens, deposit again, and
-  repeat. LTV below 100%, origination fees, mint fees, available liquidity,
-  independent loan maturities, and permissionless recovery bound the loop.
+- Wallet-held BasketTokens become eligible for routed activity fees after
+  a warm-up. Each basket can pay rewards in its BasketToken and constituents.
+- Users can lock spendable BasketTokens in their wallet to borrow a proportional
+  vector of constituents. The collateral keeps its existing reward eligibility.
+- Users can recursively borrow, mint additional BasketTokens to their wallet,
+  and borrow against the new spendable shares. LTV below 100%, origination fees,
+  mint fees, available liquidity, independent maturities, and permissionless
+  recovery bound the loop.
 - On the final borrowing leg, a user can mint BasketTokens and pair them with
   the remaining borrowed constituents in user-owned canonical LP positions.
-  Earlier deposited collateral continues earning basket rewards while the LP
-  NFTs earn ordinary native Uniswap v4 fees under the user's control.
+  The locked collateral can keep earning basket rewards while the LP NFTs earn
+  ordinary native Uniswap v4 fees under the user's control.
 - Canonical Uniswap v4 pools provide public liquidity and standard routing
   surfaces. The Statics hook charges configurable fees on realized input and
   output, funds managed protocol-owned liquidity, and routes revenue among
-  PoolId-bound POL, deposited BasketTokens, eligible STATICS stakers, creators,
-  and treasury. POL inventory is managed through explicit positions by a
+  PoolId-bound POL, eligible BasketToken holders, eligible STATICS stakers,
+  creators, and treasury. POL inventory is managed through explicit positions by a
   strategy operator that cannot redirect principal, refunds, or NFTs. Native
   LP fees earned by protocol positions remain treasury revenue.
 - Statics Dollar adds a stable monetary layer. Pegged profiles provide direct
@@ -75,26 +75,26 @@ arbitrage graph rather than creating only one disconnected pair.
   through independent per-asset indexes rather than requiring every reward to
   be converted into a common payout asset.
 - PositionNFTs are transferable protocol accounts. One position can control
-  STATICS stake, basket collateral, reward claims, independent loans, Statics
-  Dollar legs, and other protocol-account state. User v4 LP NFTs stay in their
-  selected recipient's wallet and do not transfer with a PositionNFT. Position metadata
-  remains deliberately plain so artwork is associated with the scarce Genesis
-  collection rather than scalable financial accounts.
+  STATICS stake, global reward claims, Morpho positions, Statics Dollar legs,
+  and managed v4 liquidity. Basket collateral, holder rewards, and basket loans
+  belong to their wallet. Externally held v4 LP NFTs stay with their owners.
+  Position metadata remains plain, and generative artwork belongs to the scarce
+  Genesis collection.
 
 ## Participant value
 
 For asset creators and launchpads, Statics turns token inventory and treasury
 capital into a redeemable product, canonical liquidity, arbitrage routes,
-staking, and credit. The basket-creation charge is a predictable service fee,
+holder rewards, and credit. The basket-creation charge is a predictable service fee,
 while the resulting market can continue producing activity after launch. A
-  modest bootstrap can grow into deeper managed protocol liquidity, and choosing common
+modest bootstrap can grow into deeper managed protocol liquidity, and choosing common
 constituents connects the new basket to existing Statics markets and external
 liquidity through shared arbitrage routes.
 
 For users, Statics makes holding productive without requiring them to abandon
-their underlying exposure to access liquidity. A user can deposit a basket,
-earn its routed activity fees, borrow its constituents, recursively acquire
-additional basket exposure, and finish by supplying canonical liquidity.
+their underlying exposure to access liquidity. A user can hold BasketTokens in
+a wallet, earn eligible activity fees, borrow constituents, and use them to
+mint additional shares or provide canonical liquidity.
 
 For arbitrageurs and market makers, immutable bundle definitions and ordinary
 mint and redemption create explicit conversion paths between BasketTokens,
@@ -108,9 +108,9 @@ volatile collateral uses series-specific junior Risk Shares, insurance, and
 recovery rather than hiding every profile inside one shared solvency book.
 
 For the protocol, each new market can generate upfront revenue and recurring
-activity. Revenue can fund treasury, managed POL, canonical LPs,
-deposited BasketTokens, and STATICS stakers according to the applicable governed
-route.
+activity. Hook fees can fund treasury, managed POL, eligible BasketToken
+holders, global STATICS stakers, and creators. LPs earn native Uniswap v4 fees
+through the configured pool.
 
 ## Business model
 

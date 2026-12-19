@@ -1,5 +1,10 @@
 # PNFT-managed Morpho collateral
 
+> **Current collateral scope.** The BasketToken collateral path described below
+> is historical. The current PositionNFT Morpho integration uses
+> staked STATICS. Basket credit locks collateral in the borrowing wallet. See
+> the [current integration guide](../integration.md#basket-lending-and-looping).
+
 ## Status
 
 Accepted for the first Statics Diamond deployment.

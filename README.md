@@ -8,10 +8,10 @@ liquidity.
 
 For a plain-language introduction, see the [value proposition](./docs/value-proposition.md)
 and [worked examples](./docs/examples.md). The repository also publishes an
-[LLM-oriented protocol index](./llms.txt). For protocol invariants, accounting,
-and lifecycle details, see [`Statics-Design.md`](./Statics-Design.md), the
-[architecture guide](./docs/architecture.md), and the
-[integration guide](./docs/integration.md). See the
+[LLM-oriented protocol index](./llms.txt). The [architecture guide](./docs/architecture.md)
+and [integration guide](./docs/integration.md) describe current wallet rewards
+and credit. [`Statics-Design.md`](./Statics-Design.md) records the earlier design,
+including the superseded PositionNFT basket mechanics. See the
 [current deployment record](./deployment.md) for a human-readable summary, and
 the [Robinhood testnet manifest](./deployments/robinhood-testnet-46630-statics.json)
 for the canonical machine-readable integration-beta state.
@@ -843,7 +843,13 @@ A BasketToken represents a fixed constituent vector. Minting deposits the config
 
 Basket creators choose the immutable assets, bundle amounts, action-size fee tiers, flash fee, lending fees, LTV, recovery penalty, and loan duration. Assets remain permissionless and are not endorsed by inclusion.
 
-A wallet's BasketTokens mature for holder rewards after a 24-hour warm-up, rounded up to an hourly boundary. Mature balances earn the holder share of supported in-kind fees at settlement. The Diamond holds a separate reward reserve for each basket and asset. A holder can claim each asset after exiting, and can opt out of third-party submissions without affecting direct claims.
+Wallet-held BasketTokens earn the holder share of supported in-kind fees once
+eligible. A new pending balance matures at the first hourly boundary at least
+24 hours after receipt. Further receipts update the pending balance's weighted
+start time. Mature balances earn fees at settlement, and the Diamond holds a
+separate reward reserve for each basket and asset. Accrued rewards stay with
+that wallet after a transfer or exit. Holders can claim each asset separately
+and can opt out of third-party claim submissions.
 
 ### Shared PositionNFT
 
@@ -906,11 +912,25 @@ the reserve instead of becoming a perpetual pool entitlement.
 
 ### Lending and recovery
 
-Basket lending locks deposited BasketTokens and releases the proportional constituent vector at the basket's configured LTV, capped by the immutable 95% protocol ceiling. Independent tranches preserve separate maturities. Repayment restores the exact stored principal; extension charges each outstanding constituent; permissionless recovery becomes available only after maturity and grace.
+Basket lending burns the origination fee in BasketTokens and locks the remaining
+collateral in the borrower's wallet. The loan releases the proportional
+constituent vector at the basket's configured LTV, capped at 95%. The lock
+preserves existing holder-reward eligibility and reduces spendable shares. Each
+loan has its own maturity and principal vector. Repayment unlocks its collateral,
+extension charges fees on outstanding principal, and permissionless recovery
+after maturity and grace burns debt shares plus the configured penalty and
+unlocks any surplus.
 
 ### Canonical liquidity and bilateral fees
 
-Each basket has one canonical BasketToken/constituent Uniswap v4 pool per asset. The creator selects each pool's static native LP fee (`0…999,999` pips), tick spacing, initial price, and paired-asset seed. `StaticsSwapFeeHook` separately charges governed fees on both input and output, then allocates them across managed POL, deposited BasketTokens, global Statics stakers, a fixed 500-bps creator share, and treasury.
+Each basket has one canonical BasketToken/constituent Uniswap v4 pool per asset.
+The creator selects each pool's static native LP fee (`0…999,999` pips), tick
+spacing, initial price, and optional paired-asset seed. `StaticsBasketHook`
+separately charges governed fees on input and output. It allocates them to
+activated managed POL, eligible wallet holders, eligible global STATICS stakers,
+the fixed 500-bps creator share, and treasury. An unavailable wallet-holder
+share goes to treasury and is excluded from the maintenance tip base. General
+pools use `StaticsSwapFeeHook` with their own fee allocation profile.
 
 POL inventory is settled permissionlessly from PoolManager claims into a PoolId-specific Diamond custody account. An authorized operator may open, increase, decrease, harvest, and close explicit positions through the liquidity manager, but every principal and NFT recipient is fixed to protocol custody. Native LP fees earned by POL route to treasury instead of compounding into principal. General pools start with POL disabled, and the would-be share routes to treasury without creating dormant inventory until the creator pays the exact governed activation fee. The hook-fee default is 500 pips (5 BPS) on each leg. Basket pools inherit the live default. A general-pool creator may select an initial rate as low as 10 pips on each leg, including rates below the default, provided both legs total at most 20,000 pips (200 BPS). Selecting the exact default stores no override; any other selection stores both legs as a fixed PoolId override. Governance may change the global default, replace a PoolId override, or clear an override back to the current default. Creators have no post-creation fee setter. Fee **allocation** remains governed by two global profiles (basket and general); the fixed creator share sits outside those profiles and the configurable shares always total 9,500 bps.
 
@@ -978,16 +998,27 @@ uint256[] memory minimumAmountsOut = basket.quoteRedeem(basketId, shares);
 basket.redeem(basketId, shares, msg.sender, minimumAmountsOut);
 ```
 
-**Lock wallet shares and borrow constituents**
+**Check and claim wallet holder rewards**
 
 ```solidity
-(uint256 loanId, uint256[] memory principals) = lending.borrow(
-    basketId,
-    collateralShares,
-    msg.sender
-);
+uint256 earned = holderRewards.basketHolderEarned(basketId, msg.sender, rewardAsset);
+uint256 paid = holderRewards.claimBasketHolderReward(basketId, rewardAsset);
+```
 
-// Approve the exact stored principal for each constituent before repayment.
+**Lock wallet shares and borrow constituents**
+
+Read `spendableBalanceOf(wallet)` on the BasketToken and `quoteBorrow(basketId,
+sharesIn)` on the Diamond before originating a loan. The quote gives the fee,
+collateral and debt shares, and principal amounts. The borrowing wallet calls:
+
+```solidity
+(uint256 loanId,) = lending.borrow(basketId, sharesIn, msg.sender);
+
+// Before repayment of a healthy basket loan, approve each stored principal.
+IStaticsLending.LoanView memory outstanding = lending.loan(loanId);
+for (uint256 i; i < outstanding.assets.length; ++i) {
+    IERC20(outstanding.assets[i]).approve(staticsDiamond, outstanding.principals[i]);
+}
 lending.repay(loanId);
 ```
 
