@@ -16,6 +16,26 @@ library LibBasketRewardTerms {
     uint256 internal constant BUCKET_SIZE = 1 hours;
     uint8 internal constant BUCKET_COUNT = 25;
 
+    function commitment(
+        address protocol,
+        address poolManager,
+        address[] memory constituents,
+        address[3] memory conversionCustody
+    ) internal pure returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                keccak256("statics.basket.wallet-rewards.v1"),
+                ELIGIBILITY_DELAY,
+                BUCKET_SIZE,
+                BUCKET_COUNT,
+                protocol,
+                poolManager,
+                constituents,
+                conversionCustody
+            )
+        );
+    }
+
     function weightedPendingStart(uint256 timestamp, uint256 priorPending, uint256 priorStart, uint256 added)
         internal
         pure

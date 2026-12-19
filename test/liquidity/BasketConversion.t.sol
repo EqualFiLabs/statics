@@ -7,6 +7,8 @@ import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {IStaticsBasketRewardLedger} from "../../src/interfaces/IStaticsBasketRewardLedger.sol";
+import {IStaticsBasketToken} from "../../src/interfaces/IStaticsBasketToken.sol";
 import {IStaticsBasketMarkets} from "../../src/interfaces/IStaticsBasketMarkets.sol";
 import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.sol";
 import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
@@ -27,6 +29,40 @@ contract BasketConversionTest is BasketConversionTestBase {
         _assertBacking(f);
         assertGt(_trade(f, false, 5 ether, true, false), 0);
         assertEq(IERC20(f.token).balanceOf(alice), 5 ether);
+        _assertBacking(f);
+    }
+
+    function testLedgerFollowsSettledRouterAndZapBalances() public {
+        Fixture memory f = _fixture(false);
+        IStaticsBasketRewardLedger ledger = IStaticsBasketToken(f.token).rewardLedger();
+        assertTrue(ledger.isExcluded(address(pm)));
+        assertTrue(ledger.isExcluded(address(conversionHook)));
+        assertTrue(ledger.isExcluded(address(conversionRouter)));
+        assertTrue(ledger.isExcluded(address(conversionZap)));
+
+        _trade(f, true, 10 ether, false, false);
+        (, uint256 pending,, uint40 maturity) = ledger.walletEligibility(alice);
+        assertEq(pending, 10 ether);
+        vm.warp(maturity);
+
+        vm.prank(alice);
+        conversionZap.buy(f.poolId, 4 ether, alice, _request(f, true, false));
+        assertEq(ledger.effectiveEligibleShares(), 10 ether);
+        (uint256 mature, uint256 walletPending,,) = ledger.walletEligibility(alice);
+        assertEq(mature, 10 ether);
+        assertEq(walletPending, 4 ether);
+
+        _trade(f, false, 5 ether, true, false);
+        (mature, walletPending,,) = ledger.walletEligibility(alice);
+        assertEq(mature, 9 ether);
+        assertEq(walletPending, 0);
+        assertEq(IERC20(f.token).balanceOf(alice), 9 ether);
+        assertEq(ledger.effectiveEligibleShares(), 9 ether);
+
+        vm.prank(alice);
+        conversionZap.sell(f.poolId, 9 ether, alice, _request(f, false, false));
+        assertEq(ledger.effectiveEligibleShares(), 0);
+        assertEq(IERC20(f.token).balanceOf(alice), 0);
         _assertBacking(f);
     }
 
@@ -80,23 +116,31 @@ contract BasketConversionTest is BasketConversionTestBase {
             if (i == 0) bounds.maxQuoteIn = 0;
             else if (i == 1) bounds.minQuoteOut = 1;
             else bounds.minBasketOut = 1 ether + 1;
-            bytes32 beforeState = _conversionBooks(f);
+            bytes32 beforeState = _conversionBooksWithEligibility(f);
             vm.prank(alice);
             vm.expectRevert(LibBasketConversion.ConversionBound.selector);
             conversionRouter.execute(f.poolId, steps, 0, bounds);
-            assertEq(_conversionBooks(f), beforeState, "late buy bound changes financial state");
+            assertEq(_conversionBooksWithEligibility(f), beforeState, "late buy bound changes financial state");
             _trade(f, true, 1 ether, false, false);
         }
         steps[0] = _step(f.key, f.token, -int256(1 ether), abi.encode(_request(f, false, false)));
-        bytes32 beforeSell = _conversionBooks(f);
+        bytes32 beforeSell = _conversionBooksWithEligibility(f);
         vm.prank(alice);
         vm.expectRevert(LibBasketConversion.ConversionBound.selector);
         conversionRouter.execute(
             f.poolId, steps, 1 ether, BasketConversionBounds(0, type(uint256).max, 0, block.timestamp)
         );
-        assertEq(_conversionBooks(f), beforeSell, "late sell bound consumes prefunding");
+        assertEq(_conversionBooksWithEligibility(f), beforeSell, "late sell bound consumes prefunding");
         _trade(f, false, 1 ether, true, false);
         _assertBacking(f);
+    }
+
+    function _conversionBooksWithEligibility(Fixture memory f) private view returns (bytes32) {
+        IStaticsBasketRewardLedger ledger = IStaticsBasketToken(f.token).rewardLedger();
+        (uint256 eligible, uint256 pending, uint40 start, uint40 maturity) = ledger.walletEligibility(alice);
+        return keccak256(
+            abi.encode(_conversionBooks(f), eligible, pending, start, maturity, ledger.effectiveEligibleShares())
+        );
     }
 
     function testHookAndZapUseSameDirectionalPresetAndCallerBounds() public {
