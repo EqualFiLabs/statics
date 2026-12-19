@@ -172,8 +172,8 @@ contract StaticsBasketRewardLedger is IStaticsBasketRewardLedger {
         bool toIncluded = !isExcluded(to);
         if (!fromIncluded && !toIncluded) return;
 
-        _rollMaturities();
-        if (fromIncluded) _debit(from, amount, fromBalance);
+        bool flushedRemainders = _rollMaturities();
+        if (fromIncluded) _debit(from, amount, fromBalance, flushedRemainders);
         if (toIncluded) _credit(to, amount, toBalance);
     }
 
@@ -256,7 +256,7 @@ contract StaticsBasketRewardLedger is IStaticsBasketRewardLedger {
         if (!isRewardAsset[asset]) revert UnsupportedRewardAsset(asset);
     }
 
-    function _debit(address account, uint256 amount, uint256 balanceBefore) private {
+    function _debit(address account, uint256 amount, uint256 balanceBefore, bool flushedRemainders) private {
         Wallet storage wallet = wallets[account];
         if (wallet.mature + wallet.pending != balanceBefore || amount > balanceBefore) {
             revert WalletBalanceMismatch(account);
@@ -272,7 +272,7 @@ contract StaticsBasketRewardLedger is IStaticsBasketRewardLedger {
         uint256 matureDebit = amount - pendingDebit;
         if (matureDebit == 0) return;
         if (!synchronized) _settleAll(wallet, 0);
-        _flushRemainders();
+        if (!flushedRemainders) _flushRemainders(0);
         wallet.mature -= matureDebit;
         eligibleSupply -= matureDebit;
         if (eligibleSupply == 0) _reconcileEmptySupply();
@@ -357,13 +357,13 @@ contract StaticsBasketRewardLedger is IStaticsBasketRewardLedger {
         }
     }
 
-    function _rollMaturities() private {
+    function _rollMaturities() private returns (bool) {
         uint40 last = lastRolledEpoch;
         uint256 elapsed = _elapsed(last);
-        if (elapsed == 0) return;
+        if (elapsed == 0) return false;
         lastRolledEpoch = uint40(block.timestamp / BUCKET_SIZE);
         uint32 occupied = occupiedBuckets;
-        if (occupied == 0) return;
+        if (occupied == 0) return false;
 
         uint40 checkpoint;
         uint256 activated;
@@ -374,40 +374,38 @@ contract StaticsBasketRewardLedger is IStaticsBasketRewardLedger {
             if (occupied & mask == 0) continue;
             // No funding occurs between these cohorts, so one snapshot suffices for the roll.
             if (checkpoint == 0) {
-                _flushRemainders();
                 checkpoint = epoch;
-                _snapshotIndexes(checkpoint);
+                _flushRemainders(checkpoint);
             }
             activationCheckpoints[epoch] = checkpoint;
             activated += pendingBuckets[bucket];
             pendingBuckets[bucket] = 0;
             occupied &= ~mask;
         }
-        if (activated == 0) return;
-        eligibleSupply += activated;
-        occupiedBuckets = occupied;
-    }
-
-    function _snapshotIndexes(uint40 checkpoint) private {
-        uint256 length = rewardAssets.length;
-        for (uint256 i; i < length; ++i) {
-            RewardBook storage book = books[rewardAssets[i]];
-            uint256 index = book.indexRay;
-            if (index != 0) book.activationIndex[checkpoint] = index;
+        if (activated != 0) {
+            eligibleSupply += activated;
+            occupiedBuckets = occupied;
         }
+        return checkpoint != 0;
     }
 
-    function _flushRemainders() private {
+    /// @dev A nonzero checkpoint also snapshots the index for the cohorts being activated.
+    function _flushRemainders(uint40 checkpoint) private {
         uint256 length = rewardAssets.length;
         for (uint256 i; i < length; ++i) {
             address asset = rewardAssets[i];
             RewardBook storage book = books[asset];
             uint256 residue = book.indexRemainder;
-            if (residue == 0) continue;
-            book.indexRemainder = 0;
-            uint256 dust = residue / LibIndexMath.RAY;
-            book.indexedAmount -= dust;
-            _assignDust(book, asset, dust);
+            if (residue != 0) {
+                book.indexRemainder = 0;
+                uint256 dust = residue / LibIndexMath.RAY;
+                book.indexedAmount -= dust;
+                _assignDust(book, asset, dust);
+            }
+            if (checkpoint != 0) {
+                uint256 index = book.indexRay;
+                if (index != 0) book.activationIndex[checkpoint] = index;
+            }
         }
     }
 
