@@ -6,6 +6,12 @@ staking Diamond. It distinguishes protocol mechanics from dependency and
 market assumptions. None of these proofs attests an ETH/USD price, future
 valuation, trading volume, arbitrage behavior, or future reserve value.
 
+## BasketToken wallet rewards
+
+The [wallet verification guide](wallet/README.md) covers the separate local
+Certora, Halmos, Z3, cvc5 and Foundry suite. Its inputs are versioned. The
+runner requires an external evidence directory on a verification machine.
+
 ## Reproducing the mandatory proofs
 
 The mandatory Halmos, Slither, and full-suite gates run in GitHub Actions. For

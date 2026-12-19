@@ -32,13 +32,13 @@ The impairment scenario launches an unseeded two-asset basket, opens a native
 loan, marks one constituent impaired, and freezes both its transfers and balance
 queries. Mandatory mined cases prove owner authority, blocked mint and ordinary
 redemption, minimum-output rollback, collateral locks, healthy-only repayment,
-and wallet/position exits. The release gate requires impairment rollback state
-and rejects any impaired-token call in repayment or exit traces. Residual assets
-remain reserved even after all basket shares burn.
+and healthy-only wallet exits. The release gate checks that repayment, exit,
+and healthy reward claims leave the impaired token untouched. The impaired
+reward credit and its reserve survive token freezes and healthy claims.
 
 The seeded paths explicitly opt into POL. The pinned run creates a maximum
 16-asset basket through the atomic path, then
-prepares a second maximum basket and seeds it in two eight-pool transactions.
+prepares a second maximum basket and seeds it in batches of four, six, and six pools.
 The Phase 2 cut, preparation, staged batches, mint, redemption, first POL close,
 and unwind are submitted with a 16,777,216 gas limit. Atomic finalization is
 qualified against the target chain's observed transaction cap; it is not treated
@@ -55,9 +55,9 @@ required against the minimum of the observed transaction cap, target/local block
 limits and actual submitted gas limit. `STATICS_REHEARSAL_TRANSACTION_GAS` may
 lower the sender ceiling; it cannot raise it above the observed target cap.
 
-The later Morpho branch transitions the configured market from `Active` to
+The later Morpho branch registers a staked-STATICS market and moves it from `Active` to
 `ExitOnly`. It requires new collateral deployment and borrowing to revert, while
-repayment, recall, liquidation, loss synchronization, and liquidator redemption
+repayment, recall, liquidation, and loss synchronization
 continue against the pinned upstream implementation.
 
 `summary.json` and `later-morpho/summary.json` are written only after every
@@ -108,7 +108,7 @@ STATICS_PHASE_TWO_SMOKE_JSON=/absolute/path/to/smoke.json \
 scripts/phase-two-rehearsal/run-production-preflight.sh
 ```
 
-The candidate uses format `statics-phase-two-production-candidate-v3`. It binds
+The candidate uses format `statics-phase-two-production-candidate-v4`. It binds
 the frozen `sourceCommit` and `releaseId`, chain `4663`, Diamond, owner, canonical
 PoolManager/PositionManager/Permit2 bindings, the canonical SHA-256 digest of the
 Safe JSON, the canonical SHA-256 digest of the smoke JSON, and a `contracts` object.
@@ -136,7 +136,7 @@ reviewed current-head reads:
 }
 ```
 
-The smoke file uses format `statics-phase-two-production-smoke-v3` and binds the
+The smoke file uses format `statics-phase-two-production-smoke-v4` and binds the
 same commit and release ID. `safeBatches` contains exact `to`, `value`, and `data`
 items executed atomically by the real Safe on the fork. `transactions` contains
 exact impersonated `from`, `to`, `value`, `data`, expected status, and optional
@@ -163,7 +163,7 @@ The preflight refuses placeholders, omitted cases, changed Safe
 or smoke bytes, expected failures in a mandatory lifecycle action, an outdated
 unqualified cut facets, runtime drift, wrong embedded token creation code,
 changed bindings, topology changes during smoke execution, or anything other than
-the frozen 51-facet/358-selector deployment-address routing after the cut. It also recomputes
+the combined 51-facet/359-selector deployment-address routing after the cut. It also recomputes
 the release and artifact digests, binds the exact initializer arguments, and checks
 the Phase 2 deployment phase, zero basket and General creation fees, five-basis-point
 single-asset flash fee, every retained Phase 1 and activated Phase 2 ERC-165
@@ -185,3 +185,16 @@ This runner becomes usable only after exact production deployment transactions,
 Safe JSON, and smoke calldata have been reviewed. Its presence alone is not
 current-head evidence; only a passing `summary.json` tied to the captured block
 hash and input digests is evidence.
+
+The production preflight also requires the conversion hook, zap, router and facet
+as frozen deployment roles. Use the combined cut from
+`PrepareStaticsPublicHookUpgrade.buildCombined` for production. The basket-only
+rehearsal remains a narrower regression gate.
+
+Add a `conversion` object to the reviewed smoke JSON. It contains `buyer`,
+`quote`, `basketToken`, `basketId`, `poolId`, `shares`, `deadline`, two Safe
+`setup` transactions (prepare, then finalize the unseeded basket), and the
+exact bounded zap calldata in `buy` and `sell`. The production preflight runs
+these on the isolated fork and requires the reviewed AAPL/META paths, checked
+balances, scoped authorization, and a complete round trip. For live activation,
+obtain full-match explorer verification of the prepared token before finalizing.

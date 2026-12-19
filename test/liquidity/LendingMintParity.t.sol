@@ -28,14 +28,13 @@ contract LendingMintParityTest is StaticsTestBase {
         uint256[] memory mintQuote = baskets.quoteMint(basketId, mintShares);
         _fundAndApprove(alice, mintQuote[0], mintQuote[1]);
         vm.prank(alice);
-        (uint256 positionId, uint256[] memory actualInputs) =
-            basketCollateral.createAndMintBasketCollateral(basketId, mintShares, alice, mintQuote);
+        uint256[] memory actualInputs = baskets.mint(basketId, mintShares, alice, mintQuote);
         assertEq(actualInputs, mintQuote);
 
         IStaticsLending.BorrowQuote memory quoted = lending.quoteBorrow(basketId, borrowShares);
         uint256[] memory balancesBefore = _balances(quoted.assets, bob);
         vm.prank(alice);
-        (uint256 loanId, uint256[] memory principals) = lending.borrow(positionId, basketId, borrowShares, bob);
+        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, borrowShares, bob);
 
         assertEq(principals, quoted.principals);
         IStaticsLending.LoanView memory loan = lending.loan(loanId);
@@ -50,13 +49,12 @@ contract LendingMintParityTest is StaticsTestBase {
     }
 
     function _assertMintAndBorrowParity(uint256 count) private {
-        (uint256 basketId, address[] memory assets, uint256[] memory mintQuote, uint256 positionId) =
-            _launchAndMintParityBasket(count);
+        (uint256 basketId, address[] memory assets) = _launchAndMintParityBasket(count);
 
         IStaticsLending.BorrowQuote memory quoted = lending.quoteBorrow(basketId, 10 ether);
         uint256[] memory balancesBefore = _balances(assets, bob);
         vm.prank(alice);
-        (uint256 loanId, uint256[] memory principals) = lending.borrow(positionId, basketId, 10 ether, bob);
+        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 10 ether, bob);
         IStaticsLending.LoanView memory loan = lending.loan(loanId);
 
         assertEq(principals, quoted.principals);
@@ -68,17 +66,7 @@ contract LendingMintParityTest is StaticsTestBase {
         _assertParityPrincipalFlows(basketId, assets, bob, balancesBefore, quoted.principals);
     }
 
-    struct ParityBasket {
-        uint256 basketId;
-        address[] assets;
-        uint256[] mintQuote;
-        uint256 positionId;
-    }
-
-    function _launchAndMintParityBasket(uint256 count)
-        private
-        returns (uint256 basketId, address[] memory assets, uint256[] memory mintQuote, uint256 positionId)
-    {
+    function _launchAndMintParityBasket(uint256 count) private returns (uint256 basketId, address[] memory assets) {
         uint256[] memory bundleAmounts = new uint256[](count);
         assets = new address[](count);
         for (uint256 i; i < count; ++i) {
@@ -101,15 +89,13 @@ contract LendingMintParityTest is StaticsTestBase {
         });
         (basketId,) = _launchBasket(params, alice, basketAdmin.creationFee());
 
-        mintQuote = baskets.quoteMint(basketId, 20 ether);
+        uint256[] memory mintQuote = baskets.quoteMint(basketId, 20 ether);
         vm.startPrank(alice);
         for (uint256 i; i < count; ++i) {
             MockERC20(assets[i]).mint(alice, mintQuote[i]);
             IERC20(assets[i]).approve(address(diamond), type(uint256).max);
         }
-        uint256[] memory actualInputs;
-        (positionId, actualInputs) =
-            basketCollateral.createAndMintBasketCollateral(basketId, 20 ether, alice, mintQuote);
+        uint256[] memory actualInputs = baskets.mint(basketId, 20 ether, alice, mintQuote);
         vm.stopPrank();
         assertEq(actualInputs, mintQuote);
     }

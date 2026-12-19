@@ -42,7 +42,6 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
     }
 
     struct BorrowLiquidityRequest {
-        uint256 positionId;
         uint256 basketId;
         uint256 sharesIn;
         address nftRecipient;
@@ -76,7 +75,6 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
     error ActionPaused(uint256 action);
 
     function borrowAndProvideLiquidity(
-        uint256 positionId,
         uint256 basketId,
         uint256 sharesIn,
         LiquidityParams[] calldata pools,
@@ -84,11 +82,7 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
     ) external nonReentrant returns (uint256 loanId, uint256[] memory v4TokenIds) {
         if (lpRecipient == address(0) || lpRecipient == address(this)) revert InvalidRecipient();
         BorrowLiquidityRequest memory request = BorrowLiquidityRequest({
-            positionId: positionId,
-            basketId: basketId,
-            sharesIn: sharesIn,
-            nftRecipient: lpRecipient,
-            refundRecipient: lpRecipient
+            basketId: basketId, sharesIn: sharesIn, nftRecipient: lpRecipient, refundRecipient: lpRecipient
         });
         return _borrowAndProvide(request, pools);
     }
@@ -118,10 +112,9 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
         uint256[] memory mintInputs;
         {
             LibLoanOrigination.OriginationRequest memory origination = LibLoanOrigination.OriginationRequest({
-                positionId: request.positionId,
                 basketId: request.basketId,
                 sharesIn: request.sharesIn,
-                operator: msg.sender,
+                borrower: msg.sender,
                 eventReceiver: request.refundRecipient,
                 principalReceiver: address(0)
             });
@@ -137,9 +130,8 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
         );
         emit BorrowedLiquidityProvided(
             loanId,
-            request.positionId,
-            request.basketId,
             msg.sender,
+            request.basketId,
             request.refundRecipient,
             request.sharesIn,
             prepared.basketShares,

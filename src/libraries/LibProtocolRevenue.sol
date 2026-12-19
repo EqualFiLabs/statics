@@ -12,9 +12,8 @@ import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {IStaticsProtocolPools} from "../interfaces/IStaticsProtocolPools.sol";
 import {IStaticsProtocolRevenue} from "../interfaces/IStaticsProtocolRevenue.sol";
-import {LibBasket} from "./LibBasket.sol";
 import {LibBasketMarkets} from "./LibBasketMarkets.sol";
-import {LibBasketRewards} from "./LibBasketRewards.sol";
+import {LibBasketHolderRewards} from "./LibBasketHolderRewards.sol";
 import {LibCustody} from "./LibCustody.sol";
 import {LibGlobalRewards} from "./LibGlobalRewards.sol";
 import {LibPoolRewards} from "./LibPoolRewards.sol";
@@ -63,17 +62,14 @@ library LibProtocolRevenue {
         LibCustody.reserve(LibCustody.feeAccount(), asset, total);
         if (distribution.basketStaker != 0) {
             (bool supported, uint256 basketId) = LibBasketMarkets.rewardBasket(poolId, asset);
-            if (!supported) revert InvalidRewardAsset(poolId, asset);
-            // The hook normally converts this fallback to POL before redeeming its claim. Recheck
-            // after the token pull as a liveness guard against an eligibility-changing token
-            // callback between the hook's check and this non-reentrant accounting section.
-            if (LibBasketRewards.canAccrue(basketId)) {
-                LibBasketRewards.accrueReserved(
-                    basketId, LibBasket.basketStorage().baskets[basketId], asset, distribution.basketStaker
-                );
-            } else {
+            // Recheck at cash receipt in case settlement changed the eligible supply.
+            if (
+                !supported
+                    || !LibBasketHolderRewards.tryAllocate(
+                        basketId, LibCustody.feeAccount(), asset, distribution.basketStaker
+                    )
+            ) {
                 distribution.treasury += distribution.basketStaker;
-                distribution.basketStaker = 0;
             }
         }
         LibGlobalRewards.accrueReservedSwapStakerFee(asset, distribution.staticsStaker);

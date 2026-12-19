@@ -2,51 +2,7 @@
 pragma solidity 0.8.33;
 
 import {Test} from "forge-std/Test.sol";
-import {LibBasket} from "../../src/libraries/LibBasket.sol";
-import {LibBasketCollateral} from "../../src/libraries/LibBasketCollateral.sol";
-import {LibBasketRewards} from "../../src/libraries/LibBasketRewards.sol";
 import {LibGlobalRewards} from "../../src/libraries/LibGlobalRewards.sol";
-
-/// @dev Narrow storage harness for reward-index arithmetic and denominator changes.
-contract BasketRewardIndexHarness {
-    uint256 private constant BASKET_ID = 1;
-    address private constant REWARD_ASSET = address(0xA11CE);
-
-    constructor(uint256 eligibleShares, uint256 positionShares) {
-        LibBasket.Basket storage configured = LibBasket.basketStorage().baskets[BASKET_ID];
-        configured.token = REWARD_ASSET;
-        LibBasketRewards.RewardStorage storage rs = LibBasketRewards.rewardStorage();
-        rs.totalEligibleShares[BASKET_ID] = eligibleShares;
-        if (positionShares != 0) {
-            rs.positions[1][BASKET_ID].eligibleShares = positionShares;
-            LibBasketCollateral.collateralStorage().positions[1][BASKET_ID].depositedShares = positionShares;
-        }
-    }
-
-    function accrue(uint256 amount) external {
-        LibBasket.Basket storage configured = LibBasket.basketStorage().baskets[BASKET_ID];
-        LibBasketRewards.accrueReserved(BASKET_ID, configured, REWARD_ASSET, amount);
-    }
-
-    function decrease(uint256 shares) external {
-        LibBasketRewards.decreasePosition(1, BASKET_ID, LibBasket.basketStorage().baskets[BASKET_ID], shares);
-    }
-
-    function accounting()
-        external
-        view
-        returns (uint256 indexRay, uint256 remainder, uint256 indexedAmount, uint256 crystallized, uint256 treasury)
-    {
-        LibBasketRewards.RewardBook storage book = LibBasketRewards.rewardStorage().books[BASKET_ID][REWARD_ASSET];
-        return (
-            book.indexRay,
-            book.indexRemainder,
-            book.indexedAmount,
-            book.crystallizedAmount,
-            LibGlobalRewards.rewardStorage().treasuryAccrued[REWARD_ASSET]
-        );
-    }
-}
 
 /// @dev Narrow storage harness for reward-index arithmetic and denominator changes.
 contract GlobalRewardIndexHarness {
@@ -98,25 +54,6 @@ contract GlobalRewardIndexHarness {
 contract RewardIndexRemainderTest is Test {
     uint256 private constant RAY = 1e27;
 
-    function test_BasketFragmentedAccrualMatchesAggregateAccrual() public {
-        BasketRewardIndexHarness fragmented = new BasketRewardIndexHarness(3, 0);
-        BasketRewardIndexHarness aggregate = new BasketRewardIndexHarness(3, 0);
-
-        fragmented.accrue(1);
-        fragmented.accrue(1);
-        fragmented.accrue(1);
-        aggregate.accrue(3);
-
-        (uint256 fragmentedIndex, uint256 fragmentedRemainder, uint256 fragmentedIndexed,,) = fragmented.accounting();
-        (uint256 aggregateIndex, uint256 aggregateRemainder, uint256 aggregateIndexed,,) = aggregate.accounting();
-        assertEq(fragmentedIndex, aggregateIndex);
-        assertEq(fragmentedIndex, RAY);
-        assertEq(fragmentedRemainder, aggregateRemainder);
-        assertEq(fragmentedRemainder, 0);
-        assertEq(fragmentedIndexed, aggregateIndexed);
-        assertEq(fragmentedIndexed, 3);
-    }
-
     function test_GlobalFragmentedAccrualMatchesAggregateAccrual() public {
         GlobalRewardIndexHarness fragmented = new GlobalRewardIndexHarness(3, 0);
         GlobalRewardIndexHarness aggregate = new GlobalRewardIndexHarness(3, 0);
@@ -134,22 +71,6 @@ contract RewardIndexRemainderTest is Test {
         assertEq(fragmentedRemainder, 0);
         assertEq(fragmentedIndexed, aggregateIndexed);
         assertEq(fragmentedIndexed, 3);
-    }
-
-    function test_BasketDenominatorChangeRoutesWholeCarriedDust() public {
-        uint256 eligibleShares = 2 * RAY + 1;
-        BasketRewardIndexHarness harness = new BasketRewardIndexHarness(eligibleShares, eligibleShares);
-        harness.accrue(1);
-
-        harness.decrease(1);
-
-        (uint256 indexRay, uint256 remainder, uint256 indexedAmount, uint256 crystallized, uint256 treasury) =
-            harness.accounting();
-        assertEq(indexRay, 0);
-        assertEq(remainder, 0);
-        assertEq(indexedAmount, 0);
-        assertEq(crystallized, 0);
-        assertEq(treasury, 1);
     }
 
     function test_GlobalDenominatorChangeRoutesWholeCarriedDust() public {

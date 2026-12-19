@@ -42,9 +42,7 @@ jobs:
             lib/solmate \
             lib/openzeppelin-contracts
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
-        with:
-          version: nightly-bdd1162b2c24814d2424ffad4f8c587827f1a6ab
+        uses: ./.github/actions/setup-foundry
       - name: Build
         run: forge build
       - name: Normalize V4 deployment artifacts
@@ -125,9 +123,7 @@ jobs:
             lib/solmate \
             lib/openzeppelin-contracts
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
-        with:
-          version: nightly-bdd1162b2c24814d2424ffad4f8c587827f1a6ab
+        uses: ./.github/actions/setup-foundry
       - name: Require configured fork RPCs
         shell: bash
         run: |

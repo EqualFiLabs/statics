@@ -19,30 +19,10 @@ contract PositionPortfolioFacet is IStaticsPositionPortfolio {
         _requirePosition(positionId);
         LibPositionPortfolio.PortfolioStorage storage ps = LibPositionPortfolio.portfolioStorage();
         counts = PositionPortfolioCounts({
-            basketCount: ps.baskets[positionId].values.length,
-            loanCount: ps.loans[positionId].values.length,
             globalRewardAssetCount: ps.globalRewardAssets[positionId].values.length,
             riskSeriesCount: LibPeriphery.s().positionSeries[positionId].length,
             morphoMarketCount: ps.morphoMarkets[positionId].values.length
         });
-    }
-
-    function basketIdsOfPosition(uint256 positionId, uint256 cursor, uint256 limit)
-        external
-        view
-        returns (uint256[] memory basketIds, uint256 nextCursor)
-    {
-        _requirePosition(positionId);
-        return _uintPage(LibPositionPortfolio.portfolioStorage().baskets[positionId].values, cursor, limit);
-    }
-
-    function loanIdsOfPosition(uint256 positionId, uint256 cursor, uint256 limit)
-        external
-        view
-        returns (uint256[] memory loanIds, uint256 nextCursor)
-    {
-        _requirePosition(positionId);
-        return _uintPage(LibPositionPortfolio.portfolioStorage().loans[positionId].values, cursor, limit);
     }
 
     function globalRewardAssetsOfPosition(uint256 positionId, uint256 cursor, uint256 limit)

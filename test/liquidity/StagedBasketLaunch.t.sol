@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {VmSafe} from "forge-std/Vm.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -8,6 +9,10 @@ import {SwapParams, ModifyLiquidityParams} from "@uniswap/v4-core/src/types/Pool
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {CustomRevert} from "@uniswap/v4-core/src/libraries/CustomRevert.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
+import {IStaticsBasketConversion} from "../../src/interfaces/IStaticsBasketConversion.sol";
+import {IStaticsBasketRewardLedger} from "../../src/interfaces/IStaticsBasketRewardLedger.sol";
+import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IStaticsBasketMarkets} from "../../src/interfaces/IStaticsBasketMarkets.sol";
 import {IStaticsBasketStaging} from "../../src/interfaces/IStaticsBasketStaging.sol";
 import {IStaticsBasketPreparation} from "../../src/interfaces/IStaticsBasketPreparation.sol";
@@ -18,6 +23,7 @@ import {IStaticsFlashLoan} from "../../src/interfaces/IStaticsFlashLoan.sol";
 import {IStaticsLiquidityManager} from "../../src/interfaces/IStaticsLiquidityManager.sol";
 import {IMsgSender} from "@uniswap/v4-periphery/src/interfaces/IMsgSender.sol";
 import {BasketCreationFacet} from "../../src/facets/BasketCreationFacet.sol";
+import {BasketConversionFacet} from "../../src/facets/BasketConversionFacet.sol";
 import {BasketLiquidityFacet} from "../../src/facets/BasketLiquidityFacet.sol";
 import {LibBasket} from "../../src/libraries/LibBasket.sol";
 import {LibBasketDeployment} from "../../src/libraries/LibBasketDeployment.sol";
@@ -50,11 +56,15 @@ contract StagedBasketLaunchTest is CanonicalPoolTestBase {
         emit log_named_uint("staged-token-and-first-six-gas", beforeGas - gasleft());
         assertEq(uint256(baskets.basketStatus(launch.id)), uint256(IStaticsBasket.BasketStatus.Pending));
         _assertProgress(launch, 6);
+        IStaticsBasketRewardLedger ledger = _assertBoundLedger(launch.token, launch.params.assets);
+        assertEq(ledger.effectiveEligibleShares(), 0);
         beforeGas = gasleft();
         _continue(launch, 10);
         emit log_named_uint("staged-last-ten-gas", beforeGas - gasleft());
         assertEq(uint256(baskets.basketStatus(launch.id)), uint256(IStaticsBasket.BasketStatus.Active));
         _assertProgress(launch, 16);
+        assertEq(address(StaticsBasketToken(launch.token).rewardLedger()), address(ledger));
+        assertEq(ledger.effectiveEligibleShares(), 0);
         uint256 supply = IERC20(launch.token).totalSupply();
         assertGt(supply, 0);
         assertEq(IERC20(launch.token).balanceOf(address(diamond)), 0);
@@ -73,16 +83,180 @@ contract StagedBasketLaunchTest is CanonicalPoolTestBase {
         staged.continueBasketLaunch(launch.id, launch.pools, launch.maximums, launch.deadline, 1);
     }
 
+    function testSixteenAssetLaunchLeavesExecutionGasHeadroomAcrossThreeBatches() public {
+        Launch memory launch = _fixture(16);
+        _coolLaunchAccounts(launch);
+        uint256 beforeGas = gasleft();
+        _start(launch, 4, bytes32(0));
+        _assertLaunchExecutionGas("staged-token-and-first-four-gas", beforeGas - gasleft());
+        _assertProgress(launch, 4);
+
+        _coolLaunchAccounts(launch);
+        beforeGas = gasleft();
+        _continue(launch, 6);
+        _assertLaunchExecutionGas("staged-middle-six-gas", beforeGas - gasleft());
+        _assertProgress(launch, 10);
+
+        _coolLaunchAccounts(launch);
+        beforeGas = gasleft();
+        _continue(launch, 6);
+        _assertLaunchExecutionGas("staged-last-six-gas", beforeGas - gasleft());
+        _assertProgress(launch, 16);
+        assertEq(uint256(baskets.basketStatus(launch.id)), uint256(IStaticsBasket.BasketStatus.Active));
+        IStaticsBasketRewardLedger ledger = _assertBoundLedger(launch.token, launch.params.assets);
+        assertEq(ledger.effectiveEligibleShares(), 0);
+    }
+
+    function _assertLaunchExecutionGas(string memory label, uint256 used) private {
+        emit log_named_uint(label, used);
+        // Coverage compiles different bytecode. The budget is for the optimized release profile.
+        if (!vm.isContext(VmSafe.ForgeContext.Coverage)) assertLt(used, 15_000_000);
+    }
+
+    function _coolLaunchAccounts(Launch memory launch) private {
+        (address manager,) = basketLiquidity.liquidityManager();
+        vm.cool(IStaticsLiquidityManager(manager).positionManager());
+        vm.cool(manager);
+        vm.cool(address(poolManager));
+        vm.cool(address(diamond));
+        vm.cool(alice);
+        for (uint256 i; i < launch.params.assets.length; ++i) {
+            vm.cool(launch.params.assets[i]);
+        }
+        if (launch.token != address(0)) {
+            vm.cool(address(StaticsBasketToken(launch.token).rewardLedger()));
+            vm.cool(launch.token);
+        }
+    }
+
     function testPreparedTokenSupportsStagedLaunch() public {
         Launch memory launch = _fixture(2);
         IStaticsBasketPreparation prep = IStaticsBasketPreparation(address(diamond));
         vm.prank(alice);
         (bytes32 id,, address token) =
             prep.prepareBasketToken(launch.params, launch.pools, launch.maximums, launch.deadline, 887);
+        IStaticsBasketRewardLedger ledger = _assertBoundLedger(token, launch.params.assets);
+        assertEq(IERC20(token).totalSupply(), 0);
         _start(launch, 1, id);
         assertEq(launch.token, token);
+        assertEq(address(StaticsBasketToken(token).rewardLedger()), address(ledger));
         _continue(launch, 1);
         assertEq(uint256(baskets.basketStatus(launch.id)), uint256(IStaticsBasket.BasketStatus.Active));
+    }
+
+    function testAtomicCreationBindsLedgerBeforeFirstWalletMint() public {
+        Launch memory launch = _fixture(2);
+        vm.prank(alice);
+        (launch.id, launch.token) =
+            baskets.createBasket{value: 1 ether}(launch.params, launch.pools, launch.maximums, launch.deadline);
+        IStaticsBasketRewardLedger ledger = _assertBoundLedger(launch.token, launch.params.assets);
+
+        uint256 before = IERC20(launch.token).balanceOf(alice);
+        vm.prank(alice);
+        baskets.mint(launch.id, 1 ether, alice, launch.maximums);
+        (uint256 eligible, uint256 pending,, uint40 eligibleAt) = ledger.walletEligibility(alice);
+        assertEq(IERC20(launch.token).balanceOf(alice) - before, 1 ether);
+        assertEq(eligible, 0);
+        assertEq(pending, IERC20(launch.token).balanceOf(alice));
+        vm.warp(eligibleAt);
+        assertEq(ledger.effectiveEligibleShares(), pending);
+    }
+
+    function testPreparedCreationCommitsToTheInstalledConversionExclusions() public {
+        Launch memory launch = _fixture(2);
+        IStaticsBasketPreparation prep = IStaticsBasketPreparation(address(diamond));
+        bytes32 onchainConfig =
+            prep.basketCreationConfigurationHash(launch.params, launch.pools, launch.maximums, launch.deadline);
+        bytes32 rewards = keccak256(
+            abi.encode(
+                keccak256("statics.basket.wallet-rewards.v1"),
+                uint256(24 hours),
+                uint256(1 hours),
+                uint8(25),
+                address(diamond),
+                address(poolManager),
+                launch.params.assets,
+                [address(0), address(0), address(0)]
+            )
+        );
+        assertEq(
+            onchainConfig, keccak256(abi.encode(launch.params, launch.pools, launch.maximums, launch.deadline, rewards))
+        );
+        vm.prank(alice);
+        (bytes32 oldPreparation,, address oldToken) =
+            prep.prepareBasketToken(launch.params, launch.pools, launch.maximums, launch.deadline, 887);
+
+        _installConversionConfiguration(poolManager);
+        vm.prank(alice);
+        vm.expectRevert(LibBasketDeployment.PreparationIntentMismatch.selector);
+        baskets.createBasketPrepared{value: 1 ether}(
+            launch.params, launch.pools, launch.maximums, launch.deadline, oldPreparation
+        );
+
+        vm.prank(alice);
+        (bytes32 preparation,, address token) =
+            prep.prepareBasketToken(launch.params, launch.pools, launch.maximums, launch.deadline, 887);
+        assertNotEq(preparation, oldPreparation);
+        IStaticsBasketRewardLedger ledger = _assertBoundLedger(token, launch.params.assets);
+        assertTrue(ledger.isExcluded(address(v4Router)));
+        assertTrue(ledger.isExcluded(address(swapFeeHook)));
+        assertTrue(ledger.isExcluded(address(this)));
+        assertFalse(StaticsBasketToken(oldToken).rewardLedger().isExcluded(address(v4Router)));
+
+        vm.prank(alice);
+        (, address launched) = baskets.createBasketPrepared{value: 1 ether}(
+            launch.params, launch.pools, launch.maximums, launch.deadline, preparation
+        );
+        assertEq(launched, token);
+        assertEq(address(StaticsBasketToken(launched).rewardLedger()), address(ledger));
+    }
+
+    function testStagedContinuationUsesExclusionsFixedWhenItStarts() public {
+        Launch memory launch = _fixture(2);
+        _start(launch, 1, bytes32(0));
+        IStaticsBasketRewardLedger ledger = _assertBoundLedger(launch.token, launch.params.assets);
+        assertFalse(ledger.isExcluded(address(v4Router)));
+        _installConversionConfiguration(poolManager);
+        _continue(launch, 1);
+        assertFalse(ledger.isExcluded(address(v4Router)));
+        assertEq(uint256(baskets.basketStatus(launch.id)), uint256(IStaticsBasket.BasketStatus.Active));
+    }
+
+    function testInstalledConversionConfigurationMustUseTheBasketManager() public {
+        Launch memory launch = _fixture(2);
+        _installConversionConfiguration(IPoolManager(address(0x1234)));
+        IStaticsBasketPreparation prep = IStaticsBasketPreparation(address(diamond));
+        vm.prank(alice);
+        vm.expectRevert(LibBasketDeployment.InvalidRewardConversionConfiguration.selector);
+        prep.prepareBasketToken(launch.params, launch.pools, launch.maximums, launch.deadline, 887);
+    }
+
+    function _assertBoundLedger(address token, address[] memory assets)
+        private
+        view
+        returns (IStaticsBasketRewardLedger ledger)
+    {
+        ledger = StaticsBasketToken(token).rewardLedger();
+        assertGt(address(ledger).code.length, 0);
+        assertEq(ledger.basketToken(), token);
+        assertEq(ledger.protocol(), address(diamond));
+        assertTrue(ledger.isExcluded(address(diamond)));
+        assertTrue(ledger.isExcluded(address(poolManager)));
+        assertTrue(ledger.isRewardAsset(token));
+        for (uint256 i; i < assets.length; ++i) {
+            assertTrue(ledger.isRewardAsset(assets[i]));
+        }
+    }
+
+    function _installConversionConfiguration(IPoolManager manager) private {
+        // This launch test only installs the configuration selector. It never executes conversion.
+        BasketConversionFacet facet =
+            new BasketConversionFacet(address(swapFeeHook), address(v4Router), address(this), manager);
+        bytes4[] memory selectors = new bytes4[](1);
+        selectors[0] = IStaticsBasketConversion.basketConversionConfiguration.selector;
+        IDiamondCut.FacetCut[] memory cuts = new IDiamondCut.FacetCut[](1);
+        cuts[0] = IDiamondCut.FacetCut(address(facet), IDiamondCut.FacetCutAction.Add, selectors);
+        IDiamondCut(address(diamond)).diamondCut(cuts, address(0), "");
     }
 
     function testInvalidBatchSizesPreserveCreationAndLaunchProgress() public {

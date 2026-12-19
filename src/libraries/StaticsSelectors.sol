@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
+// ============================================================================
+//                              STATICS PROTOCOL
+//                         Markets that work for you.
+//                       https://staticsprotocol.com
+//                              EqualFi Labs
+// ============================================================================
 pragma solidity 0.8.33;
 
 import {IStaticsPublicHookPolicy} from "../interfaces/IStaticsPublicHookPolicy.sol";
@@ -16,10 +22,10 @@ import {IStaticsBasketStaging} from "../interfaces/IStaticsBasketStaging.sol";
 import {IStaticsBasketPreparation} from "../interfaces/IStaticsBasketPreparation.sol";
 import {IStaticsBasketSettlement} from "../interfaces/IStaticsBasketSettlement.sol";
 import {IStaticsBasketMarkets} from "../interfaces/IStaticsBasketMarkets.sol";
+import {IStaticsBasketConversion} from "../interfaces/IStaticsBasketConversion.sol";
 import {IStaticsBasketArbitrage} from "../interfaces/IStaticsBasketArbitrage.sol";
 import {IStaticsBasketAdmin} from "../interfaces/IStaticsBasketAdmin.sol";
-import {IStaticsBasketCollateral} from "../interfaces/IStaticsBasketCollateral.sol";
-import {IStaticsBasketRewards} from "../interfaces/IStaticsBasketRewards.sol";
+import {IStaticsBasketHolderRewards} from "../interfaces/IStaticsBasketHolderRewards.sol";
 import {IStaticsAggregatedBatchRewards} from "../interfaces/IStaticsAggregatedBatchRewards.sol";
 import {IStaticsBatchRewards} from "../interfaces/IStaticsBatchRewards.sol";
 import {IStaticsNonSwapRevenue} from "../interfaces/IStaticsNonSwapRevenue.sol";
@@ -60,6 +66,16 @@ import {StaticsDollarGatewayFacet} from "../dollar/periphery/facets/StaticsDolla
 import {IStaticsHookAdministration} from "../interfaces/IStaticsHookAdministration.sol";
 
 library StaticsSelectors {
+    function basketConversion() internal pure returns (bytes4[] memory selectors) {
+        selectors = new bytes4[](6);
+        selectors[0] = IStaticsBasketConversion.basketConversionConfiguration.selector;
+        selectors[1] = IStaticsBasketConversion.basketConversionMarket.selector;
+        selectors[2] = IStaticsBasketConversion.createBasketConversionMarket.selector;
+        selectors[3] = IStaticsBasketConversion.decommissionBasketConversionMarket.selector;
+        selectors[4] = IStaticsBasketConversion.mintBasketConversion.selector;
+        selectors[5] = IStaticsBasketConversion.prefundBasketConversion.selector;
+    }
+
     function publicHookPolicy() internal pure returns (bytes4[] memory selectors) {
         selectors = new bytes4[](2);
         selectors[0] = IStaticsPublicHookPolicy.installBasketHook.selector;
@@ -346,19 +362,15 @@ library StaticsSelectors {
     }
 
     function positionPortfolio() internal pure returns (bytes4[] memory selectors) {
-        selectors = new bytes4[](5);
+        selectors = new bytes4[](3);
         selectors[0] = IStaticsPositionPortfolio.positionPortfolioCounts.selector;
-        selectors[1] = IStaticsPositionPortfolio.basketIdsOfPosition.selector;
-        selectors[2] = IStaticsPositionPortfolio.loanIdsOfPosition.selector;
-        selectors[3] = IStaticsPositionPortfolio.riskSeriesIdsOfPosition.selector;
-        selectors[4] = IStaticsPositionPortfolio.morphoMarketIdsOfPosition.selector;
+        selectors[1] = IStaticsPositionPortfolio.riskSeriesIdsOfPosition.selector;
+        selectors[2] = IStaticsPositionPortfolio.morphoMarketIdsOfPosition.selector;
     }
 
     function phaseTwoPositionPortfolio() internal pure returns (bytes4[] memory selectors) {
-        selectors = new bytes4[](3);
+        selectors = new bytes4[](1);
         selectors[0] = IStaticsPositionPortfolio.positionPortfolioCounts.selector;
-        selectors[1] = IStaticsPositionPortfolio.basketIdsOfPosition.selector;
-        selectors[2] = IStaticsPositionPortfolio.loanIdsOfPosition.selector;
     }
 
     function phaseThreePositionPortfolio() internal pure returns (bytes4[] memory selectors) {
@@ -464,22 +476,18 @@ library StaticsSelectors {
     }
 
     function basketMint() internal pure returns (bytes4[] memory selectors) {
-        selectors = new bytes4[](5);
+        selectors = new bytes4[](3);
         selectors[0] = IStaticsBasket.mint.selector;
         selectors[1] = IStaticsBasket.quoteMint.selector;
-        selectors[2] = IStaticsBasketCollateral.createAndMintBasketCollateral.selector;
-        selectors[3] = IStaticsBasketCollateral.mintBasketCollateral.selector;
-        selectors[4] = IStaticsBasketLaunchModule.mintBasketLaunch.selector;
+        selectors[2] = IStaticsBasketLaunchModule.mintBasketLaunch.selector;
     }
 
     function basketRedemption() internal pure returns (bytes4[] memory selectors) {
-        selectors = new bytes4[](6);
+        selectors = new bytes4[](4);
         selectors[0] = IStaticsBasket.redeem.selector;
         selectors[1] = IStaticsBasket.quoteRedeem.selector;
-        selectors[2] = IStaticsBasketCollateral.redeemBasketCollateral.selector;
-        selectors[3] = IStaticsBasketImpairment.redeemImpaired.selector;
-        selectors[4] = IStaticsBasketImpairment.redeemImpairedBasketCollateral.selector;
-        selectors[5] = IStaticsBasketImpairment.quoteRedeemImpaired.selector;
+        selectors[2] = IStaticsBasketImpairment.redeemImpaired.selector;
+        selectors[3] = IStaticsBasketImpairment.quoteRedeemImpaired.selector;
     }
 
     function basketView() internal pure returns (bytes4[] memory selectors) {
@@ -493,20 +501,17 @@ library StaticsSelectors {
         selectors[6] = IStaticsBasketImpairment.isBasketAssetImpaired.selector;
     }
 
-    function basketCollateral() internal pure returns (bytes4[] memory selectors) {
-        selectors = new bytes4[](4);
-        selectors[0] = IStaticsBasketCollateral.createAndDepositBasketCollateral.selector;
-        selectors[1] = IStaticsBasketCollateral.depositBasketCollateral.selector;
-        selectors[2] = IStaticsBasketCollateral.withdrawBasketCollateral.selector;
-        selectors[3] = IStaticsBasketCollateral.basketCollateralPosition.selector;
-    }
-
-    function basketRewards() internal pure returns (bytes4[] memory selectors) {
-        selectors = new bytes4[](4);
-        selectors[0] = IStaticsBasketRewards.getBasketRewardAssets.selector;
-        selectors[1] = IStaticsBasketRewards.getBasketRewards.selector;
-        selectors[2] = IStaticsBasketRewards.claimBasketRewards.selector;
-        selectors[3] = IStaticsBasketRewards.basketRewardState.selector;
+    function basketHolderRewards() internal pure returns (bytes4[] memory selectors) {
+        selectors = new bytes4[](9);
+        selectors[0] = IStaticsBasketHolderRewards.fundBasketHolderRewards.selector;
+        selectors[1] = IStaticsBasketHolderRewards.basketHolderEarned.selector;
+        selectors[2] = IStaticsBasketHolderRewards.claimBasketHolderReward.selector;
+        selectors[3] = IStaticsBasketHolderRewards.claimBasketHolderRewardFor.selector;
+        selectors[4] = IStaticsBasketHolderRewards.claimForMany.selector;
+        selectors[5] = IStaticsBasketHolderRewards.basketHolderThirdPartyClaimsAllowed.selector;
+        selectors[6] = IStaticsBasketHolderRewards.setBasketHolderThirdPartyClaimsAllowed.selector;
+        selectors[7] = IStaticsBasketHolderRewards.basketHolderRewardReserve.selector;
+        selectors[8] = IStaticsBasketHolderRewards.syncBasketHolderRewardDust.selector;
     }
 
     function batchRewards() internal pure returns (bytes4[] memory selectors) {

@@ -51,14 +51,8 @@ contract BasketLiquidityDecommissionTest is CanonicalPoolTestBase {
             tickSpacing: configured.tickSpacing,
             hooks: IHooks(configured.hook)
         });
-        vm.startPrank(alice);
-        IERC20(basketToken).approve(address(diamond), 1 ether);
-        uint256 rewardPosition = basketCollateral.createAndDepositBasketCollateral(basketId, 1 ether, alice);
-        vm.stopPrank();
         vm.warp(block.timestamp + 25 hours);
         _seedAndSwap();
-        vm.prank(alice);
-        basketCollateral.withdrawBasketCollateral(rewardPosition, basketId, 1 ether, alice);
         vm.warp(block.timestamp + 1 hours);
     }
 

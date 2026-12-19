@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 
 import {IStaticsBasketLiquidity} from "../../src/interfaces/IStaticsBasketLiquidity.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
+import {IStaticsBasketHolderRewards} from "../../src/interfaces/IStaticsBasketHolderRewards.sol";
 import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
 import {IStaticsBasketStaging} from "../../src/interfaces/IStaticsBasketStaging.sol";
 import {IStaticsBasketPreparation} from "../../src/interfaces/IStaticsBasketPreparation.sol";
@@ -359,6 +360,20 @@ contract SelectorManifestTest is Test {
         _assertExact(StaticsSelectors.basketMarkets(), expected);
     }
 
+    function testBasketHolderRewardSelectorManifestIsExact() public pure {
+        bytes4[] memory expected = new bytes4[](9);
+        expected[0] = IStaticsBasketHolderRewards.fundBasketHolderRewards.selector;
+        expected[1] = IStaticsBasketHolderRewards.basketHolderEarned.selector;
+        expected[2] = IStaticsBasketHolderRewards.claimBasketHolderReward.selector;
+        expected[3] = IStaticsBasketHolderRewards.claimBasketHolderRewardFor.selector;
+        expected[4] = IStaticsBasketHolderRewards.claimForMany.selector;
+        expected[5] = IStaticsBasketHolderRewards.basketHolderThirdPartyClaimsAllowed.selector;
+        expected[6] = IStaticsBasketHolderRewards.setBasketHolderThirdPartyClaimsAllowed.selector;
+        expected[7] = IStaticsBasketHolderRewards.basketHolderRewardReserve.selector;
+        expected[8] = IStaticsBasketHolderRewards.syncBasketHolderRewardDust.selector;
+        _assertExact(StaticsSelectors.basketHolderRewards(), expected);
+    }
+
     function testGovernanceSelectorManifestIsExactAndCollisionFree() public pure {
         bytes4[] memory actual = StaticsSelectors.governance();
         bytes4[] memory expected = new bytes4[](19);
@@ -627,12 +642,10 @@ contract SelectorManifestTest is Test {
 
     function testPositionPortfolioSelectorManifestIsExactAndCollisionFree() public pure {
         bytes4[] memory actual = StaticsSelectors.positionPortfolio();
-        bytes4[] memory expected = new bytes4[](5);
+        bytes4[] memory expected = new bytes4[](3);
         expected[0] = IStaticsPositionPortfolio.positionPortfolioCounts.selector;
-        expected[1] = IStaticsPositionPortfolio.basketIdsOfPosition.selector;
-        expected[2] = IStaticsPositionPortfolio.loanIdsOfPosition.selector;
-        expected[3] = IStaticsPositionPortfolio.riskSeriesIdsOfPosition.selector;
-        expected[4] = IStaticsPositionPortfolio.morphoMarketIdsOfPosition.selector;
+        expected[1] = IStaticsPositionPortfolio.riskSeriesIdsOfPosition.selector;
+        expected[2] = IStaticsPositionPortfolio.morphoMarketIdsOfPosition.selector;
         assertEq(actual.length, expected.length);
         for (uint256 i; i < actual.length; ++i) {
             assertEq(actual[i], expected[i]);
@@ -675,6 +688,7 @@ contract SelectorManifestTest is Test {
             }
         }
         assertEq(admin[0], IStaticsMorpho.initializeMorphoIntegration.selector);
+        assertEq(admin[1], bytes4(keccak256("registerMorphoMarket((address,address,address,address,uint256),uint8)")));
         assertEq(actions[0], IStaticsMorpho.deployMorphoCollateral.selector);
         assertEq(settlement[2], IStaticsMorpho.recoverMorphoAccountToken.selector);
         assertEq(settlement[3], IStaticsMorpho.syncMorpho.selector);

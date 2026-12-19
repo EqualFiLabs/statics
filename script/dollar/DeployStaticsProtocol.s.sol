@@ -13,8 +13,7 @@ import {BasketMarketCreationFacet} from "../../src/facets/BasketMarketCreationFa
 import {BasketMintFacet} from "../../src/facets/BasketMintFacet.sol";
 import {BasketRedemptionFacet} from "../../src/facets/BasketRedemptionFacet.sol";
 import {BasketViewFacet} from "../../src/facets/BasketViewFacet.sol";
-import {BasketCollateralFacet} from "../../src/facets/BasketCollateralFacet.sol";
-import {BasketRewardsFacet} from "../../src/facets/BasketRewardsFacet.sol";
+import {BasketHolderRewardsFacet} from "../../src/facets/BasketHolderRewardsFacet.sol";
 import {BatchRewardsFacet} from "../../src/facets/BatchRewardsFacet.sol";
 import {SwapRewardFundingFacet} from "../../src/facets/SwapRewardFundingFacet.sol";
 import {PublicHookPolicyFacet} from "../../src/facets/PublicHookPolicyFacet.sol";
@@ -174,8 +173,7 @@ abstract contract DeployStaticsProtocol {
         parts.basketMint = address(new BasketMintFacet());
         parts.basketRedemption = address(new BasketRedemptionFacet());
         parts.basketView = address(new BasketViewFacet());
-        parts.basketCollateral = address(new BasketCollateralFacet());
-        parts.basketRewards = address(new BasketRewardsFacet());
+        parts.basketHolderRewards = address(new BasketHolderRewardsFacet());
         parts.basketLiquidityLifecycle = address(new BasketLiquidityLifecycleFacet());
         parts.lending = address(new LendingFacet());
         parts.flashLoan = address(new FlashLoanFacet());

@@ -12,7 +12,6 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IMorphoBlue, MorphoPosition} from "../interfaces/IMorphoBlue.sol";
 import {IStaticsMorpho} from "../interfaces/IStaticsMorpho.sol";
-import {LibBasketCollateral} from "../libraries/LibBasketCollateral.sol";
 import {LibCustody} from "../libraries/LibCustody.sol";
 import {LibGlobalRewards} from "../libraries/LibGlobalRewards.sol";
 import {LibMorpho} from "../libraries/LibMorpho.sol";
@@ -35,26 +34,14 @@ contract MorphoFacet is ReentrancyGuard {
         LibPosition.enforceAuthorized(positionId, msg.sender);
         LibMorpho.MarketConfig storage config = LibMorpho.requireActiveMarket(marketId_);
         LibMorpho.MorphoStorage storage ms = LibMorpho.requireInitialized();
-        uint256 available;
-        bytes32 custodyAccount;
-        if (config.kind == IStaticsMorpho.CollateralKind.Basket) {
-            LibBasketCollateral.PositionBasketCollateral storage collateral =
-                LibBasketCollateral.collateralStorage().positions[positionId][config.basketId];
-            available =
-                collateral.depositedShares - collateral.lockedShares - ms.basketCollateral[positionId][config.basketId];
-            custodyAccount = LibCustody.basketAccount(config.basketId);
-            ms.basketCollateral[positionId][config.basketId] += assets;
-        } else {
-            uint256 balance = LibGlobalRewards.rewardStorage().positions[positionId].balance;
-            available = balance - ms.staticsCollateral[positionId];
-            custodyAccount = LibCustody.stakingAccount();
-            ms.staticsCollateral[positionId] += assets;
-        }
+        uint256 balance = LibGlobalRewards.rewardStorage().positions[positionId].balance;
+        uint256 available = balance - ms.staticsCollateral[positionId];
         if (assets > available) revert InsufficientAvailableCollateral(assets, available);
+        ms.staticsCollateral[positionId] += assets;
         address account = LibMorpho.ensureAccount(positionId);
         LibMorpho.trackMarket(positionId, marketId_);
         ms.positions[positionId].positions[marketId_].trackedCollateral += assets;
-        LibCustody.release(custodyAccount, config.params.collateralToken, assets);
+        LibCustody.release(LibCustody.stakingAccount(), config.params.collateralToken, assets);
         IERC20(config.params.collateralToken).forceApprove(ms.morpho, assets);
         IMorphoBlue(ms.morpho).supplyCollateral(config.params, assets, account, "");
         IERC20(config.params.collateralToken).forceApprove(ms.morpho, 0);
@@ -77,8 +64,8 @@ contract MorphoFacet is ReentrancyGuard {
         uint256 received = IERC20(config.params.collateralToken).balanceOf(address(this)) - beforeBalance;
         if (received != assets) revert IncompatibleTokenTransfer(config.params.collateralToken, assets, received);
         tracked.trackedCollateral -= assets;
-        _decreaseSourceAllocation(ms, config, positionId, assets);
-        LibCustody.reserve(_custodyAccount(config), config.params.collateralToken, assets);
+        ms.staticsCollateral[positionId] -= assets;
+        LibCustody.reserve(LibCustody.stakingAccount(), config.params.collateralToken, assets);
         MorphoPosition memory actual = LibMorpho.actualPosition(positionId, marketId_);
         LibMorpho.syncDebtObligation(positionId, marketId_, actual.borrowShares);
         LibMorpho.deactivateIfEmpty(positionId, marketId_, actual);
@@ -136,28 +123,8 @@ contract MorphoFacet is ReentrancyGuard {
         emit IStaticsMorpho.MorphoRepaid(positionId, marketId_, assetsRepaid, sharesRepaid);
     }
 
-    function _decreaseSourceAllocation(
-        LibMorpho.MorphoStorage storage ms,
-        LibMorpho.MarketConfig storage config,
-        uint256 positionId,
-        uint256 amount
-    ) private {
-        if (config.kind == IStaticsMorpho.CollateralKind.Basket) {
-            ms.basketCollateral[positionId][config.basketId] -= amount;
-        } else {
-            ms.staticsCollateral[positionId] -= amount;
-        }
-    }
-
     function _pushExactUnreserved(address token, address receiver, uint256 amount) private {
         (uint256 spent, uint256 received) = LibCustody.pushUnreserved(token, receiver, amount, amount);
         if (spent != amount || received != amount) revert IncompatibleTokenTransfer(token, amount, received);
-    }
-
-    function _custodyAccount(LibMorpho.MarketConfig storage config) private view returns (bytes32) {
-        if (config.kind == IStaticsMorpho.CollateralKind.Basket) {
-            return LibCustody.basketAccount(config.basketId);
-        }
-        return LibCustody.stakingAccount();
     }
 }

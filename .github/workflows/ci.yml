@@ -54,9 +54,7 @@ jobs:
           .slither-venv/bin/pip install slither-analyzer==0.11.6
           .slither-venv/bin/slither --version
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
-        with:
-          version: nightly-bdd1162b2c24814d2424ffad4f8c587827f1a6ab
+        uses: ./.github/actions/setup-foundry
       - name: Test baseline tooling
         run: python test/scripts/test_slither_baseline.py
       - name: Check reviewed baseline
@@ -123,9 +121,7 @@ jobs:
           .halmos-venv/bin/pip install halmos==0.3.3
           .halmos-venv/bin/halmos --version
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
-        with:
-          version: nightly-bdd1162b2c24814d2424ffad4f8c587827f1a6ab
+        uses: ./.github/actions/setup-foundry
       - name: Prove ${{ matrix.target }} invariants
         env:
           HALMOS_BIN: ${{ github.workspace }}/.halmos-venv/bin/halmos
@@ -176,9 +172,7 @@ jobs:
           git -C verification/morpho/vendor/morpho-blue-irm submodule update --init --depth=1 \
             lib/morpho-blue
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
-        with:
-          version: nightly-bdd1162b2c24814d2424ffad4f8c587827f1a6ab
+        uses: ./.github/actions/setup-foundry
       - name: Test reusable deployment
         run: forge test --root verification/morpho --match-path test/DeployMorphoTestnet.t.sol -vv
 
@@ -211,9 +205,7 @@ jobs:
             lib/solmate \
             lib/openzeppelin-contracts
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
-        with:
-          version: nightly-bdd1162b2c24814d2424ffad4f8c587827f1a6ab
+        uses: ./.github/actions/setup-foundry
       - name: Check formatting of changed Solidity files
         shell: bash
         run: |
@@ -238,7 +230,15 @@ jobs:
       - name: Check diff whitespace
         run: git diff --check
       - name: Test fork rehearsal evidence guards
-        run: python3 -m unittest discover -s test/rehearsal -v
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/rehearsal-venv"
+          "$RUNNER_TEMP/rehearsal-venv/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: pycryptodome==3.23.0
+          "$RUNNER_TEMP/rehearsal-venv/bin/python" -m unittest discover -s test/rehearsal -v
+      - name: Check repository independence
+        run: python3 test/scripts/test_repository_independence.py
+      - name: Test conversion evidence gate
+        run: python3 -m unittest discover -s scripts/basket-conversion -v
 
   solidity:
     name: Solidity / test
@@ -269,9 +269,7 @@ jobs:
             lib/solmate \
             lib/openzeppelin-contracts
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
-        with:
-          version: nightly-bdd1162b2c24814d2424ffad4f8c587827f1a6ab
+        uses: ./.github/actions/setup-foundry
       - name: Build
         run: forge build
       - name: Normalize V4 deployment artifacts
