@@ -91,8 +91,7 @@ library LibBasketHolderRewards {
         view
         returns (bool)
     {
-        return ledger.isRewardAsset(asset) && canFundSupportedAsset(basketId, asset)
-            && ledger.canAccrueReserved(asset, amount);
+        return ledger.canAccrueReserved(asset, amount) && canFundSupportedAsset(basketId, asset);
     }
 
     function _accrueReserved(

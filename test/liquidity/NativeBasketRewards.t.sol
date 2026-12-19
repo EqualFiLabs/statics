@@ -10,7 +10,9 @@ import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
 import {IStaticsBasketMarkets} from "../../src/interfaces/IStaticsBasketMarkets.sol";
+import {IStaticsBasketRewardLedger} from "../../src/interfaces/IStaticsBasketRewardLedger.sol";
 import {IStaticsBasketSettlement} from "../../src/interfaces/IStaticsBasketSettlement.sol";
+import {IStaticsBasketToken} from "../../src/interfaces/IStaticsBasketToken.sol";
 import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.sol";
 import {IStaticsProtocolRevenue} from "../../src/interfaces/IStaticsProtocolRevenue.sol";
 import {IStaticsSwapFeeHook} from "../../src/interfaces/IStaticsSwapFeeHook.sol";
@@ -175,7 +177,16 @@ contract NativeBasketRewardsTest is CanonicalPoolTestBase {
     function testNativeFeesStillFallBackWhenBasketHasNoWeth() public {
         NativeMarket memory market = _createNativeMarket(false, true);
         assertTrue(IStaticsProtocolRevenue(address(diamond)).canAccrueBasketRewards(market.key.toId()));
+        address token = baskets.basket(market.basketId).token;
+        address ledger = address(IStaticsBasketToken(token).rewardLedger());
+        address weth = address(wrappedNative);
+        vm.expectCall(ledger, abi.encodeCall(IStaticsBasketRewardLedger.isRewardAsset, (weth)), 0);
         _assertNativeBasketFallback(market.key);
+
+        IStaticsBasketImpairment(address(diamond)).markBasketAssetImpaired(market.basketId, address(assetA));
+        assertFalse(
+            IStaticsBasketSettlement(address(diamond)).canAccrueBasketCurrencyRewards(market.key.toId(), weth, 1)
+        );
     }
 
     function testNativeFeesStillFallBackBeforeHolderEligibility() public {
