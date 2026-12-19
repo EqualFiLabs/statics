@@ -1,0 +1,20 @@
+# Separate environment for Halmos, CPython 3.12
+certifi==2026.7.22
+charset-normalizer==3.5.1
+eth-hash==0.8.0
+halmos==0.3.3
+idna==3.19
+markdown-it-py==4.2.0
+mdurl==0.1.2
+psutil==7.2.2
+Pygments==2.21.0
+python-dotenv==1.2.3
+requests==2.34.2
+rich==14.0.0
+safe-pysha3==1.0.5
+sortedcontainers==2.4.0
+toml==0.10.2
+urllib3==2.7.0
+xxhash==4.0.1
+yices-solver==2.6.4.post23
+z3-solver==4.12.6.0

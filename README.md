@@ -180,12 +180,15 @@ statics/
 
 ## Prerequisites
 
-- [Foundry](https://book.getfoundry.rs/getting-started/installation) (`forge`, `cast`, `anvil`)
+- [Foundry](https://book.getfoundry.rs/getting-started/installation) (`forge`, `cast`, `anvil`) at the [repository pin](.foundry-version)
 - Node.js and npm for the TypeScript SDK
 - Solidity `0.8.33` for Statics production sources
 - Cancun-compatible EVM support; the v4 `PositionManager` dependency uses its pinned Solidity `0.8.26` compiler profile
 
 ---
+
+For the [BasketToken wallet verification suite](verification/wallet/README.md),
+follow its dedicated setup and replay instructions.
 
 ## Setup
 

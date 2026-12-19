@@ -1,0 +1,23 @@
+# Local Certora CLI and standalone accounting model, CPython 3.10
+bracex==3.1
+certifi==2026.10.23
+charset-normalizer==3.5.2
+click==8.5.0
+idna==3.20
+Jinja2==3.1.6
+json5==0.17.3
+markdown-it-py==4.2.0
+MarkupSafe==3.0.4
+mdurl==0.1.2
+pycryptodome==4.1.0
+Pygments==2.21.0
+requests==2.34.2
+rich==15.0.0
+sly==0.5
+StrEnum==0.4.15
+tabulate==0.10.0
+tqdm==4.70.1
+typing_extensions==4.16.0
+urllib3==2.8.0
+wcmatch==11.1
+z3-solver==4.16.0.0
