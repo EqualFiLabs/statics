@@ -11,6 +11,7 @@ STAGED = "createBasketStaged(" + BASKET + "," + LAUNCH + ",uint256[],uint256,byt
 CONTINUE = "continueBasketLaunch(uint256," + LAUNCH + ",uint256[],uint256,uint256)"
 FINALIZE = "createBasketPrepared(" + BASKET + "," + LAUNCH + ",uint256[],uint256,bytes32)"
 RUN = "run(" + KEY + ",uint256,int256,bool,uint160)"
+BASKET_PENDING_DISTRIBUTION = "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256,uint256))"
 MARKET = "(address,address,uint24,int24,uint160,uint256,uint256,bool)"
 QUOTE = "quotePool(" + GENERAL + ")(((address,address,uint24,int24,address),bytes32,uint160,uint256,uint256,uint256,bytes32))"
 
@@ -444,7 +445,7 @@ class PhaseTwo(Rehearsal):
         require(all(int(amount) > 0 for amount in global_earned), "global basket rewards missing")
         for index, (token, basket_id, suffix) in enumerate(zip(tokens, basket_ids, ["first", "second"])):
             pending = list(map(int, self.scalar(key[4],
-                "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256))", pool_id, token)))
+                BASKET_PENDING_DISTRIBUTION, pool_id, token)))
             require(pending[0] > 0, "basket-holder fee missing")
             other = self.holder_reserve(basket_ids[1 - index], tokens[1 - index])
             before = self.holder_reserve(basket_id, token)
@@ -684,7 +685,7 @@ class PhaseTwo(Rehearsal):
         currency = token
         pending_pol = lambda: int(self.scalar(key[4], "pendingProtocolPol(bytes32,address)(uint256)", pool_id, currency))
         treasury = lambda: int(self.scalar(key[4],
-            "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256))", pool_id, currency)[3])
+            BASKET_PENDING_DISTRIBUTION, pool_id, currency)[3])
         require(pending_pol() == 0 and treasury() > 0, "inactive POL fee routing drift")
         old_treasury = treasury()
         fee = 10**15

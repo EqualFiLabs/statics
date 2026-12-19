@@ -64,14 +64,6 @@ contract StaticsBasketHook is BaseHook, IStaticsBasketHook, IUnlockCallback {
         uint16 treasuryShareBps;
     }
 
-    struct FeeDistribution {
-        uint256 basketStaker;
-        uint256 staticsStaker;
-        uint256 creator;
-        uint256 treasury;
-        uint256 holderTreasuryFallback;
-    }
-
     event PoolRegistered(
         PoolId indexed poolId, Currency indexed currency0, Currency indexed currency1, PoolKind kind, address creator
     );

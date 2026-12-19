@@ -392,6 +392,26 @@ contract StaticsSwapFeeHookTest is Test, Deployers {
         assertEq(diamond.basketStakerFees(input), 0);
     }
 
+    function testGeneralHookPendingAndSettlementKeepFourWordAbi() public {
+        diamond.setStakersEligible(false);
+        swap(key, true, -int256(0.001 ether), "");
+        Currency currency = key.currency0;
+        IStaticsSwapFeeHook generalHook = IStaticsSwapFeeHook(address(hook));
+        IStaticsSwapFeeHook.FeeDistribution memory pending = generalHook.pendingFeeDistribution(poolId, currency);
+        assertGt(pending.creator, 0);
+        assertGt(pending.treasury, 0);
+        (bool pendingOk, bytes memory pendingData) =
+            address(hook).staticcall(abi.encodeCall(IStaticsSwapFeeHook.pendingFeeDistribution, (poolId, currency)));
+        assertTrue(pendingOk);
+        assertEq(pendingData, abi.encode(pending));
+
+        vm.prank(address(diamond));
+        (bool settlementOk, bytes memory settlementData) = address(hook)
+            .call(abi.encodeCall(IStaticsSwapFeeHook.settleFeeDistribution, (key, currency, address(diamond))));
+        assertTrue(settlementOk);
+        assertEq(settlementData, pendingData);
+    }
+
     function testGeneralPoolNeverAccruesBasketStakerShare() public {
         diamond.setBasketEligible(true);
         swap(key, true, -int256(0.001 ether), "");

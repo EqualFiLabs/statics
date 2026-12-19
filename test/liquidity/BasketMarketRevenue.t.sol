@@ -8,6 +8,7 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
+import {IStaticsBasketHook} from "../../src/interfaces/IStaticsBasketHook.sol";
 import {IStaticsBasketMarkets} from "../../src/interfaces/IStaticsBasketMarkets.sol";
 import {IStaticsBasketPreparation} from "../../src/interfaces/IStaticsBasketPreparation.sol";
 import {IStaticsBasketSettlement} from "../../src/interfaces/IStaticsBasketSettlement.sol";
@@ -15,6 +16,7 @@ import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.
 import {IStaticsProtocolRevenue} from "../../src/interfaces/IStaticsProtocolRevenue.sol";
 import {IStaticsSwapFeeHook} from "../../src/interfaces/IStaticsSwapFeeHook.sol";
 import {ProtocolRevenueFacet} from "../../src/facets/ProtocolRevenueFacet.sol";
+import {StaticsBasketHook} from "../../src/liquidity/StaticsBasketHook.sol";
 import {ProtocolPolFacet} from "../../src/facets/ProtocolPolFacet.sol";
 import {CanonicalPoolTestBase} from "../helpers/CanonicalPoolTestBase.sol";
 
@@ -26,7 +28,7 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
     uint256 private constant ACTIVATION_FEE = 0.025 ether;
     IStaticsProtocolPools private pools;
     IStaticsProtocolRevenue private revenue;
-    IStaticsSwapFeeHook private hook;
+    StaticsBasketHook private hook;
     address[2] private tokens;
     PoolKey private key;
     PoolId private poolId;
@@ -36,7 +38,7 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
         super.setUp();
         pools = IStaticsProtocolPools(address(diamond));
         revenue = IStaticsProtocolRevenue(address(diamond));
-        hook = IStaticsSwapFeeHook(address(_localBasketHook));
+        hook = _localBasketHook;
         vm.deal(bob, 100 ether);
         vm.deal(creator, 100 ether);
         pools.setPoolCreationFee(1 ether);
@@ -108,13 +110,14 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
     }
 
     function testEachBasketEligibilityFallsBackIndependentlyWithAndWithoutPol() public {
+        pools.setProtocolPoolMaintenanceConfig(IStaticsProtocolPools.ProtocolPoolMaintenanceConfig(500));
         for (uint256 flags; flags < 8; ++flags) {
             uint256 snapshot = vm.snapshotState();
             _market(true, flags);
             _fourSwaps();
             for (uint256 i; i < 2; ++i) {
                 Currency currency = Currency.wrap(tokens[i]);
-                IStaticsSwapFeeHook.FeeDistribution memory pending = hook.pendingFeeDistribution(poolId, currency);
+                IStaticsBasketHook.FeeDistribution memory pending = hook.pendingFeeDistribution(poolId, currency);
                 bool eligible = flags & (1 << i) != 0;
                 bool pol = flags & 4 != 0;
                 assertEq(pending.basketStaker > 0, eligible);
@@ -129,13 +132,36 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
                 assertApproxEqAbs(pending.creator, charged * 500 / 10_000, 4);
                 assertApproxEqAbs(pending.basketStaker, eligible ? charged * 3000 / 10_000 : 0, 4);
                 assertApproxEqAbs(hook.pendingProtocolPol(poolId, currency), pol ? charged * 1500 / 10_000 : 0, 8);
+                if (flags == 0 && i == 0) _assertBasketHookSettlementAbi(currency, pending);
                 uint256 otherReserve = holderRewards.basketHolderRewardReserve(1 - i, tokens[1 - i]);
-                pools.settleProtocolPoolRevenue(poolId, tokens[i]);
+                _settleAndCheckTip(currency, pending);
                 assertEq(holderRewards.basketHolderRewardReserve(i, tokens[i]), pending.basketStaker);
                 assertEq(holderRewards.basketHolderRewardReserve(1 - i, tokens[1 - i]), otherReserve);
             }
             assertTrue(vm.revertToStateAndDelete(snapshot));
         }
+    }
+
+    function _assertBasketHookSettlementAbi(Currency currency, IStaticsBasketHook.FeeDistribution memory pending)
+        private
+    {
+        assertGt(pending.holderTreasuryFallback, 0);
+        assertGt(pending.treasury, pending.holderTreasuryFallback);
+        IStaticsBasketHook basketHook = IStaticsBasketHook(address(hook));
+        assertEq(abi.encode(basketHook.pendingFeeDistribution(poolId, currency)), abi.encode(pending));
+
+        uint256 snapshot = vm.snapshotState();
+        // Check the hook return values before Diamond accounting, then restore the pending claims.
+        vm.prank(address(diamond));
+        (IStaticsSwapFeeHook.FeeDistribution memory settled, uint256 fallbackAmount) =
+            basketHook.settleFeeDistribution(key, currency, address(diamond));
+        assertEq(abi.encode(settled, fallbackAmount), abi.encode(pending));
+        assertTrue(vm.revertToStateAndDelete(snapshot));
+    }
+
+    function _settleAndCheckTip(Currency currency, IStaticsBasketHook.FeeDistribution memory pending) private {
+        (, uint256 tip) = pools.settleProtocolPoolRevenue(poolId, Currency.unwrap(currency));
+        assertEq(tip, (pending.treasury - pending.holderTreasuryFallback) * 500 / 10_000);
     }
 
     function testPoolCreatorControlsPaidActivationInsteadOfEitherBasketCreator() public {
@@ -276,7 +302,7 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
         uint256[] memory earnedGlobal = globalRewards.pendingRewards(globalPosition, _rewardAssets());
         for (uint256 i; i < 2; ++i) {
             Currency currency = Currency.wrap(tokens[i]);
-            IStaticsSwapFeeHook.FeeDistribution memory pending = hook.pendingFeeDistribution(poolId, currency);
+            IStaticsBasketHook.FeeDistribution memory pending = hook.pendingFeeDistribution(poolId, currency);
             uint256 global = hook.pendingStakerRewards(currency);
             assertGt(pending.basketStaker, 0);
             assertGt(global, 0);
