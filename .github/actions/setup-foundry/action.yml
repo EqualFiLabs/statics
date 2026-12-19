@@ -1,0 +1,18 @@
+name: Install Statics Foundry
+description: Use the same stable Foundry release for builds, tests and verification.
+runs:
+  using: composite
+  steps:
+    - id: release
+      shell: bash
+      run: |
+        version=$(cat .foundry-version)
+        [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+    - uses: foundry-rs/foundry-toolchain@v1
+      with:
+        version: ${{ steps.release.outputs.version }}
+    - shell: bash
+      run: |
+        forge --version
+        test "v$(forge --version | awk 'NR == 1 {print $3}')" = "$(cat .foundry-version)"

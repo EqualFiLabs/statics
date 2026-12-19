@@ -54,10 +54,7 @@ jobs:
           .slither-venv/bin/pip install slither-analyzer==0.11.6
           .slither-venv/bin/slither --version
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
-        with:
-          # Includes foundry-rs/foundry#17177 for bounded arithmetic linting.
-          version: v1.9.0
+        uses: ./.github/actions/setup-foundry
       - name: Test baseline tooling
         run: python test/scripts/test_slither_baseline.py
       - name: Check reviewed baseline
@@ -124,9 +121,7 @@ jobs:
           .halmos-venv/bin/pip install halmos==0.3.3
           .halmos-venv/bin/halmos --version
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
-        with:
-          version: nightly-bdd1162b2c24814d2424ffad4f8c587827f1a6ab
+        uses: ./.github/actions/setup-foundry
       - name: Prove ${{ matrix.target }} invariants
         env:
           HALMOS_BIN: ${{ github.workspace }}/.halmos-venv/bin/halmos
@@ -177,9 +172,7 @@ jobs:
           git -C verification/morpho/vendor/morpho-blue-irm submodule update --init --depth=1 \
             lib/morpho-blue
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
-        with:
-          version: nightly-bdd1162b2c24814d2424ffad4f8c587827f1a6ab
+        uses: ./.github/actions/setup-foundry
       - name: Test reusable deployment
         run: forge test --root verification/morpho --match-path test/DeployMorphoTestnet.t.sol -vv
 
@@ -212,9 +205,7 @@ jobs:
             lib/solmate \
             lib/openzeppelin-contracts
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
-        with:
-          version: nightly-bdd1162b2c24814d2424ffad4f8c587827f1a6ab
+        uses: ./.github/actions/setup-foundry
       - name: Check formatting of changed Solidity files
         shell: bash
         run: |
@@ -278,10 +269,7 @@ jobs:
             lib/solmate \
             lib/openzeppelin-contracts
       - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
-        with:
-          # Includes foundry-rs/foundry#17177 for bounded arithmetic linting.
-          version: v1.9.0
+        uses: ./.github/actions/setup-foundry
       - name: Build
         run: forge build
       - name: Normalize V4 deployment artifacts
