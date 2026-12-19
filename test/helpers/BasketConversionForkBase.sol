@@ -23,6 +23,7 @@ import {SqrtPriceMath} from "@uniswap/v4-core/src/libraries/SqrtPriceMath.sol";
 import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {IStaticsBasketMarkets} from "../../src/interfaces/IStaticsBasketMarkets.sol";
+import {IStaticsBasketToken} from "../../src/interfaces/IStaticsBasketToken.sol";
 import {IStaticsRangeGauge} from "../../src/interfaces/IStaticsRangeGauge.sol";
 import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
 import {StaticsSelectors} from "../../src/libraries/StaticsSelectors.sol";
@@ -106,10 +107,14 @@ abstract contract BasketConversionForkBase is BasketConversionTestBase {
     }
 
     function _fixture(uint256 count) internal returns (Fixture memory f) {
+        return _fixture(count, count == 4);
+    }
+
+    function _fixture(uint256 count, bool includeQuote) internal returns (Fixture memory f) {
         string memory config = vm.readFile("test/fixtures/basket-conversion/routes-16.json");
         address[] memory assets = new address[](count);
         for (uint256 i; i < count; ++i) {
-            assets[i] = count == 4 && i == 3
+            assets[i] = includeQuote && i == count - 1
                 ? USDG
                 : vm.parseJsonAddress(config, string.concat(".routes[", vm.toString(i), "].token"));
         }
@@ -141,7 +146,10 @@ abstract contract BasketConversionForkBase is BasketConversionTestBase {
         BasketConversionRoute[] memory direct = f.routes;
         f.routes = new BasketConversionRoute[](assets.length);
         for (uint256 i; i < assets.length; ++i) {
-            require(assets[i] != USDG, "deep fixture has no zero-hop constituent");
+            if (assets[i] == USDG) {
+                f.routes[i] = direct[i];
+                continue;
+            }
             uint256 first = assets[i] == assets[0] ? 1 : 0;
             address bridgeA = address(new MockERC20("Route bridge A", "RBA", 18));
             address bridgeB = address(new MockERC20("Route bridge B", "RBB", 18));
@@ -284,7 +292,7 @@ abstract contract BasketConversionForkBase is BasketConversionTestBase {
             : SqrtPriceMath.getAmount1Delta(
                 TickMath.getSqrtPriceAtTick(TickMath.minUsableTick(10)), sqrtPrice, 1_010_000_000_000_000, true
             );
-        uint256 available = IERC20(f.token).balanceOf(alice);
+        uint256 available = IStaticsBasketToken(f.token).spendableBalanceOf(alice);
         if (required > available) {
             vm.prank(alice);
             conversionZap.buy(f.poolId, required - available + 1 ether, alice, _request(f, true, false));

@@ -242,11 +242,80 @@ class ProductionPreflightInputTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 preflight._assert_swap_event(no_value, self.general_pool_id, "general-swap")
 
+    def _wallet_ledger_fixture(self, preflight):
+        release_spec = importlib.util.spec_from_file_location(
+            "release_gate", p.ROOT / "scripts/public-hooks/release.py")
+        release_gate = importlib.util.module_from_spec(release_spec)
+        release_spec.loader.exec_module(release_gate)
+        preflight.release_gate = release_gate
+
+        ledger = "0x" + "66" * 20
+        assets = ["0x" + "bb" * 20, "0x" + "cc" * 20]
+        adapters = ["0x" + byte * 20 for byte in ("ab", "bc", "cd")]
+        basket_view = "basket(uint256)((address,address,uint8,address[],uint256[],(uint256,uint256)[],(uint256,uint256)[],uint16,uint16,uint16,uint16,uint16,uint40))"
+        calls = {
+            (self.basket_token, "rewardLedger()(address)"): ledger,
+            (self.diamond, basket_view, 7): (self.owner, self.basket_token, 1, assets),
+            (self.diamond, "basketConversionConfiguration()((address,address,address,address))"):
+                (*adapters, self.basket_hook),
+            **{(ledger, "isExcluded(address)(bool)", account): True
+               for account in (self.diamond, self.pool_manager, *adapters)},
+            **{(ledger, "isRewardAsset(address)(bool)", asset): True
+               for asset in (*assets, self.basket_token)},
+        }
+        domain = "0x" + p.keccak(b"statics.basket.wallet-rewards.v1").hex()
+        terms = p.command(
+            "cast", "abi-encode", "f(bytes32,uint256,uint256,uint8,address,address,address[],address[3])",
+            domain, "86400", "3600", "25", self.diamond, self.pool_manager, p.abi(assets), p.abi(adapters))
+        runtime_words = [self.diamond, self.pool_manager, self.basket_token,
+                         release_gate.keccak(bytes.fromhex(terms[2:]))]
+        artifact = {
+            "immutableNames": dict(enumerate(("protocol", "poolManager", "basketToken", "rewardTermsHash"))),
+            "deployedBytecode": {
+                "object": "0x60" + "00" * 128,
+                "immutableReferences": {key: [{"start": 1 + key * 32, "length": 32}]
+                                        for key in range(4)},
+            },
+        }
+
+        def rpc(method, args):
+            self.assertEqual((method, args), ("eth_getCode", [ledger, "latest"]))
+            return "0x60" + "".join(word[2:].zfill(64) for word in runtime_words)
+
+        preflight.call = lambda *args: [calls[args]]
+        preflight.rpc = rpc
+        preflight._release_artifact = {"StaticsBasketRewardLedger": artifact}.__getitem__
+        return calls, runtime_words, ledger, assets, adapters
+
+    def test_wallet_ledger_rejects_immutable_exclusion_and_reward_asset_drift(self):
+        preflight = p.Preflight.__new__(p.Preflight)
+        preflight.candidate = self.candidate
+        calls, runtime_words, ledger, assets, adapters = self._wallet_ledger_fixture(preflight)
+        preflight._assert_reward_ledger(self.basket_token, 7)
+        for index, expected in enumerate(runtime_words):
+            with self.subTest(immutable=index):
+                runtime_words[index] = p.ZERO
+                with self.assertRaisesRegex(ValueError, "immutable binding differs"):
+                    preflight._assert_reward_ledger(self.basket_token, 7)
+                runtime_words[index] = expected
+        for signature, addresses, message in (
+            ("isExcluded(address)(bool)", (self.diamond, self.pool_manager, *adapters),
+             "wallet reward custody exclusion drift"),
+            ("isRewardAsset(address)(bool)", (*assets, self.basket_token), "wallet reward asset set drift"),
+        ):
+            for address in addresses:
+                with self.subTest(signature=signature, address=address):
+                    calls[(ledger, signature, address)] = False
+                    with self.assertRaisesRegex(ValueError, message):
+                        preflight._assert_reward_ledger(self.basket_token, 7)
+                    calls[(ledger, signature, address)] = True
+
     def test_lifecycle_receipts_thread_exact_pool_preparation_basket_and_token(self):
         preflight = p.Preflight.__new__(p.Preflight)
         preflight.candidate = self.candidate
         preflight.smoke_entities = self._smoke()["entities"]
         preflight.lifecycle_step = 0
+        self._wallet_ledger_fixture(preflight)
 
         def address_word(value):
             return p.uint_word(int(value, 16))

@@ -11,7 +11,10 @@ import tempfile
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
-IPFS_NAMES = ("StaticsBasketHook", "StaticsBasketTokenFactory", "StaticsBasketToken")
+IPFS_NAMES = (
+    "StaticsBasketHook", "StaticsBasketTokenFactory", "StaticsBasketToken",
+    "StaticsBasketRewardLedgerDeployer", "StaticsBasketRewardLedger",
+)
 REQUIRED_PHASE_TWO_GAS_CASES = {
     "upgrade-cut", "max-basket-prepare", "max-basket-finalize",
     "max-basket-mint", "max-basket-redeem", "max-basket-pol-close", "max-basket-unwind",
@@ -99,7 +102,8 @@ def metadata_ipfs(code):
 
 def enforce_ipfs_metadata(settings, creation, runtime):
     # Factory auxiliary creation code may follow its own metadata trailer.
-    if (settings.get("metadata", {}).get("bytecodeHash") != "ipfs"
+    metadata = settings.get("metadata", {})
+    if (metadata.get("bytecodeHash") != "ipfs" or not metadata.get("appendCBOR", True)
             or not metadata_ipfs(runtime) or runtime not in creation):
         raise ValueError("missing IPFS metadata in deployment payload")
 
@@ -111,11 +115,14 @@ def check_runtime(artifact, actual):
     if len(template) != len(deployed):
         raise ValueError("dry-run runtime length differs from frozen artifact")
     values = {}
+    executable_length = len(template) - 53 if metadata_ipfs(template) else len(template)
+    if metadata_ipfs(template) and not metadata_ipfs(deployed):
+        raise ValueError("dry-run runtime is missing its IPFS CBOR trailer")
     for key, references in artifact["deployedBytecode"].get("immutableReferences", {}).items():
         found = set()
         for ref in references:
             start, length = ref["start"], ref["length"]
-            if start < 0 or length <= 0 or start + length > len(template):
+            if start < 0 or length <= 0 or start + length > executable_length:
                 raise ValueError("invalid compiler immutable reference")
             found.add(bytes(deployed[start:start + length]).hex())
             deployed[start:start + length] = template[start:start + length]
@@ -134,6 +141,21 @@ def json_object(value):
 def enforce_embedded_token(factory_runtime, token_creation):
     if not token_creation or token_creation not in factory_runtime:
         raise ValueError("token factory runtime does not embed frozen restricted-token creation code")
+
+
+def enforce_embedded_wallet_rewards(factory_creation, deployer_creation, deployer_runtime, ledger_creation):
+    if not deployer_creation or deployer_creation not in factory_creation:
+        raise ValueError("token factory initcode does not embed the frozen ledger deployer")
+    if not ledger_creation or ledger_creation not in deployer_runtime:
+        raise ValueError("ledger deployer runtime does not embed frozen wallet ledger creation code")
+
+
+def check_named_immutables(artifact, values, expected):
+    names = artifact["immutableNames"]
+    actual = {names[key]: value.lower() for key, value in values.items()}
+    wanted = {name: "0x" + value[2:].lower().zfill(64) for name, value in expected.items()}
+    if len(actual) != len(values) or actual != wanted:
+        raise ValueError("immutable binding differs from the verified constructor roles")
 
 
 def check_dry_run(report, artifacts, destination, commit):
@@ -183,7 +205,48 @@ def check_dry_run(report, artifacts, destination, commit):
         raise ValueError("incomplete Phase 1/2 selector simulation")
     enforce_embedded_token(hexbytes(checked["StaticsBasketTokenFactory"]["runtime"]),
                            hexbytes(frozen["StaticsBasketToken"]["bytecode"]["object"]))
+    _check_wallet_reward_deployments(frozen, checked, report["diamond"])
     return {"contracts": checked, "facetCount": len(facet_addresses), "selectorCount": len(selectors)}
+
+
+def _check_wallet_reward_deployments(frozen, checked, diamond):
+    factory = checked["StaticsBasketTokenFactory"]
+    token = checked["StaticsBasketToken"]
+    deployer = checked["StaticsBasketRewardLedgerDeployer"]
+    ledger = checked["StaticsBasketRewardLedger"]
+    create = lambda name: hexbytes(frozen[name]["bytecode"]["object"])
+    enforce_embedded_wallet_rewards(
+        create("StaticsBasketTokenFactory"), create("StaticsBasketRewardLedgerDeployer"),
+        hexbytes(deployer["runtime"]), create("StaticsBasketRewardLedger"),
+    )
+    args = hexbytes(factory["constructorArgs"])
+    if len(args) != 64 or "0x" + args[12:32].hex() != diamond.lower():
+        raise ValueError("token factory constructor differs from the simulated Diamond")
+    manager = "0x" + args[44:64].hex()
+    if hexbytes(deployer["constructorArgs"]) != args:
+        raise ValueError("reward deployer constructor differs from the token factory")
+    check_named_immutables(frozen["StaticsBasketRewardLedgerDeployer"], deployer["immutableValues"],
+                           dict(protocol=diamond, poolManager=manager, tokenFactory=factory["address"]))
+    check_named_immutables(frozen["StaticsBasketTokenFactory"], factory["immutableValues"],
+                           dict(staticsDiamond=diamond, poolManager=manager,
+                                tokenCreationCodeHash=keccak(create("StaticsBasketToken")),
+                                rewardLedgerDeployer=deployer["address"]))
+    ledger_args = hexbytes(ledger["constructorArgs"])
+    if len(ledger_args) < 8 * 32 or ledger_args[:64] != args or "0x" + ledger_args[76:96].hex() != token["address"].lower():
+        raise ValueError("wallet ledger constructor differs from the simulated basket")
+    # The dry run executes the Phase 2 cut without conversion and commits three zero adapter addresses.
+    if int.from_bytes(ledger_args[96:128], "big") != 224 or any(ledger_args[128:224]):
+        raise ValueError("wallet ledger constructor exclusions differ from the simulated cut")
+    constituents = int.from_bytes(ledger_args[224:256], "big")
+    if not 1 <= constituents <= 16 or len(ledger_args) != 256 + constituents * 32:
+        raise ValueError("wallet ledger constructor constituent count differs")
+    domain = hexbytes(keccak(b"statics.basket.wallet-rewards.v1"))
+    term_words = [domain, *(n.to_bytes(32, "big") for n in (86400, 3600, 25))]
+    term_words += [args[:32], args[32:], (320).to_bytes(32, "big"), ledger_args[128:224], ledger_args[224:]]
+    commitment = keccak(b"".join(term_words))
+    check_named_immutables(frozen["StaticsBasketRewardLedger"], ledger["immutableValues"],
+                           dict(protocol=diamond, poolManager=manager, basketToken=token["address"],
+                                rewardTermsHash=commitment))
 
 
 def simulate(destination, artifacts, commit):
@@ -440,6 +503,7 @@ def freeze(destination, extra_roots=(), extra_names=(), qualification=None):
     build = destination / "build"
     roots = ["src/facets", "src/position/PositionNFTFacet.sol", "src/diamond/StaticsInterfaceInit.sol",
              "src/liquidity/StaticsBasketHook.sol", "src/liquidity/StaticsBasketTokenFactory.sol",
+             "src/liquidity/StaticsBasketRewardLedgerDeployer.sol", "src/tokens/StaticsBasketRewardLedger.sol",
              "src/liquidity/StaticsLiquidityManager.sol", "src/diamond/StaticsPublicHookReleaseInit.sol"]
     roots.extend(extra_roots)
     with (destination / "build.log").open("w") as log:
@@ -537,6 +601,12 @@ def freeze(destination, extra_roots=(), extra_names=(), qualification=None):
     factory_artifact = json.loads((destination / "contracts" / factory / "artifact.json").read_text())
     enforce_embedded_token(hexbytes(factory_artifact["deployedBytecode"]["object"]),
                            creation_of("StaticsBasketToken"))
+    deployer = "StaticsBasketRewardLedgerDeployer"
+    deployer_artifact = json.loads((destination / "contracts" / deployer / "artifact.json").read_text())
+    enforce_embedded_wallet_rewards(
+        code, creation_of(deployer), hexbytes(deployer_artifact["deployedBytecode"]["object"]),
+        creation_of("StaticsBasketRewardLedger"),
+    )
     dry_run = simulate(destination, artifacts, commit)
     rehearsal = check_rehearsal(destination, commit)
     extra_evidence = qualification(destination, commit) if qualification else None

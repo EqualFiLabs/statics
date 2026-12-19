@@ -205,7 +205,8 @@ class PreDeploymentGateTest(unittest.TestCase):
         creation = b"constructor" + runtime + b"auxiliary code"
         settings = {"metadata": {"bytecodeHash": "ipfs"}}
         r.enforce_ipfs_metadata(settings, creation, runtime)
-        for altered in ({"metadata": {"bytecodeHash": "none"}}, {}):
+        for altered in ({"metadata": {"bytecodeHash": "none"}},
+                        {"metadata": {"bytecodeHash": "ipfs", "appendCBOR": False}}, {}):
             with self.assertRaises(ValueError): r.enforce_ipfs_metadata(altered, creation, runtime)
         with self.assertRaises(ValueError): r.enforce_ipfs_metadata(settings, b"wrong payload", runtime)
 
@@ -216,6 +217,65 @@ class PreDeploymentGateTest(unittest.TestCase):
                                   (b"factory", b"")):
             with self.assertRaises(ValueError):
                 r.enforce_embedded_token(runtime, creation)
+
+    def test_factory_and_deployer_embed_the_exact_nested_wallet_creation_code(self):
+        ledger = b"reward ledger metadata and creation"
+        deployer_runtime = b"runtime" + ledger
+        deployer = b"create" + deployer_runtime
+        factory = b"factory" + deployer
+        r.enforce_embedded_wallet_rewards(factory, deployer, deployer_runtime, ledger)
+        for replacement in ((b"wrong factory", deployer, deployer_runtime, ledger),
+                            (factory, deployer, b"wrong runtime", ledger),
+                            (factory, b"", deployer_runtime, ledger),
+                            (factory, deployer, deployer_runtime, b"")):
+            with self.assertRaises(ValueError):
+                r.enforce_embedded_wallet_rewards(*replacement)
+
+    def test_wallet_release_binds_nested_immutable_roles_and_reward_terms(self):
+        address = lambda n: "0x" + f"{n:040x}"
+        diamond, manager, factory, deployer, token, asset = map(address, range(1, 7))
+        zeroes = "[" + ",".join([address(0)] * 3) + "]"
+        assets = "[" + asset + "]"
+        enc = lambda sig, *args: subprocess.check_output(["cast", "abi-encode", sig, *args], text=True).strip()
+        interface = "f(bytes32,uint256,uint256,uint8,address,address,address[],address[3])"
+        terms = enc(interface, r.keccak(b"statics.basket.wallet-rewards.v1"), "86400", "3600", "25",
+                    diamond, manager, assets, zeroes)
+        ctor = enc("f(address,address,address,address[],address[3])", diamond, manager, token, assets, zeroes)
+        factory_args = enc("f(address,address)", diamond, manager)
+        ledger_code = b"ledger creation"
+        deployer_code = b"deployer creation" + ledger_code
+        factory_code = b"factory creation" + deployer_code
+        token_code = b"token creation"
+        roles = {
+            "StaticsBasketTokenFactory": (factory_code, factory, factory_args,
+                 dict(staticsDiamond=diamond, poolManager=manager, rewardLedgerDeployer=deployer,
+                      tokenCreationCodeHash=r.keccak(token_code))),
+            "StaticsBasketRewardLedgerDeployer": (deployer_code, deployer, factory_args,
+                 dict(protocol=diamond, poolManager=manager, tokenFactory=factory)),
+            "StaticsBasketRewardLedger": (ledger_code, address(7), ctor,
+                 dict(protocol=diamond, poolManager=manager, basketToken=token, rewardTermsHash=r.keccak(r.hexbytes(terms)))),
+            "StaticsBasketToken": (token_code, token, "0x", {}),
+        }
+        frozen, checked = {}, {}
+        for name, (code, deployed, args, values) in roles.items():
+            frozen[name] = {"bytecode": {"object": code.hex()},
+                            "immutableNames": {str(i): k for i, k in enumerate(values)}}
+            checked[name] = dict(address=deployed, constructorArgs=args, runtime=code.hex(),
+                                 immutableValues={str(i): "0x" + v[2:].zfill(64)
+                                                  for i, v in enumerate(values.values())})
+        r._check_wallet_reward_deployments(frozen, checked, diamond)
+        checked["StaticsBasketRewardLedger"]["constructorArgs"] = enc(
+            "f(address,address,address,address[],address[3])", diamond, manager, address(8), assets, zeroes)
+        with self.assertRaisesRegex(ValueError, "constructor differs"):
+            r._check_wallet_reward_deployments(frozen, checked, diamond)
+
+    def test_immutable_ranges_cannot_mask_cbor_metadata(self):
+        trailer = bytes.fromhex("a2646970667358221220") + bytes(32) + bytes.fromhex("64736f6c6343000821")
+        runtime = b"example runtime" + trailer + b"\x003"
+        artifact = {"deployedBytecode": {"object": runtime.hex(), "immutableReferences": {
+            "51": [{"start": len(b"example runtime") + 15, "length": 32}]}}}
+        with self.assertRaisesRegex(ValueError, "immutable reference"):
+            r.check_runtime(artifact, runtime)
 
     def test_creation_runtime_metadata_and_immutable_drift_fail(self):
         artifact = {"bytecode": {"object": "0x6000"},

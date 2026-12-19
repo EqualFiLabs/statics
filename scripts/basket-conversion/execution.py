@@ -58,19 +58,34 @@ def pending_rewards(url, f):
         totals=[a+b for a,b in zip(totals,words[2:])]
     return totals
 
+def read_words(url, target, signature, *args):
+    raw = rpc(url, "eth_call", [{"to": target, "data": calldata(signature, *args)}, "latest"])[2:]
+    if len(raw) % 64:
+        raise ValueError("unexpected ABI word length")
+    return [int(raw[i:i+64], 16) for i in range(0, len(raw), 64)]
+
+
 def basket_reward_state(url, f, asset):
-    raw = rpc(url, 'eth_call', [{'to':f['core'], 'data':calldata('basketRewardState(uint256,address)',
-        f['basketId'], asset)}, 'latest'])[2:]
-    words = [int(raw[i:i+64],16) for i in range(0,len(raw),64)]
-    assert len(words) == 5
-    return dict(eligibleShares=words[0], indexRay=words[1], indexedReserve=words[2],
-                crystallizedReserve=words[3], claimable=words[4])
+    ledger, core, basket = f["rewardLedger"], f["core"], f["basketId"]
+    index, remainder, indexed, assigned = read_words(url, ledger, "rewardIndexState(address)", asset)
+    return dict(indexRay=index, remainder=remainder, indexedReserve=indexed, assigned=assigned,
+                reserve=read(url, core, "basketHolderRewardReserve(uint256,address)", basket, asset),
+                holderEarned=read(url, core, "basketHolderEarned(uint256,address,address)", basket, f["holder"], asset),
+                buyerEarned=read(url, core, "basketHolderEarned(uint256,address,address)", basket, f["buyer"], asset),
+                dust=read(url, ledger, "treasuryDust(address)", asset))
+
 
 def snapshot_books(url, f):
+    buyer, token, ledger = f["buyer"], f["basket"], f["rewardLedger"]
     return {
-        'supply':read(url,f['basket'],'totalSupply()'),
-        'buyerShares':read(url,f['basket'],'balanceOf(address)',f['buyer']),
-        'buyerQuote':read(url,f['quote'],'balanceOf(address)',f['buyer']),
+        'supply':read(url,token,'totalSupply()'),
+        'buyerShares':read(url,token,'balanceOf(address)',buyer),
+        'buyerQuote':read(url,f['quote'],'balanceOf(address)',buyer),
+        'buyerWallet':read_words(url,ledger,'walletEligibility(address)',buyer),
+        'buyerLocks':read(url,token,'lockedBalanceOf(address)',buyer),
+        'buyerPositions':read(url,f['core'],'balanceOf(address)',buyer),
+        'eligibleShares':read(url,ledger,'effectiveEligibleShares()'),
+        'ownTokenRewards':basket_reward_state(url,f,token),
         'stakerPending':pending_rewards(url,f),
         'assets':[{ 'token':a,
             'physical':read(url,a,'balanceOf(address)',f['core']),
@@ -161,9 +176,9 @@ def qualify(before, after, fixture, receipt, path):
         assert after["stakerPending"][i] >= before["stakerPending"][i], "reward ownership"
         if mode in ("buy", "sell"):
             charged = (int(fixture["bundleAmounts"][i]) * 10**15 + 10**18 - 1) // 10**18
-            indexed = asset["basketRewards"]["indexedReserve"] - before["assets"][i]["basketRewards"]["indexedReserve"]
+            indexed = asset["basketRewards"]["reserve"] - before["assets"][i]["basketRewards"]["reserve"]
             treasury = asset["treasuryAccrued"] - before["assets"][i]["treasuryAccrued"]
-            assert asset["basketRewards"]["eligibleShares"] > 0, "basket stake is missing"
+            assert before["eligibleShares"] > 0, "eligible wallet balance is missing"
             assert indexed == charged * fixture["basketFeeStakerShareBps"] // 10_000, "basket fee allocation"
             assert indexed + treasury == charged, "fee conservation"
             assert after["stakerPending"][i] == before["stakerPending"][i], "primary fee accrued to global stake"
@@ -212,8 +227,8 @@ def anvil_fork(endpoint, pin):
 
 
 
-def run(output, count, mode, endpoint, pin, hops=1):
-    name = f"{count}-{mode}" + ("-4hop" if hops == 4 else "")
+@contextmanager
+def prepared_fixture(output, name, endpoint, pin):
     f = json.loads((output / f"{name}-fixture.json").read_text())
     with anvil_fork(endpoint, pin) as local:
         base = json.loads((output / f"{name}-base-state.json").read_text())
@@ -226,6 +241,13 @@ def run(output, count, mode, endpoint, pin, hops=1):
         rpc(local,"evm_mine",[])
         assert read(local,f["basket"],"totalSupply()") == int(f["seedSupply"])
         rpc(local,"anvil_impersonateAccount",[f["buyer"]])
+        assert read(local, f["basket"], "rewardLedger()") == int(f["rewardLedger"], 16), "wallet ledger binding"
+        yield local, f
+
+
+def run(output, count, mode, endpoint, pin, hops=1):
+    name = f"{count}-{mode}" + ("-4hop" if hops == 4 else "")
+    with prepared_fixture(output, name, endpoint, pin) as (local, f):
         baseline = rpc(local,"evm_snapshot",[])
         rows = []
         for path in (["hook","zap"] if mode in ("buy","sell") else ["hook"]):
@@ -239,6 +261,7 @@ def run(output, count, mode, endpoint, pin, hops=1):
                     before = snapshot_books(local,f)
                     tx = {"from":f["buyer"], "to":f["router"] if path == "hook" else f["zap"], "data":f[path+"Data"], "gas":hex(CAP)}
                     # Only a fresh loopback node receives eth_sendTransaction.
+                    rpc(local,"evm_setNextBlockTimestamp",[int(f["blockTimestamp"])+idle+3+int(repeat)])
                     h = rpc(local,"eth_sendTransaction",[tx])
                     receipt = wait_receipt(local,h)
                     if not receipt or int(receipt["status"],16) != 1:
@@ -269,6 +292,100 @@ def run(output, count, mode, endpoint, pin, hops=1):
         return rows
 
 
+def run_wallet_round_trip(directory, profile, endpoint, pin):
+    name = f"16-buy-4hop-{profile}"
+    rows = []
+    with prepared_fixture(directory, name, endpoint, pin) as (local, fixture):
+        assert fixture["walletProfile"] == profile and sum(h == 0 for h in fixture["routeLengths"]) == 1
+        timestamp = int(fixture["blockTimestamp"]) + 26 * 3600 + 3
+        rpc(local, "evm_setNextBlockTimestamp", [timestamp - 1])
+        rpc(local, "evm_mine", [])
+        baseline = rpc(local, "evm_snapshot", [])
+        for path in ("hook", "zap"):
+            assert rpc(local, "evm_revert", [baseline])
+            baseline = rpc(local, "evm_snapshot", [])
+            prebuy = snapshot_books(local, fixture)
+            assert not prebuy["buyerLocks"] and not prebuy["buyerPositions"]
+            assert bool(prebuy["buyerWallet"][0]) == (profile == "established")
+            assert prebuy["ownTokenRewards"]["reserve"] > 0
+            assert all(asset["basketRewards"]["reserve"] > 0 for asset in prebuy["assets"])
+            adapter = fixture["router"] if path == "hook" else fixture["zap"]
+            sell_data = fixture["roundTripRouterSellData" if path == "hook" else "roundTripZapSellData"]
+            purchase = wallet_receipt(
+                local, directory, fixture, profile, path, "buy", adapter, fixture[path+"Data"], timestamp)
+            liquidation = wallet_receipt(local, directory, fixture, profile, path, "sell", adapter, sell_data, timestamp + 1)
+            assert purchase["after"] == liquidation["before"], "wallet round trip states are discontinuous"
+            assert purchase["after"]["buyerWallet"][1] == int(fixture["shares"]), "quote buy did not start warm-up"
+            assert liquidation["after"]["buyerShares"] == 0 and liquidation["after"]["buyerWallet"][:2] == [0, 0]
+            assert liquidation["after"]["buyerPositions"] == 0
+            for old, new in zip(purchase["after"]["assets"], liquidation["after"]["assets"]):
+                assert new["basketRewards"]["buyerEarned"] == old["basketRewards"]["buyerEarned"]
+            claim_asset = fixture["assets"][0]
+            claim_data = calldata("claimBasketHolderReward(uint256,address)", fixture["basketId"], claim_asset)
+            claim = wallet_receipt(
+                local, directory, fixture, profile, path, "claim", fixture["core"], claim_data, timestamp + 2)
+            assert liquidation["after"] == claim["before"], "post-exit claim state is discontinuous"
+            assert bool(claim["paid"]) == (profile == "established")
+            for item in (purchase, liquidation, claim):
+                rows.append({key: value for key, value in item.items()
+                             if key not in ("before", "after", "receipt", "transaction", "calls")})
+    return rows
+
+
+def wallet_receipt(url, directory, fixture, profile, path, direction, target, payload, timestamp):
+    name = f"wallet-{profile}-{path}-{direction}"
+    before = snapshot_books(url, fixture)
+    claim_asset = fixture["assets"][0]
+    old_balance = read(url, claim_asset, "balanceOf(address)", fixture["buyer"]) if direction == "claim" else None
+    tx = {"from": fixture["buyer"], "to": target, "data": payload, "gas": hex(CAP)}
+    rpc(url, "evm_setNextBlockTimestamp", [timestamp])
+    tx_hash = rpc(url, "eth_sendTransaction", [tx])
+    receipt = wait_receipt(url, tx_hash)
+    trace = rpc(url, "debug_traceTransaction", [tx_hash, {"tracer": "callTracer"}])
+    if int(receipt["status"], 16) != 1:
+        (directory/f"{name}-failure.json").write_text(json.dumps(trace, indent=2)+"\n")
+        raise ValueError(f"{name} reverted: " + trace.get("output", ""))
+    transaction = rpc(url, "eth_getTransactionByHash", [tx_hash])
+    calls = trace_calls(trace)
+    assert (transaction["from"].lower() == fixture["buyer"].lower() and transaction["to"].lower() == target.lower()
+            and transaction["input"] == payload and calls[0]["input"] == payload), "wallet transaction binding"
+    after = snapshot_books(url, fixture)
+    gas = int(receipt["gasUsed"], 16)
+    assert gas < CAP, "wallet receipt exceeds execution budget"
+    row = dict(case=name, profile=profile, path=path, direction=direction, gasUsed=gas,
+               before=before, after=after, receipt=receipt, transaction=transaction, calls=calls)
+    if direction == "claim":
+        earned = before["assets"][0]["basketRewards"]["buyerEarned"]
+        payout = read(url, claim_asset, "balanceOf(address)", fixture["buyer"]) - old_balance
+        assert payout == earned and after["assets"][0]["basketRewards"]["buyerEarned"] == 0
+        assert before["assets"][0]["backing"] == after["assets"][0]["backing"]
+        assert before["assets"][0]["physical"] - after["assets"][0]["physical"] == payout
+        assert before["buyerShares"] == after["buyerShares"] == 0
+        row["paid"] = payout
+    else:
+        shares = fixture["roundTripSellShares"] if direction == "sell" else fixture["shares"]
+        quote, swaps = qualify(before, after, {**fixture, "mode": direction, "shares": shares}, receipt, path)
+        row.update(quoteDelta=quote, underlyingSwaps=swaps)
+    (directory/f"{name}.json").write_text(json.dumps(row, indent=2)+"\n")
+    print(f"{name}: {gas:,} gas", flush=True)
+    return row
+
+
+def export_fixture(directory, commit, count, mode, hops, profile=""):
+    env = {**os.environ, "CONVERSION_ASSETS": str(count), "CONVERSION_ROUTE_HOPS": str(hops), "CONVERSION_MODE": mode,
+           "CONVERSION_EVIDENCE_OUT": str(directory)+"/", "STATICS_CONVERSION_CANDIDATE": commit,
+           "CONVERSION_WALLET_PROFILE": profile}
+    command = ["forge", "test", "--match-path", "test/liquidity/BasketConversionExecutionFixture.t.sol",
+               "--match-test", "testExportExecutionFixture", "--threads", "1", "--rpc-timeout", "120", "-vv"]
+    with (directory/f"{count}-{mode}{'-' + profile if profile else ''}-export.log").open("w") as log:
+        process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for line in process.stdout:
+            log.write(fork.redact(line, env))
+            log.flush()
+        if process.wait():
+            raise ValueError(f"fixture export failed: {count} {mode} {profile}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--counts", nargs="+", type=int, default=[2,3,4,7,16])
@@ -276,8 +393,11 @@ def main():
     parser.add_argument("--output", default=".tooling/basket-conversion/execution")
     parser.add_argument("--reuse-exports", action="store_true")
     parser.add_argument("--route-hops", type=int, choices=[1,4], default=1)
+    parser.add_argument("--wallet-roundtrips", action="store_true")
     args = parser.parse_args()
-    if args.route_hops == 4 and (args.counts != [16] or set(args.modes) != {"buy","sell"}):
+    if args.wallet_roundtrips:
+        args.counts, args.modes, args.route_hops = [16], ["buy"], 4
+    elif args.route_hops == 4 and (args.counts != [16] or set(args.modes) != {"buy","sell"}):
         parser.error("four-hop qualification uses --counts 16 --modes buy sell")
     endpoint = os.environ.get("ROBINHOOD_MAINNET")
     if not endpoint:
@@ -287,20 +407,19 @@ def main():
     output.mkdir(parents=True,exist_ok=True)
     commit = subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()
     rows = []
-    for count in args.counts:
-        for mode in args.modes:
+    if args.wallet_roundtrips:
+        for profile in ("fresh", "established"):
             if not args.reuse_exports:
-                env = {**os.environ,"CONVERSION_ASSETS":str(count),"CONVERSION_ROUTE_HOPS":str(args.route_hops),"CONVERSION_MODE":mode,"CONVERSION_EVIDENCE_OUT":str(output)+"/", "STATICS_CONVERSION_CANDIDATE":commit}
-                command = ["forge","test","--match-path","test/liquidity/BasketConversionExecutionFixture.t.sol","--match-test","testExportExecutionFixture","--threads","1","--rpc-timeout","120","-vv"]
-                with (output/f"{count}-{mode}-export.log").open("w") as log:
-                    process = subprocess.Popen(command,cwd=ROOT,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
-                    for line in process.stdout:
-                        log.write(fork.redact(line,env));log.flush()
-                    if process.wait():
-                        raise ValueError(f"fixture export failed: {count} {mode}")
-            rows.extend(run(output,count,mode,endpoint,pin,args.route_hops))
+                export_fixture(output, commit, 16, "buy", 4, profile)
+            rows.extend(run_wallet_round_trip(output, profile, endpoint, pin))
+    else:
+        for count in args.counts:
+            for mode in args.modes:
+                if not args.reuse_exports:
+                    export_fixture(output, commit, count, mode, args.route_hops)
+                rows.extend(run(output, count, mode, endpoint, pin, args.route_hops))
     manifest = {"commit":commit,"fork":pin,"kind":"local-anvil-receipts","gasLimit":2**24,"qualifiedGasMaximum":CAP,
-        "counts":args.counts,"modes":args.modes,"routeHops":args.route_hops,
+        "counts":args.counts,"modes":args.modes,"routeHops":args.route_hops,"walletRoundTrips":args.wallet_roundtrips,
         "liquidityScope":"one pinned hop plus three local ERC-20 bridge hops" if args.route_hops == 4 else "pinned underlying pools","results":rows,
         "sourceSha256":{str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((ROOT/"src").rglob("*.sol"))},
         "evidenceSha256":{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(output.glob("*.json")) if p.name != "manifest.json"}}

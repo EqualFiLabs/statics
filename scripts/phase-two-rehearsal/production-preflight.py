@@ -506,8 +506,48 @@ class Preflight:
             checked.append(dict(role=role, artifact=entry["artifact"], address=entry["address"],
                                 transactionHash=entry["transactionHash"], initCodeKeccak="0x" + keccak(expected_init).hex(),
                                 runtimeKeccak="0x" + keccak(runtime).hex(), immutableValues=immutable_values))
+        checked.append(self._verify_ledger_deployer(release_gate))
         save(self.root / "candidate-deployments.json", checked)
         self._verify_bindings()
+
+    def _verify_ledger_deployer(self, release_gate):
+        factory = self.candidate["contracts"]["basketTokenFactory"]["address"]
+        deployer = self.scalar(factory, "rewardLedgerDeployer()(address)")
+        expected = self._release_artifact("StaticsBasketRewardLedgerDeployer")
+        runtime = hex_data(self.rpc("eth_getCode", [deployer, "latest"]), "ledger deployer code")
+        immutable_values = release_gate.check_runtime(expected, bytes.fromhex(runtime[2:]))
+        release_gate.check_named_immutables(expected, immutable_values, dict(
+            protocol=self.candidate["diamond"], poolManager=self.candidate["bindings"]["poolManager"],
+            tokenFactory=factory))
+        release_gate.enforce_embedded_wallet_rewards(
+            release_gate.hexbytes(self._release_artifact("StaticsBasketTokenFactory")["bytecode"]["object"]),
+            release_gate.hexbytes(expected["bytecode"]["object"]), bytes.fromhex(runtime[2:]),
+            release_gate.hexbytes(self._release_artifact("StaticsBasketRewardLedger")["bytecode"]["object"]))
+        self.release_gate = release_gate
+        return dict(role="rewardLedgerDeployer", artifact="StaticsBasketRewardLedgerDeployer", address=deployer,
+                    runtimeKeccak="0x" + keccak(bytes.fromhex(runtime[2:])).hex(), immutableValues=immutable_values)
+
+    def _assert_reward_ledger(self, token, basket_id):
+        core = self.candidate["diamond"]
+        manager = self.candidate["bindings"]["poolManager"]
+        ledger = self.scalar(token, "rewardLedger()(address)")
+        expected = self._release_artifact("StaticsBasketRewardLedger")
+        runtime = hex_data(self.rpc("eth_getCode", [ledger, "latest"]), "basket reward ledger code")
+        values = self.release_gate.check_runtime(expected, bytes.fromhex(runtime[2:]))
+        basket_view = "basket(uint256)((address,address,uint8,address[],uint256[],(uint256,uint256)[],(uint256,uint256)[],uint16,uint16,uint16,uint16,uint16,uint40))"
+        assets = self.scalar(core, basket_view, basket_id)[3]
+        configuration = self.scalar(core, "basketConversionConfiguration()((address,address,address,address))")
+        adapters = configuration[:3]
+        domain = "0x" + keccak(b"statics.basket.wallet-rewards.v1").hex()
+        terms = command("cast", "abi-encode",
+                        "f(bytes32,uint256,uint256,uint8,address,address,address[],address[3])",
+                        domain, "86400", "3600", "25", core, manager, abi(assets), abi(list(adapters)))
+        self.release_gate.check_named_immutables(expected, values, dict(
+            protocol=core, poolManager=manager, basketToken=token, rewardTermsHash=self.release_gate.keccak(bytes.fromhex(terms[2:]))))
+        require(all(self.scalar(ledger, "isExcluded(address)(bool)", account) for account in (core, manager, *adapters)),
+                "wallet reward custody exclusion drift")
+        require(all(self.scalar(ledger, "isRewardAsset(address)(bool)", asset) for asset in (*assets, token)),
+                "wallet reward asset set drift")
 
     def _verify_bindings(self):
         c, b = self.candidate, self.candidate["bindings"]
@@ -711,6 +751,7 @@ class Preflight:
         basket_id, exists = self.call(core, "basketIdOf(address)(uint256,bool)", token)
         require(exists and int(basket_id) == basket and supply() == 0 and balance(token) == 0,
                 "conversion smoke must start with a newly finalized unseeded basket")
+        self._assert_reward_ledger(token, basket)
         require(not self.scalar(core, "isBasketDistributor(uint256,address)(bool)", basket, zap),
                 "zap approved before basket authorization")
 
@@ -898,6 +939,7 @@ class Preflight:
                     and topics[1] == self._topic_uint(entities["basketId"])
                     and topics[3] == entities["basketPoolId"].lower())
         self._assert_basket_entity()
+        self._assert_reward_ledger(entities["basketToken"], entities["basketId"])
 
     def _assert_basket_minted(self, receipt):
         entities = self.smoke_entities
