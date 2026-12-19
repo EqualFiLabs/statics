@@ -52,10 +52,12 @@ contract ProtocolPoolMaintenanceFacet is ReentrancyGuard {
         Currency currency = asset == Currency.unwrap(key.currency0) ? key.currency0 : key.currency1;
         if (asset != Currency.unwrap(currency)) revert LibProtocolRevenue.InvalidRewardAsset(poolId, asset);
 
-        (IStaticsSwapFeeHook.FeeDistribution memory distribution, address rewardAsset) =
+        (IStaticsSwapFeeHook.FeeDistribution memory distribution, address rewardAsset, uint256 holderTreasuryFallback) =
             LibPoolRewards.settleDistribution(key, currency);
         grossAmount = _distributionTotal(distribution);
-        callerTip = Math.mulDiv(distribution.treasury, LibProtocolPools.protocolPoolStorage().revenueTipBps, 10_000);
+        callerTip = Math.mulDiv(
+            distribution.treasury - holderTreasuryFallback, LibProtocolPools.protocolPoolStorage().revenueTipBps, 10_000
+        );
         if (callerTip != 0) {
             distribution.treasury -= callerTip;
             _pushExactUnreserved(rewardAsset, msg.sender, callerTip);

@@ -23,6 +23,7 @@ import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/Pool
 import {IStaticsBasketSettlement} from "../interfaces/IStaticsBasketSettlement.sol";
 import {IStaticsGlobalRewards} from "../interfaces/IStaticsGlobalRewards.sol";
 import {IStaticsProtocolRevenue} from "../interfaces/IStaticsProtocolRevenue.sol";
+import {IStaticsSwapFeeHook} from "../interfaces/IStaticsSwapFeeHook.sol";
 import {IStaticsBasketHook} from "../interfaces/IStaticsBasketHook.sol";
 import {IStaticsSwapCallback} from "../interfaces/IStaticsSwapCallback.sol";
 import {LibProtocolPoolFee} from "../libraries/LibProtocolPoolFee.sol";
@@ -68,6 +69,7 @@ contract StaticsBasketHook is BaseHook, IStaticsBasketHook, IUnlockCallback {
         uint256 staticsStaker;
         uint256 creator;
         uint256 treasury;
+        uint256 holderTreasuryFallback;
     }
 
     event PoolRegistered(
@@ -142,6 +144,7 @@ contract StaticsBasketHook is BaseHook, IStaticsBasketHook, IUnlockCallback {
         uint256 staticsStaker;
         uint256 creator;
         uint256 treasury;
+        uint256 holderTreasuryFallback;
     }
 
     address public immutable staticsDiamond;
@@ -333,7 +336,7 @@ contract StaticsBasketHook is BaseHook, IStaticsBasketHook, IUnlockCallback {
 
     function settleFeeDistribution(PoolKey calldata key, Currency currency, address receiver)
         external
-        returns (FeeDistribution memory distribution)
+        returns (IStaticsSwapFeeHook.FeeDistribution memory distribution, uint256 holderTreasuryFallback)
     {
         _enforceDiamond();
         PoolId poolId = key.toId();
@@ -347,7 +350,14 @@ contract StaticsBasketHook is BaseHook, IStaticsBasketHook, IUnlockCallback {
                 UNLOCK_SETTLE, abi.encode(SettleRequest({poolId: poolId, currency: currency, receiver: receiver}))
             )
         );
-        distribution = abi.decode(result, (FeeDistribution));
+        FeeDistribution memory settled = abi.decode(result, (FeeDistribution));
+        distribution = IStaticsSwapFeeHook.FeeDistribution({
+            basketStaker: settled.basketStaker,
+            staticsStaker: settled.staticsStaker,
+            creator: settled.creator,
+            treasury: settled.treasury
+        });
+        holderTreasuryFallback = settled.holderTreasuryFallback;
     }
 
     function settleStakerRewardsForPool(PoolId poolId, Currency currency, address receiver, uint256 amount)
@@ -594,6 +604,7 @@ contract StaticsBasketHook is BaseHook, IStaticsBasketHook, IUnlockCallback {
         pending.basketStaker += shares.basketStaker;
         pending.creator += shares.creator;
         pending.treasury += shares.treasury;
+        if (shares.holderTreasuryFallback != 0) pending.holderTreasuryFallback += shares.holderTreasuryFallback;
         emit SwapLegFeeAccrued(
             poolId,
             currency,
@@ -609,9 +620,8 @@ contract StaticsBasketHook is BaseHook, IStaticsBasketHook, IUnlockCallback {
         return shares.staticsStaker;
     }
 
-    /// @dev Carves the fixed creator share first, then applies the Basket allocation profile. Fallback
-    /// policy: an unavailable basket-staker share routes to active, nonzero POL or otherwise Treasury;
-    /// an unavailable Statics-staker share routes to Treasury; the creator share never falls back.
+    /// @dev Unavailable holder revenue belongs entirely to treasury. POL and creator revenue keep
+    /// their configured amounts when either reward allocation is unavailable.
     function _computeShares(PoolId poolId, Currency currency, uint256 charged)
         private
         view
@@ -627,12 +637,14 @@ contract StaticsBasketHook is BaseHook, IStaticsBasketHook, IUnlockCallback {
         shares.staticsStaker = Math.mulDiv(charged, a.staticsStakerShareBps, BPS);
         shares.treasury = charged - shares.pol - shares.basketStaker - shares.staticsStaker - shares.creator;
 
-        if (shares.basketStaker != 0 && !_canAccrueBasketRewards(poolId, currency)) {
-            if (polShareBps != 0) {
-                shares.pol += shares.basketStaker;
-            } else {
-                shares.treasury += shares.basketStaker;
-            }
+        if (
+            shares.basketStaker != 0
+                && !_canAccrueBasketRewards(
+                    poolId, currency, distributions[poolId][currency].basketStaker + shares.basketStaker
+                )
+        ) {
+            shares.holderTreasuryFallback = shares.basketStaker;
+            shares.treasury += shares.basketStaker;
             shares.basketStaker = 0;
         }
         if (!IStaticsGlobalRewards(staticsDiamond)
@@ -697,35 +709,21 @@ contract StaticsBasketHook is BaseHook, IStaticsBasketHook, IUnlockCallback {
         _redeemClaims(poolId, currency, receiver, total);
     }
 
-    /// @dev Eligibility can disappear after a callback fee was classified but before its next
-    /// routing boundary. Apply the same documented fallback again without changing the aggregate
-    /// claim liability. Basket rewards become POL only while POL funding remains active, otherwise
-    /// they become treasury revenue.
-    function _canAccrueBasketRewards(PoolId poolId, Currency currency) internal view returns (bool) {
+    /// @dev Eligibility can disappear between a swap and the eventual receipt of its fee.
+    function _canAccrueBasketRewards(PoolId poolId, Currency currency, uint256 amount) internal view returns (bool) {
         return IStaticsBasketSettlement(staticsDiamond)
-            .canAccrueBasketCurrencyRewards(poolId, currency.isAddressZero() ? weth : Currency.unwrap(currency));
+            .canAccrueBasketCurrencyRewards(poolId, currency.isAddressZero() ? weth : Currency.unwrap(currency), amount);
     }
 
     function _normalizePendingDistribution(PoolId poolId, Currency currency) private {
         FeeDistribution storage pending = distributions[poolId][currency];
-        uint256 basketStakerToPol;
-        uint256 basketStakerToTreasury;
-        if (pending.basketStaker != 0 && !_canAccrueBasketRewards(poolId, currency)) {
-            (bool activated, bool overridden, uint16 overrideBps) =
-                IStaticsProtocolRevenue(staticsDiamond).protocolPolFundingConfig(poolId);
-            uint16 polShareBps = _effectivePolShare(activated, overridden, overrideBps);
-            if (activated && polShareBps != 0) {
-                basketStakerToPol = pending.basketStaker;
-                polPending[poolId][currency] += basketStakerToPol;
-            } else {
-                basketStakerToTreasury = pending.basketStaker;
-                pending.treasury += basketStakerToTreasury;
-            }
-            pending.basketStaker = 0;
-        }
-        if (basketStakerToPol != 0 || basketStakerToTreasury != 0) {
-            emit PendingFeeDistributionReallocated(poolId, currency, basketStakerToPol, basketStakerToTreasury);
-        }
+        if (pending.basketStaker == 0 || _canAccrueBasketRewards(poolId, currency, pending.basketStaker)) return;
+
+        uint256 fallbackAmount = pending.basketStaker;
+        pending.basketStaker = 0;
+        pending.treasury += fallbackAmount;
+        pending.holderTreasuryFallback += fallbackAmount;
+        emit PendingFeeDistributionReallocated(poolId, currency, 0, fallbackAmount);
     }
 
     /// @dev A per-pool override is an absolute desired POL share. A later global profile change can

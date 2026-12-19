@@ -14,7 +14,7 @@ import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 interface IStaticsBasketSettlement {
     function isBasketToken(address token) external view returns (bool);
     /// @notice Whether eligible basket stake can receive this pool's normalized reward asset (native uses WETH).
-    function canAccrueBasketCurrencyRewards(PoolId poolId, address asset) external view returns (bool);
+    function canAccrueBasketCurrencyRewards(PoolId poolId, address asset, uint256 amount) external view returns (bool);
     function settleBasketManagerDelivery(address token, address receiver, uint256 amount)
         external
         returns (uint256 spent, uint256 received);

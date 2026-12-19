@@ -16,7 +16,6 @@ import {LibCustody} from "./LibCustody.sol";
 import {LibGlobalRewards} from "./LibGlobalRewards.sol";
 import {LibIndexMath} from "./LibIndexMath.sol";
 import {LibMorpho} from "./LibMorpho.sol";
-import {LibRewardPolicy} from "./LibRewardPolicy.sol";
 
 library LibBasketRewards {
     bytes32 internal constant STORAGE_POSITION = keccak256("statics.storage.basket.rewards");
@@ -113,27 +112,6 @@ library LibBasketRewards {
         uint256 total = rs.totalEligibleShares[basketId];
         if (total == 0) revert BasketHasNoEligibleShares(basketId);
         _accrue(rs.books[basketId][asset], basketId, asset, amount, total);
-    }
-
-    /// @dev The asset is the configured constituent being settled by the caller.
-    function accrueMintRedemptionFee(
-        uint256 basketId,
-        LibBasket.Basket storage configured,
-        address asset,
-        uint256 grossFee
-    ) internal {
-        if (grossFee == 0) return;
-        LibCustody.moveReservation(LibCustody.basketAccount(basketId), LibCustody.feeAccount(), asset, grossFee);
-        uint256 stakerAmount;
-        uint16 shareBps = LibBasket.mintRedemptionStakerShareBps(basketId);
-        if (shareBps != 0 && !LibRewardPolicy.isRestricted(asset)) {
-            RewardStorage storage rs = rewardStorage();
-            _rollMatured(rs, basketId, configured);
-            uint256 total = rs.totalEligibleShares[basketId];
-            stakerAmount = LibBasketRewardTerms.eligibleFeeShare(grossFee, shareBps, total != 0);
-            if (stakerAmount != 0) _accrue(rs.books[basketId][asset], basketId, asset, stakerAmount, total);
-        }
-        LibGlobalRewards.accrueReservedTreasuryFee(asset, grossFee - stakerAmount);
     }
 
     function _accrue(RewardBook storage book, uint256 basketId, address asset, uint256 amount, uint256 total) private {

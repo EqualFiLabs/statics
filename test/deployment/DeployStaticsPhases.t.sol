@@ -29,6 +29,7 @@ import {IStaticsBasketPreparation} from "../../src/interfaces/IStaticsBasketPrep
 import {IStaticsBasketStaging} from "../../src/interfaces/IStaticsBasketStaging.sol";
 import {IStaticsBasketCollateral} from "../../src/interfaces/IStaticsBasketCollateral.sol";
 import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
+import {IStaticsBasketHolderRewards} from "../../src/interfaces/IStaticsBasketHolderRewards.sol";
 import {IStaticsBasketRewards} from "../../src/interfaces/IStaticsBasketRewards.sol";
 import {IStaticsBasketSettlement} from "../../src/interfaces/IStaticsBasketSettlement.sol";
 import {IStaticsBorrowLiquidity} from "../../src/interfaces/IStaticsBorrowLiquidity.sol";
@@ -108,9 +109,9 @@ contract StagedQuoterMock {
 
 contract DeployStaticsPhasesTest is Test {
     uint256 private constant PHASE_ONE_SELECTORS = 229;
-    uint256 private constant PHASE_TWO_SELECTORS = 358;
-    uint256 private constant PHASE_THREE_SELECTORS = 416;
-    uint256 private constant PHASE_FOUR_SELECTORS = 443;
+    uint256 private constant PHASE_TWO_SELECTORS = 367;
+    uint256 private constant PHASE_THREE_SELECTORS = 425;
+    uint256 private constant PHASE_FOUR_SELECTORS = 452;
     bytes32 private constant PHASE_STORAGE_POSITION = keccak256("statics.storage.deployment.phases.v1");
 
     struct Fixture {
@@ -175,6 +176,7 @@ contract DeployStaticsPhasesTest is Test {
         assertEq(IStaticsBasketAdmin(diamond).creationFee(), 0);
         assertEq(IStaticsProtocolPools(diamond).poolCreationFee(), 0);
         assertTrue(IERC165(diamond).supportsInterface(type(IStaticsBasketConversion).interfaceId));
+        assertTrue(IERC165(diamond).supportsInterface(type(IStaticsBasketHolderRewards).interfaceId));
         IStaticsBasketConversion.Configuration memory installed =
             IStaticsBasketConversion(diamond).basketConversionConfiguration();
         assertEq(keccak256(abi.encode(installed)), keccak256(abi.encode(phaseTwo.conversion)));

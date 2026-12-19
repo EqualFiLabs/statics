@@ -5,6 +5,8 @@ import {Test} from "forge-std/Test.sol";
 
 import {IStaticsBasketLiquidity} from "../../src/interfaces/IStaticsBasketLiquidity.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
+import {IStaticsBasketHolderRewards} from "../../src/interfaces/IStaticsBasketHolderRewards.sol";
+import {IStaticsBasketRewards} from "../../src/interfaces/IStaticsBasketRewards.sol";
 import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
 import {IStaticsBasketStaging} from "../../src/interfaces/IStaticsBasketStaging.sol";
 import {IStaticsBasketPreparation} from "../../src/interfaces/IStaticsBasketPreparation.sol";
@@ -357,6 +359,24 @@ contract SelectorManifestTest is Test {
         expected = new bytes4[](1);
         expected[0] = IStaticsBasketMarkets.createBasketMarket.selector;
         _assertExact(StaticsSelectors.basketMarkets(), expected);
+    }
+
+    function testBasketRewardSelectorManifestIsExact() public pure {
+        bytes4[] memory expected = new bytes4[](13);
+        expected[0] = IStaticsBasketRewards.getBasketRewardAssets.selector;
+        expected[1] = IStaticsBasketRewards.getBasketRewards.selector;
+        expected[2] = IStaticsBasketRewards.claimBasketRewards.selector;
+        expected[3] = IStaticsBasketRewards.basketRewardState.selector;
+        expected[4] = IStaticsBasketHolderRewards.fundBasketHolderRewards.selector;
+        expected[5] = IStaticsBasketHolderRewards.basketHolderEarned.selector;
+        expected[6] = IStaticsBasketHolderRewards.claimBasketHolderReward.selector;
+        expected[7] = IStaticsBasketHolderRewards.claimBasketHolderRewardFor.selector;
+        expected[8] = IStaticsBasketHolderRewards.claimForMany.selector;
+        expected[9] = IStaticsBasketHolderRewards.basketHolderThirdPartyClaimsAllowed.selector;
+        expected[10] = IStaticsBasketHolderRewards.setBasketHolderThirdPartyClaimsAllowed.selector;
+        expected[11] = IStaticsBasketHolderRewards.basketHolderRewardReserve.selector;
+        expected[12] = IStaticsBasketHolderRewards.syncBasketHolderRewardDust.selector;
+        _assertExact(StaticsSelectors.basketRewards(), expected);
     }
 
     function testGovernanceSelectorManifestIsExactAndCollisionFree() public pure {

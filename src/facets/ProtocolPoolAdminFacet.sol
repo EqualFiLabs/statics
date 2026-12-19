@@ -225,7 +225,7 @@ contract ProtocolPoolAdminFacet is ReentrancyGuard {
         private
     {
         address asset = Currency.unwrap(currency);
-        (IStaticsSwapFeeHook.FeeDistribution memory distribution, address rewardAsset) =
+        (IStaticsSwapFeeHook.FeeDistribution memory distribution, address rewardAsset,) =
             LibPoolRewards.settleDistribution(key, currency);
         _accrueDistribution(poolId, rewardAsset, distribution);
         uint256 pending = hook.pendingProtocolPol(poolId, currency);

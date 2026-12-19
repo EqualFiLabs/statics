@@ -22,6 +22,7 @@ import {LibGlobalRewards} from "../../src/libraries/LibGlobalRewards.sol";
 import {LibMarketTape} from "../../src/libraries/LibMarketTape.sol";
 import {LibRangeGauge} from "../../src/libraries/LibRangeGauge.sol";
 import {StaticsBasketHook} from "../../src/liquidity/StaticsBasketHook.sol";
+import {StaticsBasketRewardLedger} from "../../src/tokens/StaticsBasketRewardLedger.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
 import {CanonicalV4Router} from "../helpers/CanonicalPoolTestBase.sol";
 import {MockERC20} from "../mocks/MockERC20.sol";
@@ -57,6 +58,10 @@ contract InvariantRestrictedMarketProtocol is BasketSettlementFacet, RangeGaugeC
 
     function deployToken(IPoolManager manager, uint256 basketId) external returns (StaticsBasketToken token) {
         token = new StaticsBasketToken("Basket", "B", address(this), basketId, manager);
+        StaticsBasketRewardLedger ledger = new StaticsBasketRewardLedger(
+            address(this), address(manager), address(token), new address[](0), [address(0), address(0), address(0)]
+        );
+        token.bindRewardLedger(ledger, ledger.rewardTermsHash());
         LibBasket.registerToken(address(token), basketId);
         LibBasket.basketStorage().baskets[basketId].token = address(token);
     }
