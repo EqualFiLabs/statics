@@ -47,16 +47,36 @@ library LibBasketHolderRewards {
         return canFundAsset(ledger, basketId, asset) && ledger.canAccrueReserved(asset, amount);
     }
 
-    function allocatePrimaryFee(uint256 basketId, address asset, uint256 grossFee) internal {
+    function allocatePrimaryFee(uint256 basketId, uint256 assetIndex, uint256 grossFee) internal {
         if (grossFee == 0) return;
+        address asset = LibBasket.basketStorage().baskets[basketId].assets[assetIndex];
         bytes32 sourceAccount = LibCustody.basketAccount(basketId);
         uint256 holderAmount =
             LibBasketRewardTerms.eligibleFeeShare(grossFee, LibBasket.mintRedemptionStakerShareBps(basketId), true);
-        if (!tryAllocate(basketId, sourceAccount, asset, holderAmount)) holderAmount = 0;
+        if (!_tryAllocatePrimaryFee(basketId, sourceAccount, asset, assetIndex, holderAmount)) holderAmount = 0;
 
         uint256 treasuryAmount = grossFee - holderAmount;
         LibCustody.moveReservation(sourceAccount, LibCustody.feeAccount(), asset, treasuryAmount);
         LibGlobalRewards.accrueReservedTreasuryFee(asset, treasuryAmount);
+    }
+
+    function _tryAllocatePrimaryFee(
+        uint256 basketId,
+        bytes32 sourceAccount,
+        address asset,
+        uint256 assetIndex,
+        uint256 amount
+    ) private returns (bool) {
+        if (amount == 0) return false;
+        IStaticsBasketRewardLedger ledger = ledgerFor(basketId);
+        if (
+            LibRewardPolicy.isRestricted(asset)
+                || (LibBasket.basketStorage().impairedAssets[basketId] & (uint256(1) << assetIndex)) != 0
+                || !ledger.canAccrueReserved(asset, amount)
+        ) return false;
+
+        _accrueReserved(basketId, sourceAccount, asset, amount, ledger);
+        return true;
     }
 
     function tryAllocate(uint256 basketId, bytes32 sourceAccount, address asset, uint256 amount)
@@ -67,8 +87,18 @@ library LibBasketHolderRewards {
         IStaticsBasketRewardLedger ledger = ledgerFor(basketId);
         if (!canFundAsset(ledger, basketId, asset) || !ledger.canAccrueReserved(asset, amount)) return false;
 
+        _accrueReserved(basketId, sourceAccount, asset, amount, ledger);
+        return true;
+    }
+
+    function _accrueReserved(
+        uint256 basketId,
+        bytes32 sourceAccount,
+        address asset,
+        uint256 amount,
+        IStaticsBasketRewardLedger ledger
+    ) private {
         LibCustody.moveReservation(sourceAccount, LibCustody.basketHolderRewardAccount(basketId), asset, amount);
         ledger.accrueReserved(asset, amount);
-        return true;
     }
 }

@@ -116,7 +116,8 @@ contract BasketConversionFacet is IStaticsBasketConversion, ReentrancyGuard {
         if (!manager.isUnlocked()) revert UnauthorizedConversion();
         LibBasket.Basket storage b = LibBasket.basketStorage().baskets[m.basketId];
         uint256 supply = IERC20(b.token).totalSupply();
-        uint256[] memory required = LibBasketMint.quote(b, shares, supply);
+        LibBasketMint.MintQuote memory quoted = LibBasketMint.quote(b, shares, supply, true);
+        uint256[] memory required = quoted.amountsIn;
         if (expected.length != required.length) revert StaleConversionQuote();
         uint256[] memory beforeBalances = new uint256[](required.length);
         for (uint256 i; i < required.length; ++i) {
@@ -132,7 +133,10 @@ contract BasketConversionFacet is IStaticsBasketConversion, ReentrancyGuard {
             }
             LibCustody.reserve(LibCustody.basketAccount(m.basketId), asset, required[i]);
         }
-        LibBasketMint.mintFromRetainedPrincipal(m.basketId, shares, msg.sender, receiver);
+        b = LibBasketMint.validateRetainedMint(m.basketId, shares, receiver);
+        // Bundle amounts and fee tiers are immutable. Supply must still match after delivery.
+        if (IERC20(b.token).totalSupply() != supply) revert StaleConversionQuote();
+        LibBasketMint.mintFromRetainedPrincipal(b, m.basketId, shares, msg.sender, receiver, quoted);
     }
 
     function prefundBasketConversion(PoolId id, address payer, uint256 amount) external nonReentrant {

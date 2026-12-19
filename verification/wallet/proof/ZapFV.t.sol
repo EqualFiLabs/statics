@@ -105,7 +105,7 @@ contract ZapHostFV is BasketHolderRewardsFacet {
 
     function quoteMint(uint256 id, uint256 shares) external view returns (uint256[] memory) {
         LibBasket.Basket storage b = LibBasket.basketStorage().baskets[id];
-        return LibBasketMint.quote(b, shares, ERC20(b.token).totalSupply());
+        return LibBasketMint.quote(b, shares, ERC20(b.token).totalSupply(), false).amountsIn;
     }
 
     function assertBacking(address a, uint256 n) external view {

@@ -27,10 +27,13 @@ contract BasketRedemptionFacet is ReentrancyGuard {
 
     struct RedeemSettlement {
         uint256 basketId;
-        uint256 shares;
-        uint256 supply;
         address receiver;
         bytes32 custodyAccount;
+    }
+
+    struct RedeemQuote {
+        uint256[] amountsOut;
+        uint256[] backing;
     }
 
     function redeem(uint256 basketId, uint256 shares, address receiver, uint256[] calldata minAmountsOut)
@@ -68,33 +71,30 @@ contract BasketRedemptionFacet is ReentrancyGuard {
         if (minAmountsOut.length != configured.assets.length) revert InvalidAmountsLength();
         uint256 supply = IERC20(configured.token).totalSupply();
         if (shares > IERC20(configured.token).balanceOf(msg.sender)) revert InvalidShares();
-        amountsOut = _quoteRedeem(bs, configured, basketId, shares, supply);
+        RedeemQuote memory quoted = _quoteRedeem(bs, configured, basketId, shares, supply, true);
 
         StaticsBasketToken(configured.token).burn(msg.sender, shares);
         RedeemSettlement memory settlement = RedeemSettlement({
-            basketId: basketId,
-            shares: shares,
-            supply: supply,
-            receiver: receiver,
-            custodyAccount: LibCustody.basketAccount(basketId)
+            basketId: basketId, receiver: receiver, custodyAccount: LibCustody.basketAccount(basketId)
         });
-        _settleRedemption(bs, configured, settlement, minAmountsOut, amountsOut);
+        _settleRedemption(bs, configured, settlement, minAmountsOut, quoted);
         emit IStaticsBasket.BasketRedeemed(basketId, msg.sender, receiver, shares);
         if (impaired) emit IStaticsBasketImpairment.BasketImpairedRedeemed(basketId, msg.sender, receiver, shares);
+        return quoted.amountsOut;
     }
 
     function quoteRedeem(uint256 basketId, uint256 shares) external view returns (uint256[] memory amountsOut) {
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
         LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         _enforceRedemptionMode(bs, basketId, false);
-        amountsOut = _quoteRedeem(bs, configured, basketId, shares, IERC20(configured.token).totalSupply());
+        return _quoteRedeem(bs, configured, basketId, shares, IERC20(configured.token).totalSupply(), false).amountsOut;
     }
 
     function quoteRedeemImpaired(uint256 basketId, uint256 shares) external view returns (uint256[] memory amountsOut) {
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
         LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         _enforceRedemptionMode(bs, basketId, true);
-        return _quoteRedeem(bs, configured, basketId, shares, IERC20(configured.token).totalSupply());
+        return _quoteRedeem(bs, configured, basketId, shares, IERC20(configured.token).totalSupply(), false).amountsOut;
     }
 
     function _enforceRedemptionMode(LibBasket.BasketStorage storage bs, uint256 basketId, bool impaired) private view {
@@ -108,7 +108,7 @@ contract BasketRedemptionFacet is ReentrancyGuard {
         LibBasket.Basket storage configured,
         RedeemSettlement memory settlement,
         uint256[] calldata minAmountsOut,
-        uint256[] memory amountsOut
+        RedeemQuote memory quoted
     ) private {
         uint256 length = configured.assets.length;
         uint256 impairedMask = bs.impairedAssets[settlement.basketId];
@@ -117,7 +117,7 @@ contract BasketRedemptionFacet is ReentrancyGuard {
                 if (minAmountsOut[i] != 0) revert MinimumOutputNotMet(configured.assets[i], 0, minAmountsOut[i]);
                 continue;
             }
-            _redeemAsset(bs, configured, settlement, i, minAmountsOut[i], amountsOut[i]);
+            _redeemAsset(bs, configured, settlement, i, minAmountsOut[i], quoted);
         }
     }
 
@@ -127,15 +127,15 @@ contract BasketRedemptionFacet is ReentrancyGuard {
         RedeemSettlement memory settlement,
         uint256 index,
         uint256 minimumAmountOut,
-        uint256 payout
+        RedeemQuote memory quoted
     ) private {
         address asset = configured.assets[index];
-        uint256 baseOut =
-            LibBasket.backingReduction(configured.bundleAmounts[index], settlement.supply, settlement.shares);
+        uint256 baseOut = quoted.backing[index];
+        uint256 payout = quoted.amountsOut[index];
         uint256 available = bs.vaultBalances[settlement.basketId][asset];
         if (baseOut > available) revert InsufficientVaultBalance(asset, baseOut, available);
         bs.vaultBalances[settlement.basketId][asset] = available - baseOut;
-        LibBasketHolderRewards.allocatePrimaryFee(settlement.basketId, asset, baseOut - payout);
+        LibBasketHolderRewards.allocatePrimaryFee(settlement.basketId, index, baseOut - payout);
         uint256 received;
         if (payout != 0) {
             (, received) =
@@ -149,12 +149,14 @@ contract BasketRedemptionFacet is ReentrancyGuard {
         LibBasket.Basket storage configured,
         uint256 basketId,
         uint256 shares,
-        uint256 supply
-    ) private view returns (uint256[] memory amountsOut) {
+        uint256 supply,
+        bool retainBacking
+    ) private view returns (RedeemQuote memory quoted) {
         if (shares == 0 || shares > supply) revert InvalidShares();
         uint256 length = configured.assets.length;
         uint256 feeShares = LibBasket.selectFeeShares(configured.redemptionFeeTiers, shares);
-        amountsOut = new uint256[](length);
+        quoted.amountsOut = new uint256[](length);
+        if (retainBacking) quoted.backing = new uint256[](length);
         uint256 impairedMask = bs.impairedAssets[basketId];
         for (uint256 i; i < length; ++i) {
             if (impairedMask & (uint256(1) << i) != 0) continue;
@@ -164,7 +166,8 @@ contract BasketRedemptionFacet is ReentrancyGuard {
             uint256 available = bs.vaultBalances[basketId][asset];
             if (baseOut > available) revert InsufficientVaultBalance(asset, baseOut, available);
             uint256 fee = LibBasket.convertFeeShares(bundleAmount, feeShares);
-            amountsOut[i] = fee < baseOut ? baseOut - fee : 0;
+            quoted.amountsOut[i] = fee < baseOut ? baseOut - fee : 0;
+            if (retainBacking) quoted.backing[i] = baseOut;
         }
     }
 
