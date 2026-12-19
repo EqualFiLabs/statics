@@ -21,8 +21,11 @@ existing behavior.
 Existing and new General pools use the deployed `StaticsSwapFeeHook`. Basket
 pools use one separate immutable `StaticsBasketHook`, serving multiple pools.
 The Basket hook is standalone and does not inherit from the deployed hook or a
-shared Statics hook base. The deployed General hook source and existing PoolKeys
-remain unchanged.
+shared Statics hook base. Both hooks use a pure internal library for fee rounding.
+Existing pools keep their deployed hook addresses in their PoolKeys. Verify each
+historical deployment with its original compiler input and artifacts. For a new
+deployment, mine a salt against the exact candidate creation bytecode and
+constructor arguments to satisfy the required permission bits.
 
 The Diamond registers each PoolId before initializing it in the same transaction.
 Both hooks reject initialization of unregistered pools; the Basket hook also

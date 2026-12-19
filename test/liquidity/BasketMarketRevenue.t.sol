@@ -2,6 +2,9 @@
 pragma solidity 0.8.33;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Vm} from "forge-std/Vm.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {BalanceDelta, toBalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -47,6 +50,7 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
 
     function testBilateralRewardsWithBasketZeroAsCurrencyZero() public {
         _market(true, 3);
+        pools.setProtocolPoolFeeRate(poolId, IStaticsProtocolPools.PoolSwapFeeRate(251, 713));
         _globalStake();
         _exerciseAndClaim();
     }
@@ -279,22 +283,58 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
     }
 
     function _fourSwaps() private {
+        StaticsBasketHook.PoolFeeRate memory rate = hook.poolFeeRate(poolId);
         for (uint256 i; i < 4; ++i) {
-            uint256 before0 = hook.claimLiability(key.currency0);
-            uint256 before1 = hook.claimLiability(key.currency1);
-            bool direction = i % 2 == 0;
-            vm.prank(alice);
-            v4Router.swap(
-                key,
-                SwapParams(
-                    direction,
-                    i < 2 ? -int256(0.1 ether) : int256(0.05 ether),
-                    direction ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
-                )
-            );
-            assertGt(hook.claimLiability(key.currency0), before0);
-            assertGt(hook.claimLiability(key.currency1), before1);
+            _assertBilateralFees(i % 2 == 0, i < 2 ? -int256(0.1 ether) : int256(0.05 ether), rate);
         }
+    }
+
+    function _assertBilateralFees(bool zeroForOne, int256 amount, StaticsBasketHook.PoolFeeRate memory rate) private {
+        bool exactInput = amount < 0;
+        bool specifiedCurrencyIs0 = zeroForOne == exactInput;
+        Currency specified = specifiedCurrencyIs0 ? key.currency0 : key.currency1;
+        Currency unspecified = specifiedCurrencyIs0 ? key.currency1 : key.currency0;
+        uint256 beforeSpecified = hook.claimLiability(specified);
+        uint256 beforeUnspecified = hook.claimLiability(unspecified);
+
+        vm.recordLogs();
+        vm.prank(alice);
+        v4Router.swap(
+            key, SwapParams(zeroForOne, amount, zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1)
+        );
+        // The PoolManager logs the swap delta before applying the afterSwap fee.
+        BalanceDelta delta = _poolSwapDelta(vm.getRecordedLogs());
+
+        uint256 expectedSpecified = exactInput
+            ? _fee(uint256(-amount), rate.inputFeePips, true)
+            : _fee(uint256(amount), rate.outputFeePips, false);
+        int256 rawOtherLeg = specifiedCurrencyIs0 ? delta.amount1() : delta.amount0();
+        uint256 expectedUnspecified = exactInput
+            ? _fee(uint256(rawOtherLeg), rate.outputFeePips, true)
+            : _fee(uint256(-rawOtherLeg), rate.inputFeePips, false);
+        assertGt(expectedSpecified, 0);
+        assertGt(expectedUnspecified, 0);
+        assertEq(hook.claimLiability(specified) - beforeSpecified, expectedSpecified);
+        assertEq(hook.claimLiability(unspecified) - beforeUnspecified, expectedUnspecified);
+    }
+
+    function _poolSwapDelta(Vm.Log[] memory logs) private view returns (BalanceDelta) {
+        for (uint256 i; i < logs.length; ++i) {
+            if (
+                logs[i].emitter == address(poolManager) && logs[i].topics[0] == IPoolManager.Swap.selector
+                    && logs[i].topics[1] == PoolId.unwrap(poolId)
+            ) {
+                (int128 amount0, int128 amount1,,,,) =
+                    abi.decode(logs[i].data, (int128, int128, uint160, uint128, int24, uint24));
+                return toBalanceDelta(amount0, amount1);
+            }
+        }
+        revert("missing pool swap event");
+    }
+
+    function _fee(uint256 amount, uint256 feePips, bool exactInput) private pure returns (uint256) {
+        uint256 denominator = exactInput ? 1_000_000 : 1_000_000 - feePips;
+        return (amount * feePips + denominator - 1) / denominator;
     }
 
     function _exerciseAndClaim() private {

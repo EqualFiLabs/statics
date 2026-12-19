@@ -40,7 +40,6 @@ contract StaticsSwapFeeHook is BaseHook, IStaticsSwapFeeHook, IUnlockCallback {
     using SafeCast for uint256;
 
     uint256 private constant BPS = 10_000;
-    uint256 private constant PIPS = 1_000_000;
     uint256 private constant CREATOR_SHARE_BPS = LibProtocolPoolFee.CREATOR_SHARE_BPS;
     uint8 private constant UNLOCK_SETTLE = 1;
     uint8 private constant UNLOCK_STAKER = 2;
@@ -362,8 +361,8 @@ contract StaticsSwapFeeHook is BaseHook, IStaticsSwapFeeHook, IUnlockCallback {
         bool exactInput = params.amountSpecified < 0;
         EffectiveRate memory rate = _effectiveRate(poolId);
         uint16 feePips = exactInput ? rate.inputFeePips : rate.outputFeePips;
-        uint256 realized = _absolute(params.amountSpecified);
-        charged = exactInput ? _feeFromGross(realized, feePips) : _feeFromNet(realized, feePips);
+        uint256 realized = LibProtocolPoolFee.absolute(params.amountSpecified);
+        charged = LibProtocolPoolFee.feeForSwapLeg(realized, feePips, exactInput);
         Currency specified = (params.zeroForOne == exactInput) ? key.currency0 : key.currency1;
         uint256 stakerAmount;
         if (charged != 0) stakerAmount = _accrueSwapLegFee(poolId, specified, realized, charged, true);
@@ -419,19 +418,18 @@ contract StaticsSwapFeeHook is BaseHook, IStaticsSwapFeeHook, IUnlockCallback {
         EffectiveRate memory rate = _effectiveRate(poolId);
         context.specifiedFeePips = context.exactInput ? rate.inputFeePips : rate.outputFeePips;
         context.unspecifiedFeePips = context.exactInput ? rate.outputFeePips : rate.inputFeePips;
-        context.specifiedCharged = context.exactInput
-            ? _feeFromGross(_absolute(params.amountSpecified), context.specifiedFeePips)
-            : _feeFromNet(_absolute(params.amountSpecified), context.specifiedFeePips);
+        context.specifiedCharged = LibProtocolPoolFee.feeForSwapLeg(
+            LibProtocolPoolFee.absolute(params.amountSpecified), context.specifiedFeePips, context.exactInput
+        );
         _enforceCompleteSpecifiedFill(
             params.amountSpecified,
             context.specifiedCurrencyIs0 ? delta.amount0() : delta.amount1(),
             context.specifiedCharged
         );
         context.currency = context.specifiedCurrencyIs0 ? key.currency1 : key.currency0;
-        context.realized = _absolute(int256(context.specifiedCurrencyIs0 ? delta.amount1() : delta.amount0()));
-        charged = context.exactInput
-            ? _feeFromGross(context.realized, context.unspecifiedFeePips)
-            : _feeFromNet(context.realized, context.unspecifiedFeePips);
+        context.realized =
+            LibProtocolPoolFee.absolute(int256(context.specifiedCurrencyIs0 ? delta.amount1() : delta.amount0()));
+        charged = LibProtocolPoolFee.feeForSwapLeg(context.realized, context.unspecifiedFeePips, context.exactInput);
         if (charged != 0) {
             uint256 stakerAmount = _accrueSwapLegFee(poolId, context.currency, context.realized, charged, false);
             packedStakerFees = context.specifiedCurrencyIs0 ? stakerAmount << 128 : stakerAmount;
@@ -695,19 +693,6 @@ contract StaticsSwapFeeHook is BaseHook, IStaticsSwapFeeHook, IUnlockCallback {
         emit GeneralFeeAllocationSet(
             allocation.polShareBps, allocation.staticsStakerShareBps, allocation.treasuryShareBps
         );
-    }
-
-    function _feeFromGross(uint256 amount, uint16 feePips) private pure returns (uint256) {
-        return Math.mulDiv(amount, feePips, PIPS, Math.Rounding.Ceil);
-    }
-
-    function _feeFromNet(uint256 amount, uint16 feePips) private pure returns (uint256) {
-        if (feePips == 0) return 0;
-        return Math.mulDiv(amount, feePips, PIPS - feePips, Math.Rounding.Ceil);
-    }
-
-    function _absolute(int256 value) private pure returns (uint256) {
-        return value < 0 ? uint256(-(value + 1)) + 1 : uint256(value);
     }
 
     function _enforceRegistered(PoolId poolId) private view {
