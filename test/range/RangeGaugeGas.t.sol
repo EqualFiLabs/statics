@@ -20,8 +20,8 @@ contract RangeGaugeGasHarness is RangeGaugeCallbackHarness, MarketTapeObservatio
 
 contract RangeGaugeGasTest is Test {
     uint256 private constant REVIEWED_HOOK_BASELINE = 17_081;
-    uint256 private constant IMMUTABLE_FOUNDATION_PUBLIC_HOOK_RUNTIME = 17_113;
-    uint256 private constant MARKET_TAPE_PERMISSIONED_HOOK_RUNTIME = 15_576;
+    uint256 private constant PUBLIC_HOOK_RUNTIME_WITH_METADATA = 17_141;
+    uint256 private constant PERMISSIONED_HOOK_RUNTIME_WITH_METADATA = 15_617;
     uint256 private constant EIP170_RUNTIME_LIMIT = 24_576;
     uint256 private constant MIN_HOOK_HEADROOM = 256;
     uint256 private constant MIN_POSITION_FACET_HEADROOM = 1_024;
@@ -54,24 +54,31 @@ contract RangeGaugeGasTest is Test {
         assertLe(runtimeSize, EIP170_RUNTIME_LIMIT - MIN_HOOK_HEADROOM);
     }
 
-    /// @dev Pin the native/pip hook with immutable extension points and the unchanged permissioned hook.
-    function test_HookRuntimesRemainPinned() public {
+    /// @dev Pin both deployed runtimes with their IPFS compiler metadata.
+    function test_HookRuntimesRemainPinned() public view {
         _assertPinnedRuntime(
             vm.getDeployedCode("src/liquidity/StaticsSwapFeeHook.sol:StaticsSwapFeeHook"),
-            IMMUTABLE_FOUNDATION_PUBLIC_HOOK_RUNTIME
+            PUBLIC_HOOK_RUNTIME_WITH_METADATA
         );
         _assertPinnedRuntime(
             vm.getDeployedCode("src/liquidity/StaticsPermissionedSwapFeeHook.sol:StaticsPermissionedSwapFeeHook"),
-            MARKET_TAPE_PERMISSIONED_HOOK_RUNTIME
+            PERMISSIONED_HOOK_RUNTIME_WITH_METADATA
         );
     }
 
-    function _assertPinnedRuntime(bytes memory runtime, uint256 metadataNoneLength) private pure {
-        // The release dry run adds IPFS metadata. Pin the same executable length in both profiles.
+    function _assertPinnedRuntime(bytes memory runtime, uint256 expectedLength) private pure {
+        assertEq(runtime.length, expectedLength);
         uint256 metadataLength =
             uint256(uint8(runtime[runtime.length - 2])) * 256 + uint256(uint8(runtime[runtime.length - 1]));
-        assertTrue(metadataLength == 10 || metadataLength == 51);
-        assertEq(runtime.length - metadataLength - 2, metadataNoneLength - 12);
+        assertEq(metadataLength, 51);
+
+        uint256 metadataStart = runtime.length - metadataLength - 2;
+        bytes10 ipfsPrefix;
+        assembly ("memory-safe") {
+            ipfsPrefix := mload(add(add(runtime, 0x20), metadataStart))
+        }
+        // The CBOR map begins with the ipfs key and a 34-byte SHA-256 multihash.
+        assertEq(bytes32(ipfsPrefix), bytes32(hex"a2646970667358221220"));
     }
 
     /// @dev Excluded from optimizer-disabled coverage because instrumentation changes runtime size.
