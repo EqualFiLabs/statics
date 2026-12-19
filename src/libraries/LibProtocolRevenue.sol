@@ -12,6 +12,7 @@ import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {IStaticsProtocolPools} from "../interfaces/IStaticsProtocolPools.sol";
 import {IStaticsProtocolRevenue} from "../interfaces/IStaticsProtocolRevenue.sol";
+import {IStaticsSwapFeeHook} from "../interfaces/IStaticsSwapFeeHook.sol";
 import {LibBasketMarkets} from "./LibBasketMarkets.sol";
 import {LibBasketHolderRewards} from "./LibBasketHolderRewards.sol";
 import {LibCustody} from "./LibCustody.sol";
@@ -33,6 +34,23 @@ library LibProtocolRevenue {
 
     error InvalidRewardAsset(PoolId poolId, address asset);
     error GeneralPoolBasketReward(PoolId poolId, uint256 amount);
+
+    function accrueHookDistribution(
+        PoolId poolId,
+        address asset,
+        IStaticsSwapFeeHook.FeeDistribution memory distribution
+    ) internal {
+        accrueReceived(
+            poolId,
+            asset,
+            IStaticsProtocolRevenue.ProtocolFeeDistribution({
+                basketStaker: distribution.basketStaker,
+                staticsStaker: distribution.staticsStaker,
+                creator: distribution.creator,
+                treasury: distribution.treasury
+            })
+        );
+    }
 
     function accrueReceived(
         PoolId poolId,
