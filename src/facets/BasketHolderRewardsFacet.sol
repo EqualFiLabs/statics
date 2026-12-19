@@ -35,7 +35,7 @@ contract BasketHolderRewardsFacet is IStaticsBasketHolderRewards, ReentrancyGuar
         returns (uint256 received)
     {
         IStaticsBasketRewardLedger ledger = _holderLedgerForAsset(basketId, asset);
-        if (!LibBasketHolderRewards.canFundAsset(ledger, basketId, asset) || ledger.effectiveEligibleShares() == 0) {
+        if (!LibBasketHolderRewards.canFundSupportedAsset(basketId, asset) || ledger.effectiveEligibleShares() == 0) {
             revert BasketHolderRewardFundingUnavailable(basketId, asset);
         }
         if (amount == 0) revert EmptyBasketHolderRewardFunding();

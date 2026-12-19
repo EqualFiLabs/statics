@@ -9,8 +9,8 @@ contract TermsFV {
         return LibIndexMath.indexDelta(v, d, r);
     }
 
-    function fee(uint256 v, uint16 basis, bool ok) external pure returns (uint256) {
-        return T.eligibleFeeShare(v, basis, ok);
+    function fee(uint256 v, uint16 basis) external pure returns (uint256) {
+        return T.eligibleFeeShare(v, basis);
     }
 
     function age(uint256 t, uint256 p, uint256 s, uint256 a) external pure returns (uint256) {

@@ -50,8 +50,8 @@ library LibBasketRewardTerms {
         return uint40(Math.ceilDiv(pendingStart + ELIGIBILITY_DELAY, BUCKET_SIZE) * BUCKET_SIZE);
     }
 
-    /// @dev The caller keeps the remainder for treasury. Use supply after rolling due maturities.
-    function eligibleFeeShare(uint256 grossFee, uint16 shareBps, bool canCredit) internal pure returns (uint256) {
-        return canCredit ? Math.mulDiv(grossFee, shareBps, LibBasket.BPS) : 0;
+    /// @dev Round the holder share down. The caller keeps the remainder for treasury.
+    function eligibleFeeShare(uint256 grossFee, uint16 shareBps) internal pure returns (uint256) {
+        return Math.mulDiv(grossFee, shareBps, LibBasket.BPS);
     }
 }
