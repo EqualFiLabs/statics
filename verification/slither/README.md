@@ -23,7 +23,7 @@ migration or modify the already deployed Genesis system.
 ## Reproduce
 
 GitHub Actions is the release-evidence runner. It pins Python 3.12, Foundry
-`nightly-bdd1162b2c24814d2424ffad4f8c587827f1a6ab` (`1.8.2-nightly`), and
+from the [repository pin](../../.foundry-version) (includes the fix for [duplicate arithmetic lint records](https://github.com/foundry-rs/foundry/pull/17177)), and
 Slither 0.11.6. The public check reports aggregate counts and the gate result.
 Run the same campaign locally to collect private review evidence.
 
