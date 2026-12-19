@@ -13,6 +13,7 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {IStaticsBorrowLiquidity} from "../../src/interfaces/IStaticsBorrowLiquidity.sol";
+import {IStaticsBasketToken} from "../../src/interfaces/IStaticsBasketToken.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
 import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.sol";
@@ -20,6 +21,7 @@ import {IStaticsRangeGauge} from "../../src/interfaces/IStaticsRangeGauge.sol";
 import {IStaticsPosition} from "../../src/interfaces/IStaticsPosition.sol";
 import {StaticsLiquidityManager} from "../../src/liquidity/StaticsLiquidityManager.sol";
 import {StaticsFlashArbitrageReceiver} from "../../src/periphery/StaticsFlashArbitrageReceiver.sol";
+import {LendingFacet} from "../../src/facets/LendingFacet.sol";
 import {BasketConversionRequest} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
 import {LibBasketConversion} from "../../src/libraries/LibBasketConversion.sol";
 import {BasketConversionStep, BasketConversionBounds} from "../../src/liquidity/StaticsBasketConversionRouter.sol";
@@ -52,7 +54,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         s.f = _fixture(2);
         _trade(s.f, true, 1000 ether, false, false);
         vm.prank(alice);
-        s.position = basketCollateral.createAndDepositBasketCollateral(s.f.basketId, 100 ether, alice);
+        s.position = IStaticsPosition(address(diamond)).createPosition(alice);
         vm.warp(block.timestamp + 25 hours);
         address[] memory aa = baskets.basket(s.f.basketId).assets;
         IStaticsBorrowLiquidity.LiquidityParams[] memory p = new IStaticsBorrowLiquidity.LiquidityParams[](2);
@@ -70,8 +72,8 @@ contract BasketConversionForkTest is BasketConversionForkBase {
             );
         }
         vm.prank(alice);
-        (s.loanId, s.nfts) = IStaticsBorrowLiquidity(address(diamond))
-            .borrowAndProvideLiquidity(s.position, s.f.basketId, 20 ether, p, alice);
+        (s.loanId, s.nfts) =
+            IStaticsBorrowLiquidity(address(diamond)).borrowAndProvideLiquidity(s.f.basketId, 20 ether, p, alice);
         for (uint256 i; i < 2; ++i) {
             vm.startPrank(alice);
             IERC721(posm).approve(manager, s.nfts[i]);
@@ -179,7 +181,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         assertEq(IERC20(AAPL).balanceOf(alice), looseBacking);
         assertEq(IERC20(s.f.token).balanceOf(alice), looseShares);
         assertEq(gauge.previewLpRewards(s.position, s.pools[0]).amounts[1], q);
-        assertEq(lending.loan(s.loanId).positionId, s.position);
+        assertEq(lending.loan(s.loanId).borrower, alice);
         _assertClaimAuthority(s);
         for (uint256 i; i < 2; ++i) {
             vm.prank(alice);
@@ -190,10 +192,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
             assertEq(gauge.lpLeg(s.position, s.pools[i]).liquidity, 0);
         }
         _fundRepayFromExistingWallet(s, bob);
-        assertEq(basketCollateral.basketCollateralPosition(s.position, s.f.basketId).lockedShares, 0);
-        uint256 deposited = basketCollateral.basketCollateralPosition(s.position, s.f.basketId).depositedShares;
-        vm.prank(bob);
-        basketCollateral.withdrawBasketCollateral(s.position, s.f.basketId, deposited, bob);
+        assertEq(IStaticsBasketToken(s.f.token).lockedBalanceOf(alice), 0);
         _creditBooks(s.f);
     }
 
@@ -201,11 +200,14 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         Strategy memory s = _strategy();
         vm.prank(alice);
         IERC721(address(diamond)).transferFrom(alice, bob, s.position);
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(LendingFacet.UnauthorizedBorrower.selector, s.loanId, bob));
+        lending.extend(s.loanId, new uint256[](2));
         vm.prank(alice);
-        baskets.redeem(s.f.basketId, 1 ether, bob, new uint256[](2));
+        baskets.redeem(s.f.basketId, 1 ether, alice, new uint256[](2));
         (address[] memory aa, uint256[] memory fees) = lending.quoteExtension(s.loanId);
         uint256 oldMaturity = lending.loan(s.loanId).maturity;
-        vm.startPrank(bob);
+        vm.startPrank(alice);
         for (uint256 i; i < aa.length; ++i) {
             IERC20(aa[i]).approve(address(diamond), fees[i]);
         }
@@ -215,11 +217,12 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         vm.warp(lending.quoteRecovery(s.loanId).recoverableAt + 1);
         uint256 earned = gauge.previewLpRewards(s.position, s.pools[0]).amounts[1];
         assertGt(earned, 0);
+        vm.prank(bob);
         lending.recover(s.loanId);
         assertEq(gauge.lpLeg(s.position, s.pools[0]).liquidity, 1e14);
         assertEq(IERC721(posm).ownerOf(s.nfts[0]), manager);
         assertEq(gauge.previewLpRewards(s.position, s.pools[0]).amounts[1], earned);
-        assertEq(basketCollateral.basketCollateralPosition(s.position, s.f.basketId).lockedShares, 0);
+        assertEq(IStaticsBasketToken(s.f.token).lockedBalanceOf(alice), 0);
         _creditBooks(s.f);
         vm.prank(bob);
         gauge.exitLiquidity(s.position, s.pools[0], 0, 0, block.timestamp);
@@ -235,11 +238,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         uint256 total = IERC20(s.f.token).totalSupply();
         vm.expectPartialRevert(bytes4(keccak256("InsufficientVaultBalance(address,uint256,uint256)")));
         baskets.quoteRedeem(s.f.basketId, total);
-        uint256 shares = IERC20(s.f.token).balanceOf(alice);
-        // The locked collateral cannot be sold; freely held supply remains redeemable.
-        vm.prank(alice);
-        basketCollateral.withdrawBasketCollateral(s.position, s.f.basketId, 79 ether, alice);
-        shares = IERC20(s.f.token).balanceOf(alice);
+        uint256 shares = IStaticsBasketToken(s.f.token).spendableBalanceOf(alice);
         bytes32 beforeState = _rollbackHash(s.f);
         BasketConversionRequest memory r = _request(s.f, false, false);
         r.limit = type(uint128).max;
@@ -382,8 +381,8 @@ contract BasketConversionForkTest is BasketConversionForkBase {
             );
         }
         vm.prank(alice);
-        (, uint256[] memory nfts) = IStaticsBorrowLiquidity(address(diamond))
-            .borrowAndProvideLiquidity(s.position, s.f.basketId, 20 ether, p, alice);
+        (, uint256[] memory nfts) =
+            IStaticsBorrowLiquidity(address(diamond)).borrowAndProvideLiquidity(s.f.basketId, 20 ether, p, alice);
         vm.prank(alice);
         IERC721(posm).transferFrom(alice, bob, nfts[0]);
         vm.prank(alice);

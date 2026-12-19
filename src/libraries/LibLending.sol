@@ -14,7 +14,7 @@ library LibLending {
     uint16 internal constant RECOVERY_CALLER_SHARE_BPS = 2_000;
 
     struct Loan {
-        uint256 positionId;
+        address borrower;
         uint256 basketId;
         uint256 collateralShares;
         uint256 feeShares;

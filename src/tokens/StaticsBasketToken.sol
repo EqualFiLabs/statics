@@ -36,6 +36,7 @@ contract StaticsBasketToken is ERC20, ERC20Permit, IStaticsBasketToken {
     IPoolManager public immutable poolManager;
 
     IStaticsBasketRewardLedger public override rewardLedger;
+    mapping(address account => uint256 shares) private lockedBalances;
 
     error OnlyProtocol(address caller);
     error InvalidSettlementAuthority(address authority);
@@ -44,6 +45,8 @@ contract StaticsBasketToken is ERC20, ERC20Permit, IStaticsBasketToken {
     error AuthorizationAlreadyPending(address from, address to, uint256 amount);
     error PoolManagerLocked();
     error SettlementBudgetExceeded(bool inbound, uint256 requested, uint256 available);
+    error InsufficientSpendableBalance(address account, uint256 requested, uint256 available);
+    error InvalidCreditLock(address account, uint256 lockedShares, uint256 burnedShares);
 
     constructor(string memory name, string memory symbol, address protocol_, uint256 basketId_, IPoolManager manager)
         ERC20(name, symbol)
@@ -78,6 +81,31 @@ contract StaticsBasketToken is ERC20, ERC20Permit, IStaticsBasketToken {
 
     function burn(address owner, uint256 shares) external onlyProtocol {
         _burn(owner, shares);
+    }
+
+    function lockedBalanceOf(address account) external view returns (uint256) {
+        return lockedBalances[account];
+    }
+
+    function spendableBalanceOf(address account) external view returns (uint256) {
+        return balanceOf(account) - lockedBalances[account];
+    }
+
+    /// @dev Only the lending path changes the aggregate lock. Wallet ownership and reward weight are unchanged.
+    function lockCredit(address account, uint256 shares) external onlyProtocol {
+        if (shares == 0) revert InvalidCreditLock(account, shares, 0);
+        _checkSpendable(account, balanceOf(account), shares);
+        lockedBalances[account] += shares;
+    }
+
+    /// @dev The Diamond derives both amounts from the loan it closes. Other locks still constrain the burn.
+    function closeCredit(address account, uint256 lockedShares, uint256 burnedShares) external onlyProtocol {
+        uint256 aggregate = lockedBalances[account];
+        if (lockedShares == 0 || lockedShares > aggregate || burnedShares > lockedShares) {
+            revert InvalidCreditLock(account, lockedShares, burnedShares);
+        }
+        lockedBalances[account] = aggregate - lockedShares;
+        if (burnedShares != 0) _burn(account, burnedShares);
     }
 
     /// @dev No wildcard endpoints or amounts. Consumption happens before the balance update.
@@ -145,14 +173,24 @@ contract StaticsBasketToken is ERC20, ERC20Permit, IStaticsBasketToken {
                 }
             }
         }
-        IStaticsBasketRewardLedger ledger = rewardLedger;
-        if (address(ledger) != address(0) && amount != 0 && from != to) {
+        if (amount != 0 && from != to) {
             uint256 fromBalance = from == address(0) ? 0 : balanceOf(from);
-            if (from != address(0) && amount > fromBalance) revert ERC20InsufficientBalance(from, fromBalance, amount);
-            uint256 toBalance = to == address(0) ? 0 : balanceOf(to);
-            ledger.onBalanceChange(from, to, amount, fromBalance, toBalance);
+            if (from != address(0)) {
+                if (amount > fromBalance) revert ERC20InsufficientBalance(from, fromBalance, amount);
+                _checkSpendable(from, fromBalance, amount);
+            }
+            IStaticsBasketRewardLedger ledger = rewardLedger;
+            if (address(ledger) != address(0)) {
+                uint256 toBalance = to == address(0) ? 0 : balanceOf(to);
+                ledger.onBalanceChange(from, to, amount, fromBalance, toBalance);
+            }
         }
         super._update(from, to, amount);
+    }
+
+    function _checkSpendable(address account, uint256 balance, uint256 amount) private view {
+        uint256 spendable = balance - lockedBalances[account];
+        if (amount > spendable) revert InsufficientSpendableBalance(account, amount, spendable);
     }
 
     function _transferSlot(address from, address to, uint256 amount) private pure returns (bytes32) {

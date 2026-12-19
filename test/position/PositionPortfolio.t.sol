@@ -5,7 +5,7 @@ import {IStaticsPositionPortfolio} from "../../src/interfaces/IStaticsPositionPo
 import {StaticsTestBase} from "../helpers/StaticsTestBase.sol";
 
 contract PositionPortfolioTest is StaticsTestBase {
-    function testPortfolioTracksBasketLoanAndRewardLifecycles() external {
+    function testPortfolioTracksRewardAndBasketLegsIndependentlyOfWalletCredit() external {
         (uint256 basketId, uint256 positionId, address[] memory rewardAssets) = _createPortfolioPosition();
         _assertPortfolioEntries(positionId, basketId, rewardAssets);
         _cycleLoanAndExit(positionId, basketId, rewardAssets);
@@ -55,11 +55,14 @@ contract PositionPortfolioTest is StaticsTestBase {
     }
 
     function _cycleLoanAndExit(uint256 positionId, uint256 basketId, address[] memory rewardAssets) private {
-        vm.prank(alice);
-        (uint256 loanId, uint256[] memory principals) = lending.borrow(positionId, basketId, 5 ether, alice);
+        vm.roll(block.number + 1);
+        vm.startPrank(alice);
+        basketCollateral.withdrawBasketCollateral(positionId, basketId, 5 ether, alice);
+        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 5 ether, alice);
+        vm.stopPrank();
         (uint256[] memory loanIds,) = positionPortfolio.loanIdsOfPosition(positionId, 0, 100);
-        assertEq(loanIds.length, 1);
-        assertEq(loanIds[0], loanId);
+        assertEq(loanIds.length, 0);
+        assertEq(lending.loan(loanId).borrower, alice);
 
         vm.startPrank(alice);
         assetA.approve(address(diamond), principals[0]);
@@ -67,7 +70,7 @@ contract PositionPortfolioTest is StaticsTestBase {
         lending.repay(loanId);
         globalRewards.optOutRewardAssets(positionId, rewardAssets);
         vm.roll(block.number + 1);
-        basketCollateral.withdrawBasketCollateral(positionId, basketId, 9.95 ether, alice);
+        basketCollateral.withdrawBasketCollateral(positionId, basketId, 5 ether, alice);
         vm.stopPrank();
     }
 

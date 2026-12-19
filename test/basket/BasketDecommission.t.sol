@@ -19,9 +19,7 @@ contract BasketDecommissionTest is StaticsTestBase {
         uint256 launchSupply = IERC20(token).totalSupply();
         _mintShares(basketId, token, alice, 10 ether);
         vm.startPrank(alice);
-        IERC20(token).approve(address(diamond), type(uint256).max);
-        uint256 positionId = basketCollateral.createAndDepositBasketCollateral(basketId, 10 ether, alice);
-        (uint256 loanId, uint256[] memory principals) = lending.borrow(positionId, basketId, 4 ether, alice);
+        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 4 ether, alice);
         vm.stopPrank();
 
         vm.expectEmit(true, true, false, true, address(diamond));
@@ -46,7 +44,7 @@ contract BasketDecommissionTest is StaticsTestBase {
                 LibBasket.BasketNotActive.selector, basketId, IStaticsBasket.BasketStatus.Quarantined
             )
         );
-        lending.borrow(positionId, basketId, 1 ether, alice);
+        lending.borrow(basketId, 1 ether, alice);
 
         vm.prank(alice);
         vm.expectRevert(
@@ -69,9 +67,9 @@ contract BasketDecommissionTest is StaticsTestBase {
         assetB.approve(address(diamond), principals[1]);
         lending.repay(loanId);
         vm.roll(block.number + 1);
-        uint256 positionShares = basketCollateral.basketCollateralPosition(positionId, basketId).depositedShares;
-        uint256[] memory redemption = baskets.quoteRedeem(basketId, positionShares);
-        basketCollateral.redeemBasketCollateral(positionId, basketId, positionShares, alice, redemption);
+        uint256 shares = IERC20(token).balanceOf(alice);
+        uint256[] memory redemption = baskets.quoteRedeem(basketId, shares);
+        baskets.redeem(basketId, shares, alice, redemption);
         vm.stopPrank();
 
         globalRewards.distributeTreasuryFees(address(assetA));
@@ -128,9 +126,7 @@ contract BasketDecommissionTest is StaticsTestBase {
         uint256 launchSupply = IERC20(token).totalSupply();
         _mintShares(basketId, token, alice, 10 ether);
         vm.startPrank(alice);
-        IERC20(token).approve(address(diamond), 10 ether);
-        uint256 positionId = basketCollateral.createAndDepositBasketCollateral(basketId, 10 ether, alice);
-        (uint256 loanId,) = lending.borrow(positionId, basketId, 10 ether, alice);
+        (uint256 loanId,) = lending.borrow(basketId, 10 ether, alice);
         vm.stopPrank();
         governance.decommissionBasket(basketId);
 
@@ -141,16 +137,13 @@ contract BasketDecommissionTest is StaticsTestBase {
         lending.recover(loanId);
 
         assertEq(IERC20(token).totalSupply(), launchSupply + recoveryQuote.unlockedShares);
-        assertEq(
-            basketCollateral.basketCollateralPosition(positionId, basketId).depositedShares,
-            recoveryQuote.unlockedShares
-        );
+        assertEq(IERC20(token).balanceOf(alice), recoveryQuote.unlockedShares);
         assertEq(uint8(baskets.basketStatus(basketId)), uint8(IStaticsBasket.BasketStatus.ExitOnly));
 
         vm.roll(block.number + 1);
         uint256[] memory redemption = baskets.quoteRedeem(basketId, recoveryQuote.unlockedShares);
         vm.prank(alice);
-        basketCollateral.redeemBasketCollateral(positionId, basketId, recoveryQuote.unlockedShares, alice, redemption);
+        baskets.redeem(basketId, recoveryQuote.unlockedShares, alice, redemption);
         assertEq(IERC20(token).totalSupply(), launchSupply);
     }
 
