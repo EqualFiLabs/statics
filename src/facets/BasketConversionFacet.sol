@@ -17,6 +17,7 @@ import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {IStaticsBasketConversion, IStaticsBasketConversionDelivery} from "../interfaces/IStaticsBasketConversion.sol";
+import {IStaticsBasketRewardLedger} from "../interfaces/IStaticsBasketRewardLedger.sol";
 import {IStaticsBasketToken} from "../interfaces/IStaticsBasketToken.sol";
 import {LibBasket} from "../libraries/LibBasket.sol";
 import {LibBasketMarkets} from "../libraries/LibBasketMarkets.sol";
@@ -38,6 +39,7 @@ contract BasketConversionFacet is IStaticsBasketConversion, ReentrancyGuard {
     IPoolManager private immutable manager;
 
     error InvalidConversionMarket();
+    error ConversionRewardCustodyMismatch(uint256 basketId);
     error UnauthorizedConversion();
     error ConversionCreationPaused();
     error PermissionlessConversionCreationDisabled();
@@ -60,12 +62,13 @@ contract BasketConversionFacet is IStaticsBasketConversion, ReentrancyGuard {
 
     function basketConversionMarket(PoolId id) external view returns (Market memory result) {
         LibBasketMarkets.Market storage m = _market(id);
+        address token = LibBasket.basketStorage().baskets[m.basketId].token;
         result = Market(
             m.key,
             m.basketId,
-            LibBasket.basketStorage().baskets[m.basketId].token,
+            token,
             m.basketAsset,
-            m.lifecycle == LibBasketMarkets.Lifecycle.Active
+            m.lifecycle == LibBasketMarkets.Lifecycle.Active && _hasRewardCustody(token)
         );
     }
 
@@ -86,6 +89,7 @@ contract BasketConversionFacet is IStaticsBasketConversion, ReentrancyGuard {
         if (LibGovernance.governanceStorage().pausedActions & LibGovernance.PAUSE_LIQUIDITY != 0) {
             revert ConversionCreationPaused();
         }
+        if (!_hasRewardCustody(b.token)) revert ConversionRewardCustodyMismatch(id);
         _collectFee(maximum);
         (address a, address c) = b.token < quote ? (b.token, quote) : (quote, b.token);
         PoolKey memory key = PoolKey(Currency.wrap(a), Currency.wrap(c), 0, 1, IHooks(conversionHook));
@@ -149,6 +153,20 @@ contract BasketConversionFacet is IStaticsBasketConversion, ReentrancyGuard {
     function _activeMarket(PoolId id) private view returns (LibBasketMarkets.Market storage m) {
         m = _market(id);
         LibBasketMarkets.validate(m, id, 0);
+        address token = LibBasket.basketStorage().baskets[m.basketId].token;
+        if (!_hasRewardCustody(token)) revert ConversionRewardCustodyMismatch(m.basketId);
+    }
+
+    function _hasRewardCustody(address token) private view returns (bool) {
+        if (conversionZap == address(0) || conversionRouter == address(0)) return false;
+        // A conversion installation or adapter change cannot alter an existing basket's committed exclusions.
+        try IStaticsBasketToken(token).rewardLedger() returns (IStaticsBasketRewardLedger ledger) {
+            return address(ledger) != address(0) && ledger.poolManager() == address(manager)
+                && ledger.isExcluded(conversionHook) && ledger.isExcluded(conversionZap)
+                && ledger.isExcluded(conversionRouter);
+        } catch {
+            return false;
+        }
     }
 
     function _collectFee(uint256 maximum) private {

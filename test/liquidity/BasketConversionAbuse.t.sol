@@ -74,8 +74,8 @@ contract BasketConversionAbuseTest is BasketConversionTestBase {
     }
 
     function testDirectMintRejectsMissingPartialExcessStaleAndReusedArrivals() public {
-        Fixture memory f = _fixture(false);
         ConversionDeliveryProbe probe = _probe();
+        Fixture memory f = _fixture(false);
         uint256 donation = 1 ether;
         assetA.mint(address(diamond), donation);
         for (uint256 mode = 1; mode <= 6; ++mode) {
@@ -91,8 +91,8 @@ contract BasketConversionAbuseTest is BasketConversionTestBase {
     }
 
     function testDirectMintHoldsSharedGuardAndRejectsLockedManager() public {
-        Fixture memory f = _fixture(false);
         ConversionDeliveryProbe probe = _probe();
+        Fixture memory f = _fixture(false);
         vm.prank(address(probe));
         vm.expectRevert(BasketConversionFacet.UnauthorizedConversion.selector);
         conversion.mintBasketConversion(f.poolId, 1 ether, alice, new uint256[](2));

@@ -26,26 +26,56 @@ contract BasketConversionFacetTest is StaticsTestBase {
     MockERC20 private quote;
     uint256 private basketId;
     address private basketToken;
+    uint256 private preConversionBasket;
 
     function setUp() public override {
         super.setUp();
-        (IPoolManager pm,) = _localLiquidity();
+        (preConversionBasket,) = _createDefaultBasket(0, 0);
         // A minimal initialization callback isolates facet registration from conversion execution.
-        address hook = address(0x12000);
-        vm.etch(hook, type(ConversionRegistrationHook).runtimeCode);
-        // The registry commits deployed adapter addresses even when this test never calls them.
+        vm.etch(address(0x12000), type(ConversionRegistrationHook).runtimeCode);
         vm.etch(address(0x123), hex"00");
         vm.etch(address(0x456), hex"00");
-        BasketConversionFacet implementation = new BasketConversionFacet(hook, address(0x123), address(0x456), pm);
-        IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](1);
-        cut[0] = IDiamondCut.FacetCut(
-            address(implementation), IDiamondCut.FacetCutAction.Add, StaticsSelectors.basketConversion()
-        );
-        IDiamondCut(address(diamond)).diamondCut(cut, address(0), "");
+        _installFacet(address(0x123), IDiamondCut.FacetCutAction.Add);
         conversion = IStaticsBasketConversion(address(diamond));
         quote = new MockERC20("Quote", "Q", 18);
         (basketId, basketToken) = _createDefaultBasket(0, 0);
         IStaticsProtocolPools(address(diamond)).setPoolCreationFee(0);
+    }
+
+    function _installFacet(address zap, IDiamondCut.FacetCutAction action) private {
+        (IPoolManager pm,) = _localLiquidity();
+        BasketConversionFacet implementation = new BasketConversionFacet(address(0x12000), zap, address(0x456), pm);
+        IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](1);
+        cut[0] = IDiamondCut.FacetCut(address(implementation), action, StaticsSelectors.basketConversion());
+        IDiamondCut(address(diamond)).diamondCut(cut, address(0), "");
+    }
+
+    function testBasketLaunchedBeforeConversionRemainsDirectOnly() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(BasketConversionFacet.ConversionRewardCustodyMismatch.selector, preConversionBasket)
+        );
+        conversion.createBasketConversionMarket(preConversionBasket, address(quote), 0, block.timestamp);
+        assertEq(baskets.quoteMint(preConversionBasket, 1 ether).length, 2);
+    }
+
+    function testNewZapMustMatchTheBasketsFixedRewardExclusions() public {
+        PoolId id = conversion.createBasketConversionMarket(basketId, address(quote), 0, block.timestamp);
+        vm.etch(address(0x789), hex"00");
+        _installFacet(address(0x789), IDiamondCut.FacetCutAction.Replace);
+        assertFalse(conversion.basketConversionMarket(id).active);
+        assertEq(conversion.basketConversionMarket(id).basketToken, basketToken);
+        vm.prank(address(0x789));
+        vm.expectRevert(
+            abi.encodeWithSelector(BasketConversionFacet.ConversionRewardCustodyMismatch.selector, basketId)
+        );
+        conversion.mintBasketConversion(id, 1 ether, alice, new uint256[](2));
+
+        MockERC20 anotherQuote = new MockERC20("Other", "OTHER", 18);
+        vm.expectRevert(
+            abi.encodeWithSelector(BasketConversionFacet.ConversionRewardCustodyMismatch.selector, basketId)
+        );
+        conversion.createBasketConversionMarket(basketId, address(anotherQuote), 0, block.timestamp);
+        conversion.decommissionBasketConversionMarket(id);
     }
 
     function testZeroFeeCreationIsOwnerOnlyAndDuplicateRejected() public {

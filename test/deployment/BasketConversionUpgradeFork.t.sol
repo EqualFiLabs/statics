@@ -8,6 +8,8 @@ import {IDiamondLoupe} from "../../src/interfaces/IDiamondLoupe.sol";
 import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
 import {IStaticsBasketPreparation} from "../../src/interfaces/IStaticsBasketPreparation.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
+import {IStaticsBasketAdmin} from "../../src/interfaces/IStaticsBasketAdmin.sol";
+import {CanonicalV4Router} from "../helpers/CanonicalPoolTestBase.sol";
 import {IStaticsBasketConversion} from "../../src/interfaces/IStaticsBasketConversion.sol";
 import {BasketConversionRoute, BasketConversionRequest} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
 import {BasketConversionFacet} from "../../src/facets/BasketConversionFacet.sol";
@@ -80,10 +82,13 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
         StaticsProtocolParts memory parts = new PublicHookCandidateDeployer().deployParts();
         _assertRouting(parts, false);
         _deployConversion();
-        _prepareBasketAndMarkets();
+        _prepareReplayBalances();
+        _activateStaker();
+        _seedGeneralMarket();
         recording = true;
         _applyConversion(parts);
         _assertRouting(parts, true);
+        _prepareBasketAndMarkets();
         _convert();
         IDiamondLoupe.Facet[] memory installed = IDiamondLoupe(address(diamond)).facets();
         assertEq(installed.length, 52);
@@ -193,7 +198,6 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
         }
         if (bytes(output).length != 0) vm.dumpState(string.concat(output, "/upgrade-state.json"));
         _executeSafe(owner, targets, values, payloads, "conversion-cut");
-        assertTrue(basketAdmin.isBasketDistributor(basketId, address(zap)));
         assertEq(IERC173(DIAMOND).owner(), owner);
     }
 
@@ -208,38 +212,78 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
             launches[i] = IStaticsBasket.PoolLaunchParams(3000, 10, uint160(1 << 96), 0, false);
         }
         uint256[] memory limits = new uint256[](2);
-        vm.prank(owner);
-        (bytes32 preparationId, uint256 preparedId, address preparedToken) =
-            IStaticsBasketPreparation(DIAMOND).prepareBasketToken(p, launches, limits, block.timestamp, 0);
+        uint256 deadline = block.timestamp + 30 days;
+        IStaticsBasketPreparation prep = IStaticsBasketPreparation(DIAMOND);
+        bytes32 configuration = prep.basketCreationConfigurationHash(p, launches, limits, deadline);
+        bytes32 preparationId = _localBasketFactory.preparedSaltFor(owner, configuration, 0);
+        _safeCall(
+            "prepare-basket",
+            abi.encodeCall(IStaticsBasketPreparation.prepareBasketToken, (p, launches, limits, deadline, 0))
+        );
+        (uint256 preparedId, address preparedToken,) = prep.preparedBasketContracts(preparationId);
+        assertGt(preparedToken.code.length, 0);
         assertEq(IERC20(preparedToken).totalSupply(), 0);
-        vm.prank(owner);
-        (basketId, token) = baskets.createBasketPrepared(p, launches, limits, block.timestamp, preparationId);
-        assertEq(basketId, preparedId);
-        assertEq(token, preparedToken);
+
+        _safeCall(
+            "finalize-basket",
+            abi.encodeCall(IStaticsBasket.createBasketPrepared, (p, launches, limits, deadline, preparationId))
+        );
+        (uint256 finalizedId, address finalizedToken, bool finalized) = prep.preparedBasketContracts(preparationId);
+        assertTrue(finalized);
+        assertEq(finalizedId, preparedId);
+        assertEq(finalizedToken, preparedToken);
+        basketId = finalizedId;
+        token = finalizedToken;
     }
 
-    function _prepareBasketAndMarkets() private {
-        _prepareAndFinalizeUnseededBasket();
-        vm.prank(owner);
-        basketAdmin.setBasketDistributor(basketId, address(zap), true);
+    function _safeCall(string memory label, bytes memory payload) private {
+        address[] memory targets = new address[](1);
+        targets[0] = DIAMOND;
+        bytes[] memory payloads = new bytes[](1);
+        payloads[0] = payload;
+        _executeSafe(owner, targets, new uint256[](1), payloads, label);
+    }
+
+    /// @dev Fork fixture balances and approvals for preexisting assets precede the replayable cut.
+    function _prepareReplayBalances() private {
         deal(AAPL, alice, 100 ether);
         deal(META, alice, 100 ether);
         deal(USDG, alice, 1_000_000e6);
         vm.startPrank(alice);
         IERC20(AAPL).approve(DIAMOND, type(uint256).max);
         IERC20(META).approve(DIAMOND, type(uint256).max);
-        baskets.mint(basketId, 1000 ether, alice, baskets.quoteMint(basketId, 1000 ether));
-        IERC20(token).approve(address(zap), type(uint256).max);
-        IERC20(token).approve(DIAMOND, type(uint256).max);
-        IERC20(token).approve(address(v4Router), type(uint256).max);
         IERC20(USDG).approve(address(zap), type(uint256).max);
         IERC20(USDG).approve(address(router), type(uint256).max);
         IERC20(USDG).approve(address(v4Router), type(uint256).max);
         IERC20(AAPL).approve(address(v4Router), type(uint256).max);
         vm.stopPrank();
-        _activateStaker();
-        _seedMarkets();
+    }
+
+    function _prepareBasketAndMarkets() private {
+        _prepareAndFinalizeUnseededBasket();
+        _safeCall(
+            "approve-basket-zap",
+            abi.encodeCall(IStaticsBasketAdmin.setBasketDistributor, (basketId, address(zap), true))
+        );
+
+        bytes memory mintCall =
+            abi.encodeCall(IStaticsBasket.mint, (basketId, 1000 ether, alice, baskets.quoteMint(basketId, 1000 ether)));
+        _walletCall("seed-basket-backing", DIAMOND, mintCall);
+        _walletCall("wallet-approve", token, abi.encodeCall(IERC20.approve, (address(zap), type(uint256).max)));
+        _walletCall("wallet-approve", token, abi.encodeCall(IERC20.approve, (DIAMOND, type(uint256).max)));
+        _walletCall("wallet-approve", token, abi.encodeCall(IERC20.approve, (address(v4Router), type(uint256).max)));
+
+        _seedOrdinaryMarket();
         conversionKey = _key(token, USDG, address(hook), 0, 1);
+    }
+
+    function _walletCall(string memory label, address target, bytes memory payload) private {
+        _recordForkCall(label, alice, target, payload, "");
+        vm.prank(alice);
+        (bool ok, bytes memory result) = target.call(payload);
+        if (!ok) {
+            assembly ("memory-safe") { revert(add(result, 32), mload(result)) }
+        }
     }
 
     function _activateStaker() private {
@@ -258,17 +302,24 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
         vm.warp(globalRewards.rewardSelection(stake, AAPL).eligibleAt + 1);
     }
 
-    function _seedMarkets() private {
+    function _seedOrdinaryMarket() private {
         uint160 price = uint160(Math.sqrt(Math.mulDiv(100e6, 1 << 192, 1 ether)));
-        vm.prank(owner);
-        PoolId market = IStaticsBasketMarkets(DIAMOND)
-            .createBasketMarket(
-                IStaticsBasketMarkets.MarketParams(token, USDG, 500, 10, price, 0, block.timestamp, false)
-            );
+        IStaticsBasketMarkets.MarketParams memory settings =
+            IStaticsBasketMarkets.MarketParams(token, USDG, 500, 10, price, 0, block.timestamp + 30 days, false);
+        _safeCall("create-ordinary-market", abi.encodeCall(IStaticsBasketMarkets.createBasketMarket, (settings)));
         ordinaryKey = _key(token, USDG, address(_localBasketHook), 500, 10);
-        assertEq(PoolId.unwrap(market), PoolId.unwrap(ordinaryKey.toId()));
-        vm.prank(alice);
-        v4Router.modifyLiquidity(ordinaryKey, ModifyLiquidityParams(-887270, 887270, 1e14, bytes32(0)));
+        assertEq(PoolId.unwrap(ordinaryKey.toId()), PoolId.unwrap(pools.protocolPool(ordinaryKey.toId()).key.toId()));
+        _walletCall(
+            "seed-ordinary-liquidity",
+            address(v4Router),
+            abi.encodeCall(
+                CanonicalV4Router.modifyLiquidity,
+                (ordinaryKey, ModifyLiquidityParams(-887270, 887270, 1e14, bytes32(0)))
+            )
+        );
+    }
+
+    function _seedGeneralMarket() private {
         PoolKey memory real = _key(AAPL, USDG, address(0), 3000, 60);
         (uint160 livePrice,,,) = poolManager.getSlot0(real.toId());
         (uint16 input, uint16 outputRate) = swapFeeHook.defaultFeeRate();
