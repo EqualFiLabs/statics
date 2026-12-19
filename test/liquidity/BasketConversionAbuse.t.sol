@@ -9,6 +9,7 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {SwapParams, ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {BeforeSwapDelta} from "@uniswap/v4-core/src/types/BeforeSwapDelta.sol";
 import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
+import {IStaticsBasketConversionDelivery} from "../../src/interfaces/IStaticsBasketConversion.sol";
 import {BasketConversionFacet} from "../../src/facets/BasketConversionFacet.sol";
 import {StaticsSelectors} from "../../src/libraries/StaticsSelectors.sol";
 import {BasketConversionRequest} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
@@ -98,6 +99,46 @@ contract BasketConversionAbuseTest is BasketConversionTestBase {
         conversion.mintBasketConversion(f.poolId, 1 ether, alice, new uint256[](2));
         probe.execute(f.poolId, 1 ether, alice, 5);
         assertTrue(probe.blockedReentry());
+        _assertBacking(f);
+    }
+
+    function testChangedSupplyAfterExactDeliveryRevertsAndPreservesCustody() public {
+        ConversionDeliveryProbe probe = _probe();
+        Fixture memory f = _fixture(false);
+        uint256[] memory required = baskets.quoteMint(f.basketId, 1 ether);
+        uint256 balanceA = assetA.balanceOf(address(diamond));
+        uint256 balanceB = assetB.balanceOf(address(diamond));
+
+        // Both quote reads see the original supply. Only the post-delivery check sees a change.
+        bytes memory supplyCall = abi.encodeCall(IERC20.totalSupply, ());
+        bytes[] memory supplies = new bytes[](3);
+        supplies[0] = abi.encode(0);
+        supplies[1] = abi.encode(0);
+        supplies[2] = abi.encode(1);
+        vm.mockCalls(f.token, supplyCall, supplies);
+        // The adapter must receive the same quote on both the failed delivery and the retry.
+        vm.expectCall(
+            address(probe),
+            abi.encodeCall(
+                IStaticsBasketConversionDelivery.deliverBasketConversion,
+                (f.poolId, f.basketId, 1 ether, alice, required)
+            ),
+            2
+        );
+        vm.expectRevert(BasketConversionFacet.StaleConversionQuote.selector);
+        probe.execute(f.poolId, 1 ether, alice, 0);
+        vm.clearMockedCalls();
+
+        assertEq(IERC20(f.token).totalSupply(), 0);
+        assertEq(IERC20(f.token).balanceOf(alice), 0);
+        assertEq(assetA.balanceOf(address(diamond)), balanceA);
+        assertEq(assetB.balanceOf(address(diamond)), balanceB);
+        assertEq(custody.globalReservedByToken(address(assetA)), 0);
+        assertEq(custody.globalReservedByToken(address(assetB)), 0);
+        _assertBacking(f);
+
+        probe.execute(f.poolId, 1 ether, alice, 0);
+        assertEq(IERC20(f.token).balanceOf(alice), 1 ether);
         _assertBacking(f);
     }
 
