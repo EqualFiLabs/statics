@@ -186,7 +186,7 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
         uint256 length = pools.length;
         result.pools = new PreparedPool[](length);
         result.assetAmounts = new uint256[](length);
-        uint256 seen;
+        uint256 seen = 0;
 
         for (uint256 i; i < length; ++i) {
             LiquidityParams calldata supplied = pools[i];
