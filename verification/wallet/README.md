@@ -97,10 +97,10 @@ A failed run can leave useful logs but never qualifies as a complete pass.
 
 | Stage | Required evidence |
 | --- | --- |
-| Local Certora | 13 initial rules and 8 follow-up rules across nine specifications, plus a separate three-rule bounded variant that overlaps the ledger checks. Assertions, positive witnesses and basic non-vacuity checks must all resolve. |
+| Local Certora | 22 rules across ten specifications. The ledger spec checks dust separation, funding accounting and isolation of earned amounts on claim. A separate bounded claim rule checks isolation of stored unpaid credit. Assertions, positive witnesses and basic non-vacuity checks must all resolve. |
 | Accounting model | 41 satisfiable premises with unsatisfiable negations in Z3. cvc5 independently rechecks all 41 negations. |
 | Halmos | 25 bounded checks covering terms, wallet eligibility, credit, custody, zaps and two collection harnesses. The real PoolManager is built from the submodule and inserted into the staged harness. Runtime comparison permits only the compiler-declared immutable slot to differ. |
-| Foundry | 28 existing integration tests, 20 wallet flow tests, 45 concrete witnesses and 64 custody matrix tests covering 65,536 ordered deposit pairs. The campaign includes two 1,024-run fuzz tests and 256 invariant runs at depth 50 with zero reverts. |
+| Foundry | 28 existing integration tests, 20 wallet flow tests, 45 concrete witnesses and 64 custody matrix tests covering 65,536 ordered deposit pairs. The wallet flow tests include 16 bilateral matrix sections that dispatch 128 fixed seed cases. The campaign includes two 1,024-run fuzz tests and 256 invariant runs at depth 50 with zero reverts. |
 
 - Solidity uses Cancun, 200 optimizer runs and IPFS metadata with CBOR.
   Statics uses solc 0.8.33. Dependency compilation follows the repository's
@@ -120,6 +120,11 @@ A failed run can leave useful logs but never qualifies as a complete pass.
   solver memory and 5/30-second branching/assertion limits. The collection
   proof starts after pricing. Foundry covers real swaps and router and zap exits.
   The fixed fuzz seed is `0x876abc`.
+- Replay checks the coverage reported by each passing matrix section.
+  The custody sections each cover four first deposits and all 256 second
+  deposits, with both deposit ranges spanning 1 through 256. The bilateral
+  sections each cover eight indices spanning 0 through 127 across the suite.
+  Each expected test must pass exactly once and report its exact partition.
 - Optional diagnostics use `--only claim`, `--only partitions`, `--only math`
   or `--only custody`. These broader queries previously hit solver or wall
   limits. They are outside the required set. A timeout, unknown result,

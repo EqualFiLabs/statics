@@ -24,7 +24,7 @@ CV = {
     "cleared": (LEDGER, 1, 20, 1),
     "cohorts": (LEDGER, 2, 20, 2),
     "roll": (LEDGER, 2, 20, 1),
-    "bounded": (LEDGER, 1, 20, 3),  # overlapping variant
+    "bounded": (LEDGER, 1, 20, 1),
 }
 EXTRA = {"claim": (LEDGER, 1, 40, 1), "partitions": (LEDGER, 1, 20, 3)}
 
@@ -143,7 +143,7 @@ def certora(out, env, selection):
         spec = (KIT / ("cv" if label in CV else "diagnostics") / (label + ".spec"))
         shutil.copyfile(spec, d / spec.name)
         names = re.findall(r"^rule (\w+)\(", spec.read_text(), re.M)
-        require(len(set(names)) == n, label)
+        require(len(names) == len(set(names)) == n, label)
         run(d, label, [python, install / "certoraRun.py", target, "--verify", Path(target).stem + ":" + spec.name,
                        "--jar", jar, "--solc", "solc8.33", "--solc_optimize", "200", "--solc_evm_version", "cancun",
                        "--rule_sanity", "basic", "--loop_iter", str(loops), "--smt_timeout", str(smt), "--packages",
@@ -258,6 +258,33 @@ def check_forge(log, n):
     require(f": {n} tests passed, 0 failed, 0 skipped" in log and log.count("[PASS]") == n, n)
 
 
+# MatrixFV uses deposit amount minus one as the bit index.
+MATRICES = {"MatrixFV": ("test_pair", 256, 4), "BilateralFV": ("test_matrix", 128, 8)}
+
+
+def check_forge_sections(log, contract):
+    prefix, cases, width = MATRICES[contract]
+    expected = {
+        f"{prefix}{index}()": ((1 << width) - 1) << first
+        for index, first in enumerate(range(0, cases, width))
+    }
+    parts = re.split(r"^Ran \d+ tests? for .+:(\w+)$", log, flags=re.M)
+    suites = [output for name, output in zip(parts[1::2], parts[2::2]) if name == contract]
+    require(len(suites) == 1, f"Expected one Forge suite for {contract}")
+    tests = re.split(r"^\[PASS\] (\w+\([^)]*\))(?:[ \t].*)?$", suites[0], flags=re.M)
+    seen = set()
+    for name, output in zip(tests[1::2], tests[2::2]):
+        if not name.startswith(prefix):
+            continue
+        require(name in expected and name not in seen, f"Unexpected or duplicate Forge section {contract}.{name}")
+        masks = re.findall(r"^[ \t]+matrix coverage: (.*)$", output, flags=re.M)
+        require(len(masks) == 1 and re.fullmatch(r"0x[0-9a-fA-F]{64}", masks[0])
+                and int(masks[0], 16) == expected[name], f"Incomplete matrix coverage for {contract}.{name}")
+        seen.add(name)
+    missing = sorted(expected.keys() - seen)
+    require(not missing, f"Missing Forge sections for {contract}: {missing}")
+
+
 def flows(out, env):
     d = isolate(out, "flows", complete=True)
     shutil.copytree(KIT / "flows", d / "test/liquidity", dirs_exist_ok=True)
@@ -272,8 +299,8 @@ def flows(out, env):
         if label == "baseline":
             require("runs: 256, calls: 12800, reverts: 0" in log, "Invariant campaign")
         else:
-            require(log.count("runs: 1024") == 2 and
-                    set(re.findall(r"\[PASS\] test_matrix(\d+)\(", log)) == set(map(str, range(16))), label)
+            check_forge_sections(log, "BilateralFV")
+            require(log.count("runs: 1024") == 2, "Wallet fuzz campaigns")
     rows = {}
     for name in ("StaticsBasketToken StaticsBasketRewardLedger BasketHolderRewardsFacet ProtocolPoolMaintenanceFacet "
                  "StaticsBasketHook StaticsBasketConversionRouter StaticsBasketConversionHook StaticsBasketConversionZap "
@@ -346,7 +373,7 @@ def evm(out, env, only):
     check_forge(run(d, "witness", tests + ["--no-match-contract", "^MatrixFV$"], concrete), 45)
     matrix = run(d, "matrix", tests + ["--match-contract", "^MatrixFV$", "--match-test", "^test_pair"], concrete)
     check_forge(matrix, 64)
-    require(set(re.findall(r"\[PASS\] test_pair(\d+)\(", matrix)) == set(map(str, range(64))), "Custody coverage")
+    check_forge_sections(matrix, "MatrixFV")
     selection = SYMBOLIC
     if only == "math":
         selection = {"MathFV": ("^check_(backingRoundTrip|feeRemainder|splitFunding)", 3)}

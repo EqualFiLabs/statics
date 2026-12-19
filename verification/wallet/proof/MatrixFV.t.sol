@@ -5,12 +5,22 @@ import {CustodyFV} from "./CustodyFV.t.sol";
 contract MatrixFV is CustodyFV {
     function section(uint256 first) internal {
         uint256 id = vm.snapshotState();
+        uint256 firstDeposits;
         for (uint256 i = first; i < first + 4; ++i) {
+            uint256 secondDeposits;
             for (uint256 j = 1; j <= 256; ++j) {
                 check_paysWalletAfterExitAndIsolatesSharedAsset(i, j);
                 assert(vm.revertToState(id));
+                uint256 secondBit = uint256(1) << (j - 1);
+                assert(secondBit != 0 && (secondDeposits & secondBit) == 0);
+                secondDeposits |= secondBit;
             }
+            assert(secondDeposits == type(uint256).max);
+            uint256 firstBit = uint256(1) << (i - 1);
+            assert(firstBit != 0 && (firstDeposits & firstBit) == 0);
+            firstDeposits |= firstBit;
         }
+        emit log_named_bytes32("matrix coverage", bytes32(firstDeposits));
     }
 
     function test_pair0() public {
