@@ -91,12 +91,12 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
         _prepareBasketAndMarkets();
         _convert();
         IDiamondLoupe.Facet[] memory installed = IDiamondLoupe(address(diamond)).facets();
-        assertEq(installed.length, 52);
+        assertEq(installed.length, 51);
         uint256 count;
         for (uint256 i; i < installed.length; ++i) {
             count += installed[i].functionSelectors.length;
         }
-        assertEq(count, 373);
+        assertEq(count, 359);
         _export();
     }
 
@@ -136,7 +136,7 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
         assertGt(received, 0);
         assertEq(IERC20(token).totalSupply(), 0);
         assertEq(IERC20(USDG).balanceOf(buyer), 1000e6 - paid + received);
-        assertEq(IDiamondLoupe(DIAMOND).facets().length, 52);
+        assertEq(IDiamondLoupe(DIAMOND).facets().length, 51);
     }
 
     function _exportCombined(PoolId id, address buyer) private {

@@ -10,12 +10,6 @@ pragma solidity 0.8.33;
 import {MorphoMarketParams} from "./IMorphoBlue.sol";
 
 interface IStaticsMorpho {
-    enum CollateralKind {
-        None,
-        Basket,
-        StakedStatics
-    }
-
     enum MarketMode {
         Disabled,
         Active,
@@ -24,9 +18,7 @@ interface IStaticsMorpho {
 
     struct MarketConfigView {
         MorphoMarketParams params;
-        CollateralKind kind;
         MarketMode mode;
-        uint256 basketId;
     }
 
     struct PositionMarketView {
@@ -38,13 +30,7 @@ interface IStaticsMorpho {
     }
 
     event MorphoIntegrationInitialized(address indexed morpho, address indexed usdStx, uint16 syncBountyBps);
-    event MorphoMarketRegistered(
-        bytes32 indexed marketId,
-        address indexed collateralToken,
-        CollateralKind kind,
-        uint256 basketId,
-        MarketMode mode
-    );
+    event MorphoMarketRegistered(bytes32 indexed marketId, address indexed collateralToken, MarketMode mode);
     event MorphoMarketModeChanged(bytes32 indexed marketId, MarketMode previousMode, MarketMode newMode);
     event MorphoAccountDeployed(uint256 indexed positionId, address indexed account);
     event MorphoAccountTokenRecovered(
@@ -86,12 +72,9 @@ interface IStaticsMorpho {
     );
 
     function initializeMorphoIntegration(address morpho, address usdStx, uint16 syncBountyBps) external;
-    function registerMorphoMarket(
-        MorphoMarketParams calldata params,
-        CollateralKind kind,
-        uint256 basketId,
-        MarketMode mode
-    ) external returns (bytes32 marketId);
+    function registerMorphoMarket(MorphoMarketParams calldata params, MarketMode mode)
+        external
+        returns (bytes32 marketId);
     function setMorphoMarketMode(bytes32 marketId, MarketMode mode) external;
     function setMorphoSyncBountyBps(uint16 bountyBps) external;
     function setMorphoPerformanceFeeConfig(address router, uint16 feeBps, uint16 operatorShareBps) external;

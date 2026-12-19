@@ -2,6 +2,7 @@
 pragma solidity 0.8.33;
 import {BasketConversionForkBase} from "../helpers/BasketConversionForkBase.sol";
 import {IDiamondLoupe} from "../../src/interfaces/IDiamondLoupe.sol";
+import {IStaticsBasketToken} from "../../src/interfaces/IStaticsBasketToken.sol";
 import {IStaticsBasketConversion} from "../../src/interfaces/IStaticsBasketConversion.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IStaticsRangeGauge} from "../../src/interfaces/IStaticsRangeGauge.sol";
@@ -48,9 +49,8 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
         if (deep) e.f = _fourHopRoutes(e.f);
         e.positions = _activateStakers(baskets.basket(e.f.basketId).assets);
         _trade(e.f, true, 100 ether, false, false);
-        vm.prank(alice);
-        basketCollateral.createAndDepositBasketCollateral(e.f.basketId, 10 ether, alice);
-        vm.warp(block.timestamp + 25 hours);
+        (,,, uint40 maturity) = IStaticsBasketToken(e.f.token).rewardLedger().walletEligibility(alice);
+        vm.warp(maturity);
         basketAdmin.setBasketMintRedemptionStakerShareBps(e.f.basketId, BASKET_FEE_STAKER_SHARE_BPS);
         if (deep) _trade(e.f, true, 10 ether, false, false);
         uint256 snap = vm.snapshotState();
@@ -91,7 +91,7 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
             e.steps[0] = premium ? conversion : ordinary;
             e.steps[1] = premium ? ordinary : conversion;
         }
-        if (deep) _addPendingBasketStakerCohorts(e.f);
+        if (deep) _addPendingHolderCohorts(e.f);
         _serialize(e);
         vm.dumpState(string.concat(output, _prefix(), "-state.json"));
     }
@@ -162,6 +162,8 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
         vm.serializeUint(k, "count", vm.envUint("CONVERSION_ASSETS"));
         vm.serializeBytes32(k, "conversionPool", PoolId.unwrap(e.f.poolId));
         vm.serializeAddress(k, "buyer", address(uint160(0xE001)));
+        vm.serializeAddress(k, "holder", alice);
+        vm.serializeAddress(k, "rewardLedger", address(IStaticsBasketToken(e.f.token).rewardLedger()));
         vm.serializeAddress(k, "quote", USDG);
         vm.serializeAddress(k, "basket", e.f.token);
         vm.serializeAddress(k, "core", address(diamond));

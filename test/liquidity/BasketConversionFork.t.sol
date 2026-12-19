@@ -269,12 +269,21 @@ contract BasketConversionForkTest is BasketConversionForkBase {
                     custody.globalReservedByToken(aa[i]),
                     globalRewards.rewardAsset(aa[i]).indexRay,
                     globalRewards.treasuryAccrued(aa[i]),
-                    basketRewards.basketRewardState(f.basketId, aa[i]),
+                    _holderRewardHash(f, aa[i]),
                     price,
                     tick
                 )
             );
         }
+    }
+
+    function _holderRewardHash(Fixture memory f, address asset) private view returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                holderRewards.basketHolderEarned(f.basketId, alice, asset),
+                holderRewards.basketHolderRewardReserve(f.basketId, asset)
+            )
+        );
     }
 
     function testEvalImpairmentExplicitExitAndConversionRollback() public {
@@ -591,7 +600,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
 
     function testEvalConversionMintRevenueIsIndexedOnce() public {
         Fixture memory f = _fixture(2);
-        _stakeForPrimaryFees(f);
+        _matureHolderForPrimaryFees(f);
         uint16 share = 7_500;
         basketAdmin.setBasketMintRedemptionStakerShareBps(f.basketId, share);
         address[] memory assets = baskets.basket(f.basketId).assets;
@@ -611,18 +620,16 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         _creditBooks(f);
     }
 
-    function _stakeForPrimaryFees(Fixture memory f) internal returns (uint256 position) {
+    function _matureHolderForPrimaryFees(Fixture memory f) internal {
         _trade(f, true, 1000 ether, false, false);
-        vm.prank(alice);
-        position = basketCollateral.createAndDepositBasketCollateral(f.basketId, 10 ether, alice);
         vm.warp(block.timestamp + 25 hours);
     }
 
-    function testEvalDeepConversionWithMaturingBasketStakers() public {
+    function testEvalDeepConversionWithMaturingHolders() public {
         Fixture memory f = _fourHopRoutes(_fixture(16));
-        _stakeForPrimaryFees(f);
+        _matureHolderForPrimaryFees(f);
         _trade(f, true, 10 ether, false, false);
-        uint256 firstEpoch = _addPendingBasketStakerCohorts(f);
+        uint256 firstEpoch = _addPendingHolderCohorts(f);
         vm.warp(firstEpoch + 48 hours);
         uint256 snapshot = vm.snapshotState();
         _assertDeepConversionGas(f, true);
@@ -699,7 +706,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         shares = bound(shares, 1 ether, 10 ether);
         idle = bound(idle, 0, 48 hours);
         Fixture memory f = _fixture(2);
-        _stakeForPrimaryFees(f);
+        _matureHolderForPrimaryFees(f);
         basketAdmin.setBasketMintRedemptionStakerShareBps(f.basketId, 7_500);
         vm.warp(block.timestamp + idle);
         uint256 baseline = vm.snapshotState();

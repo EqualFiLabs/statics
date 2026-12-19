@@ -166,13 +166,16 @@ abstract contract BasketConversionForkBase is BasketConversionTestBase {
         return f;
     }
 
-    function _addPendingBasketStakerCohorts(Fixture memory f) internal returns (uint256 firstEpoch) {
+    function _addPendingHolderCohorts(Fixture memory f) internal returns (uint256 firstEpoch) {
         firstEpoch = (block.timestamp / 1 hours + 1) * 1 hours;
+        bool wasDistributor = basketAdmin.isBasketDistributor(f.basketId, alice);
+        if (!wasDistributor) basketAdmin.setBasketDistributor(f.basketId, alice, true);
         for (uint256 i; i < 24; ++i) {
             vm.warp(firstEpoch + i * 1 hours);
             vm.prank(alice);
-            basketCollateral.createAndDepositBasketCollateral(f.basketId, 1 ether, alice);
+            IERC20(f.token).transfer(address(uint160(0xE100 + i)), 1 ether);
         }
+        if (!wasDistributor) basketAdmin.setBasketDistributor(f.basketId, alice, false);
     }
 
     function _activateStakers(address[] memory assets) internal returns (uint256[] memory positions) {

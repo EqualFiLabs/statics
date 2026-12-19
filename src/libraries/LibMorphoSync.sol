@@ -10,14 +10,12 @@ pragma solidity 0.8.33;
 import {MorphoPosition} from "../interfaces/IMorphoBlue.sol";
 import {IStaticsGaugeIncentives} from "../interfaces/IStaticsGaugeIncentives.sol";
 import {IStaticsMorpho} from "../interfaces/IStaticsMorpho.sol";
-import {LibBasket} from "./LibBasket.sol";
-import {LibBasketRewards} from "./LibBasketRewards.sol";
 import {LibGlobalRewards} from "./LibGlobalRewards.sol";
 import {LibMorpho} from "./LibMorpho.sol";
 
 library LibMorphoSync {
     function syncOne(uint256 positionId, bytes32 marketId, address keeper) internal returns (uint256 trackedLoss) {
-        LibMorpho.MarketConfig storage config = LibMorpho.requireMarket(marketId);
+        LibMorpho.requireMarket(marketId);
         LibMorpho.MorphoStorage storage ms = LibMorpho.morphoStorage();
         LibMorpho.PositionMarket storage tracked = ms.positions[positionId].positions[marketId];
         MorphoPosition memory actual = LibMorpho.actualPosition(positionId, marketId);
@@ -29,24 +27,12 @@ library LibMorphoSync {
         if (uint256(actual.collateral) < previous) {
             trackedLoss = previous - uint256(actual.collateral);
             tracked.trackedCollateral = actual.collateral;
-            if (config.kind == IStaticsMorpho.CollateralKind.Basket) {
-                ms.basketCollateral[positionId][config.basketId] -= trackedLoss;
-                LibBasketRewards.applyMorphoLoss(
-                    positionId,
-                    config.basketId,
-                    LibBasket.basketStorage().baskets[config.basketId],
-                    trackedLoss,
-                    keeper,
-                    ms.syncBountyBps
+            ms.staticsCollateral[positionId] -= trackedLoss;
+            LibGlobalRewards.applyMorphoLoss(positionId, trackedLoss, keeper, ms.syncBountyBps);
+            IStaticsGaugeIncentives(address(this))
+                .syncGaugeAllocationsAfterStakeLoss(
+                    positionId, LibGlobalRewards.rewardStorage().positions[positionId].balance
                 );
-            } else {
-                ms.staticsCollateral[positionId] -= trackedLoss;
-                LibGlobalRewards.applyMorphoLoss(positionId, trackedLoss, keeper, ms.syncBountyBps);
-                IStaticsGaugeIncentives(address(this))
-                    .syncGaugeAllocationsAfterStakeLoss(
-                        positionId, LibGlobalRewards.rewardStorage().positions[positionId].balance
-                    );
-            }
         }
         LibMorpho.syncDebtObligation(positionId, marketId, actual.borrowShares);
         LibMorpho.deactivateIfEmpty(positionId, marketId, actual);

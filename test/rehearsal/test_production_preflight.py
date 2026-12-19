@@ -307,16 +307,16 @@ class ProductionPreflightInputTest(unittest.TestCase):
                 broken._assert_action_semantics("basket-prepare", missing_factory)
 
     def test_release_manifest_and_artifact_digests_are_recomputed(self):
-        selectors = {f"0x{index:08x}": "Facet" for index in range(358)}
+        selectors = {f"0x{index:08x}": "Facet" for index in range(353)}
         simulated = {
-            "facetCount": 51,
-            "selectorCount": 358,
+            "facetCount": 50,
+            "selectorCount": 353,
             "contracts": {
-                **{f"facet-{index}": {"artifact": "Facet", "selectors": []} for index in range(51)},
+                **{f"facet-{index}": {"artifact": "Facet", "selectors": []} for index in range(50)},
             },
         }
         for index, selector in enumerate(selectors):
-            simulated["contracts"][f"facet-{index % 51}"]["selectors"].append(selector)
+            simulated["contracts"][f"facet-{index % 50}"]["selectors"].append(selector)
         release = {"format": 1, "dryRun": {"checkedSha256": p.digest(simulated)}, "contracts": {}}
         release["releaseId"] = p.digest(release)
         self.assertEqual(p.validate_release_manifest(release, simulated), selectors)

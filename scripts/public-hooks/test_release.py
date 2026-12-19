@@ -22,15 +22,16 @@ class PreDeploymentGateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             failures = ("impaired-owner", "impaired-mint-blocked", "impaired-ordinary-blocked",
-                        "impaired-minimum", "impaired-locked", "impaired-reward-unauthorized", "impaired-reward-replay")
-            successes = ("impaired-repay", "impaired-wallet-exit", "impaired-position-exit", "impaired-reward-claim")
+                        "impaired-minimum", "impaired-locked", "impaired-reward-unauthorized", "impaired-reward-frozen")
+            successes = ("impaired-repay", "impaired-wallet-exit", "impaired-final-wallet-exit",
+                         "impaired-reward-claim", "impaired-reward-replay", "impaired-reward-dust")
             requirements = {name: dict(status="0x0", requiredState=["impairment"]) for name in failures}
             requirements.update({name: dict(status="0x1") for name in successes})
-            rows = [dict(case=name, traceFile="trace.json", stateFile="state.json") for name in requirements]
+            rows = [dict(case=name, traceFile="trace.json", stateFile="state.json", callPath=[]) for name in requirements]
             (root / "case-evidence.jsonl").write_text("\n".join(map(json.dumps, rows)))
             state = dict(before=dict(impairment=dict(asset="0x" + "a" * 40, flagged=True, frozen=True)))
             r.save(root / "state.json", state)
-            r.save(root / "trace.json", dict(to="0x" + "b" * 40))
+            r.save(root / "trace.json", dict(to="0x" + "b" * 40, output="0x" + "00" * 32))
             r.check_impairment_evidence(root, requirements)
             r.save(root / "trace.json", dict(to="0x" + "b" * 40, calls=[dict(type="STATICCALL", to=state["before"]["impairment"]["asset"])]))
             with self.assertRaisesRegex(ValueError, "impaired asset called"):
@@ -44,61 +45,58 @@ class PreDeploymentGateTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "rollback evidence weakened"):
                 r.check_impairment_evidence(root, requirements)
 
-    def test_impaired_reward_gate_requires_bound_payout_forfeiture_and_cleanup(self):
+    def test_impaired_reward_gate_requires_bound_payout_and_preserved_frozen_credit(self):
         sys.path.insert(0, str(r.ROOT / "scripts/phase-one-rehearsal/helpers"))
         from phase_two_runtime import data
         from copy import deepcopy
         address = lambda x: "0x" + f"{x:040x}"
         word = lambda x: "0x" + f"{x:064x}"
-        diamond, token, healthy, bad, receiver = map(address, range(1, 6))
-        assets, earned = [token, healthy, bad], [7, 0, 11]
+        diamond, token, bad, wallet = map(address, range(1, 5))
+        basket, healthy, frozen, reserve = 9, 7, 11, 12
         tx, block = word(20), word(21)
-        def event(signature, asset, payload):
-            return dict(address=diamond, topics=[r.keccak(signature.encode()), word(17), word(9), word(int(asset, 16))],
-                        data="0x" + "".join(f"{x:064x}" for x in payload))
-        row = dict(to=diamond, calldata=data("claimBasketRewards(uint256,uint256,address)", 17, 9, receiver),
+        event = dict(address=diamond, topics=[r.keccak(b"BasketHolderRewardClaimed(uint256,address,address,uint256)"),
+                     word(basket), word(int(token, 16)), word(int(wallet, 16))], data=word(healthy))
+        row = dict(to=diamond, sender=wallet, calldata=data("claimBasketHolderReward(uint256,address)", basket, token),
                    receiptFile="receipt.json", traceFile="trace.json", callPath=[])
-        receipt = dict(transactionHash=tx, blockHash=block, blockNumber="0x2", logs=[
-            event("BasketRewardForfeited(uint256,uint256,address,uint256)", bad, [11]),
-            event("BasketRewardClaimed(uint256,uint256,address,address,uint256)", token, [int(receiver, 16), 7])])
-        output = subprocess.check_output(["cast", "abi-encode", "f(address[],uint256[])",
-            "[" + ",".join(assets) + "]", "[7,0,0]"], text=True).strip()
-        reservation = data("reservedByAccount(bytes32,address)", r.keccak(b"statics.custody.account.fees"), bad)
-        views = [dict(blockHash=block, blockNumber="0x2", to=diamond,
-                      request=dict(data=reservation), result=word(11)),
-                 dict(blockHash=word(19), blockNumber="0x1", to=diamond,
-                      request=dict(data=reservation), result=word(11)),
-                 dict(blockHash=block, blockNumber="0x2", to=diamond,
-                      request=dict(data=data("basketRewardState(uint256,address)", 9, bad)),
-                      result="0x" + "00" * 160)]
-        evidence = dict(transactionHash=tx, blockHash=block, assets=assets, earned=earned, feeReserved=11)
+        receipt = dict(transactionHash=tx, blockHash=block, blockNumber="0x2", logs=[event])
+        frozen_earned = data("basketHolderEarned(uint256,address,address)", basket, wallet, bad)
+        frozen_reserve = data("basketHolderRewardReserve(uint256,address)", basket, bad)
+        healthy_earned = data("basketHolderEarned(uint256,address,address)", basket, wallet, token)
+        views = [dict(blockHash=block if current else word(19), blockNumber="0x2" if current else "0x1",
+                      to=diamond, request=dict(data=payload), result=word(amount))
+                 for payload, amount in ((frozen_earned, frozen), (frozen_reserve, reserve))
+                 for current in (True, False)]
+        views.append(dict(blockHash=block, blockNumber="0x2", to=diamond,
+                          request=dict(data=healthy_earned), result=word(0)))
+        evidence = dict(transactionHash=tx, blockHash=block, basket=basket, wallet=wallet,
+                        rewardToken=token, healthyCredit=healthy, frozenCredit=frozen, frozenReserve=reserve)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            def write(observed_receipt=receipt, observed_evidence=evidence, observed_views=views, observed_output=output):
+
+            def write(observed_receipt=receipt, observed_evidence=evidence, observed_views=views, observed_output=word(healthy)):
                 r.save(root / "receipt.json", observed_receipt)
                 r.save(root / "trace.json", dict(output=observed_output))
                 r.save(root / "impaired-reward-claim.json", observed_evidence)
                 (root / "observed-views.jsonl").write_text("\n".join(map(json.dumps, observed_views)))
+
             def check():
                 r.check_impaired_reward_evidence(root, {"impaired-reward-claim": row}, bad)
+
             write()
             check()
-            for index in range(2):
-                altered = deepcopy(receipt)
-                altered["logs"][index]["data"] = word(0)
-                write(observed_receipt=altered)
-                with self.assertRaisesRegex(ValueError, "event missing"):
-                    check()
+            altered = deepcopy(receipt)
+            altered["logs"][0]["data"] = word(0)
+            write(observed_receipt=altered)
+            with self.assertRaisesRegex(ValueError, "event missing"):
+                check()
             write(observed_evidence={**evidence, "transactionHash": word(99)})
             with self.assertRaisesRegex(ValueError, "receipt binding"):
                 check()
-            for index in range(3):
+            for index in range(len(views)):
                 write(observed_views=[v for i, v in enumerate(views) if i != index])
-                with self.assertRaisesRegex(ValueError, "observation missing"):
+                with self.assertRaisesRegex(ValueError, "observation"):
                     check()
-            wrong = subprocess.check_output(["cast", "abi-encode", "f(address[],uint256[])",
-                "[" + ",".join(assets) + "]", "[7,0,11]"], text=True).strip()
-            write(observed_output=wrong)
+            write(observed_output=word(frozen))
             with self.assertRaisesRegex(ValueError, "return differs"):
                 check()
 
@@ -294,12 +292,12 @@ class PreDeploymentGateTest(unittest.TestCase):
                   patch.dict(os.environ, {"ROBINHOOD_MAINNET": "configured"}),
                   patch.object(r, "run_logged", side_effect=run) as execution,
                   patch.object(r, "check_test_results") as tests,
-                  patch.object(r, "check_dry_run", return_value={"facetCount": 51, "selectorCount": 358}) as checks):
+                  patch.object(r, "check_dry_run", return_value={"facetCount": 50, "selectorCount": 353}) as checks):
                 result = r.simulate(destination, {}, "candidate")
                 execution.assert_called_once()
                 tests.assert_called_once_with({})
                 checks.assert_called_once()
-                self.assertEqual(result["facetCount"], 51)
+                self.assertEqual(result["facetCount"], 50)
 
 
 if __name__ == "__main__":

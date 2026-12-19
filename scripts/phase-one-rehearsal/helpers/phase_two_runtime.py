@@ -161,6 +161,24 @@ class Rehearsal:
             gasHeadroomBps=headroom, minimumHeadroomBps=minimum))
         return headroom
 
+    def reward_ledger(self, token):
+        ledger = self.scalar(token, "rewardLedger()(address)")
+        require(ledger != ZERO, "basket reward ledger missing")
+        return ledger
+
+    def holder_earned(self, basket, wallet, asset):
+        return int(self.scalar(self.diamond, "basketHolderEarned(uint256,address,address)(uint256)",
+                               basket, wallet, asset))
+
+    def holder_reserve(self, basket, asset):
+        return int(self.scalar(self.diamond, "basketHolderRewardReserve(uint256,address)(uint256)", basket, asset))
+
+    def wallet_state(self, token, wallet):
+        return dict(eligibility=self.scalar(self.reward_ledger(token),
+                    "walletEligibility(address)((uint256,uint256,uint40,uint40))", wallet),
+                    locked=self.scalar(token, "lockedBalanceOf(address)(uint256)", wallet),
+                    spendable=self.scalar(token, "spendableBalanceOf(address)(uint256)", wallet))
+
     def snapshot(self):
         topology = dict(owner=self.scalar(self.diamond, "owner()(address)"),
                         facets=self.scalar(self.diamond, "facets()((address,bytes4[])[])"),
@@ -213,19 +231,23 @@ class Rehearsal:
             state["tokens"][token]["launchProgress"] = self.call(self.diamond, "basketLaunchProgress(uint256)(uint256,uint256,uint256[])", basket_id)
             state["tokens"][token]["vault"] = [self.scalar(self.diamond, "vaultBalance(uint256,address)(uint256)",
                                                           basket_id, asset) for asset in (self.weth, self.statics)]
+            state["tokens"][token]["wallets"] = {
+                wallet: self.wallet_state(token, wallet) for wallet in (self.alice, self.bob)
+            }
         if hasattr(self, "morpho_context"):
             context = self.morpho_context
-            state["morpho"] = dict(approval=self.scalar(self.diamond, "isBasketDistributor(uint256,address)(bool)", self.basket_id, context["address"]),
+            state["morpho"] = dict(
                 position=self.scalar(self.diamond, "morphoPositionMarket(uint256,bytes32)((uint256,uint256,uint256,uint256,bool))",
                                      context["position"], context["market"]),
-                stake=self.scalar(self.diamond, "basketCollateralPosition(uint256,uint256)((uint256,uint256,uint256))",
-                                  context["position"], self.basket_id),
-                rewards=self.call(self.diamond, "getBasketRewards(uint256,uint256)(address[],uint256[])",
-                                  context["position"], self.basket_id),
+                stake=self.scalar(self.diamond, "stakePosition(uint256)((uint256,uint16,uint256,uint256))",
+                                  context["position"]),
+                wallet=self.wallet_state(self.token, self.alice),
+                rewards={asset: self.holder_earned(self.basket_id, self.alice, asset)
+                         for asset in (self.weth, self.statics, self.token)},
                 balances={asset: self.scalar(asset, "balanceOf(address)(uint256)", context["address"]) for asset in self.assets})
         if hasattr(self, "impairment_context"):
             context = self.impairment_context
-            basket, asset = context["basket"], context["asset"]
+            basket, asset, token = context["basket"], context["asset"], context["token"]
             account = self.scalar(self.diamond, "basketCustodyAccount(uint256)(bytes32)", basket)
             state["impairment"] = dict(asset=asset,
                 flagged=self.scalar(self.diamond, "isBasketAssetImpaired(uint256,address)(bool)", basket, asset),
@@ -234,12 +256,10 @@ class Rehearsal:
                 reserved=self.scalar(self.diamond, "reservedByAccount(bytes32,address)(uint256)", account, asset),
                 globalReserved=self.scalar(self.diamond, "globalReservedByToken(address)(uint256)", asset),
                 principal=self.scalar(self.diamond, "outstandingPrincipal(uint256,address)(uint256)", basket, asset),
-                collateral=self.scalar(self.diamond, "basketCollateralPosition(uint256,uint256)((uint256,uint256,uint256))",
-                                       context["position"], basket) if "position" in context else None,
-                rewards=self.call(self.diamond, "getBasketRewards(uint256,uint256)(address[],uint256[])",
-                                  context["position"], basket) if "position" in context else None,
-                rewardBook=self.scalar(self.diamond,
-                    "basketRewardState(uint256,address)((uint256,uint256,uint256,uint256,uint256))", basket, asset),
+                wallet=self.wallet_state(token, self.alice),
+                rewards={reward: self.holder_earned(basket, self.alice, reward)
+                         for reward in (token, self.weth, asset)},
+                rewardReserve=self.holder_reserve(basket, asset),
                 feeReserved=self.scalar(self.diamond, "reservedByAccount(bytes32,address)(uint256)",
                     "0x" + keccak(b"statics.custody.account.fees").hex(), asset))
         return state
@@ -370,7 +390,7 @@ class Rehearsal:
         save(self.root / "case-requirements.json", self.required)
         save(self.root / "summary.json", dict(kind="local-anvil-fork", sourceCommit=os.environ["HEAD_COMMIT"],
             forkBlock=self.fixture["block"], forkBlockHash=self.fixture["blockHash"],
-            phase=2, facetCount=51, selectorCount=358, mandatoryCases=len(self.required),
+            phase=2, facetCount=50, selectorCount=353, mandatoryCases=len(self.required),
             candidateFile="candidate.json", candidateRuntimeChecks="candidate-runtime-checks.json",
             selectorInventory="phase-two-selector-inventory.json", gasEvidence="gas-evidence.jsonl",
             laterMorpho="later-morpho/summary.json",

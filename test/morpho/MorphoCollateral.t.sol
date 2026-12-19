@@ -7,10 +7,10 @@ import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {MorphoMarketId, MorphoMarketParams} from "../../src/interfaces/IMorphoBlue.sol";
 import {IModularPositionNFT} from "../../src/interfaces/IModularPositionNFT.sol";
 import {IStaticsMorpho} from "../../src/interfaces/IStaticsMorpho.sol";
-import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsGlobalRewards} from "../../src/interfaces/IStaticsGlobalRewards.sol";
 import {IStaticsPosition} from "../../src/interfaces/IStaticsPosition.sol";
 import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
+import {MorphoAdminFacet} from "../../src/facets/MorphoAdminFacet.sol";
 import {MorphoFacet} from "../../src/facets/MorphoFacet.sol";
 import {MorphoSettlementFacet} from "../../src/facets/MorphoSettlementFacet.sol";
 import {PositionNFTFacet} from "../../src/position/PositionNFTFacet.sol";
@@ -18,8 +18,6 @@ import {LibGenesisIntegration} from "../../src/libraries/LibGenesisIntegration.s
 import {LibCustody} from "../../src/libraries/LibCustody.sol";
 import {LibGlobalRewards} from "../../src/libraries/LibGlobalRewards.sol";
 import {LibMorpho} from "../../src/libraries/LibMorpho.sol";
-import {LibBasket} from "../../src/libraries/LibBasket.sol";
-import {LibBasketRewards} from "../../src/libraries/LibBasketRewards.sol";
 import {LibPositionPortfolio} from "../../src/libraries/LibPositionPortfolio.sol";
 import {LibPosition} from "../../src/position/LibPosition.sol";
 import {StaticsTestBase, StaticsTestDeployer} from "../helpers/StaticsTestBase.sol";
@@ -47,14 +45,6 @@ contract MorphoGenesisHarnessFacet {
         bytes32 source = keccak256("statics.test.morpho.fee.source");
         require(LibCustody.pullAndReserve(source, asset, msg.sender, amount) == amount, "incompatible token");
         LibGlobalRewards.accrueNonSwapFee(source, asset, amount);
-    }
-
-    function accrueBasketReward(uint256 basketId, address asset, uint256 amount) external {
-        require(
-            LibCustody.pullAndReserve(LibCustody.feeAccount(), asset, msg.sender, amount) == amount,
-            "incompatible token"
-        );
-        LibBasketRewards.accrueReserved(basketId, LibBasket.basketStorage().baskets[basketId], asset, amount);
     }
 
     function rawMorphoTracking(uint256 positionId, bytes32 marketId)
@@ -121,12 +111,11 @@ contract MorphoCollateralTest is StaticsTestBase {
         morphoApi.initializeMorphoIntegration(address(morphoBlue), address(usdStx), 500);
         usdStx.mint(address(morphoBlue), 1_000_000 ether);
         MorphoGenesisHarnessFacet implementation = new MorphoGenesisHarnessFacet();
-        bytes4[] memory selectors = new bytes4[](5);
+        bytes4[] memory selectors = new bytes4[](4);
         selectors[0] = MorphoGenesisHarnessFacet.seedGenesisIntegration.selector;
         selectors[1] = MorphoGenesisHarnessFacet.morphoGenesisBook.selector;
         selectors[2] = MorphoGenesisHarnessFacet.accrueGlobalFee.selector;
-        selectors[3] = MorphoGenesisHarnessFacet.accrueBasketReward.selector;
-        selectors[4] = MorphoGenesisHarnessFacet.rawMorphoTracking.selector;
+        selectors[3] = MorphoGenesisHarnessFacet.rawMorphoTracking.selector;
         IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](1);
         cut[0] = IDiamondCut.FacetCut({
             facetAddress: address(implementation), action: IDiamondCut.FacetCutAction.Add, functionSelectors: selectors
@@ -135,10 +124,29 @@ contract MorphoCollateralTest is StaticsTestBase {
         genesisHarness = MorphoGenesisHarnessFacet(address(diamond));
     }
 
-    function testBasketCollateralMovesToOneDeterministicAccountAndCanReturn() public {
-        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintBasketPosition(basketId, 10 ether);
-        bytes32 marketId = _registerMarket(token, IStaticsMorpho.CollateralKind.Basket, basketId);
+    function testRegistrationRejectsBasketTokensAndAcceptsStakedStatics() public {
+        (, address basketToken) = _createDefaultBasket(0, 0);
+        MorphoMarketParams memory params = MorphoMarketParams({
+            loanToken: address(usdStx),
+            collateralToken: basketToken,
+            oracle: address(0xBEEF),
+            irm: address(0xCAFE),
+            lltv: 0.8 ether
+        });
+        vm.expectRevert(
+            abi.encodeWithSelector(MorphoAdminFacet.InvalidCollateralToken.selector, address(stakingAsset), basketToken)
+        );
+        morphoApi.registerMorphoMarket(params, IStaticsMorpho.MarketMode.Active);
+
+        IStaticsMorpho.MarketConfigView memory config = morphoApi.morphoMarket(_registerMarket());
+        assertEq(config.params.collateralToken, address(stakingAsset));
+        assertEq(uint256(config.mode), uint256(IStaticsMorpho.MarketMode.Active));
+    }
+
+    function testStakedStaticsUsesOneDeterministicAccountAndCanReturn() public {
+        address token = address(stakingAsset);
+        uint256 positionId = _stakePosition(10 ether, false);
+        bytes32 marketId = _registerMarket();
 
         (address predicted, bool deployedBefore) = morphoApi.morphoAccount(positionId);
         assertFalse(deployedBefore);
@@ -159,7 +167,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         state = morphoApi.morphoPositionMarket(positionId, marketId);
         assertEq(state.trackedCollateral, 5 ether);
         vm.prank(alice);
-        basketCollateral.withdrawBasketCollateral(positionId, basketId, 5 ether, alice);
+        globalRewards.unstake(positionId, 5 ether, alice);
         assertEq(IERC20(token).balanceOf(alice), 5 ether);
     }
 
@@ -170,7 +178,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         address[] memory rewardAssets = new address[](0);
         vm.prank(alice);
         uint256 positionId = globalRewards.createAndStake(20 ether, alice, rewardAssets);
-        bytes32 marketId = _registerMarket(address(stakingAsset), IStaticsMorpho.CollateralKind.StakedStatics, 0);
+        bytes32 marketId = _registerMarket();
 
         vm.prank(alice);
         morphoApi.deployMorphoCollateral(positionId, marketId, 15 ether);
@@ -189,7 +197,7 @@ contract MorphoCollateralTest is StaticsTestBase {
 
     function testRepeatedBorrowCanBeFullyRepaidBeforeCollateralRecall() public {
         stakingAsset.mint(alice, 10 ether);
-        bytes32 marketId = _registerMarket(address(stakingAsset), IStaticsMorpho.CollateralKind.StakedStatics, 0);
+        bytes32 marketId = _registerMarket();
         vm.startPrank(alice);
         stakingAsset.approve(address(diamond), type(uint256).max);
         uint256 positionId = globalRewards.createAndStake(10 ether, alice, new address[](0));
@@ -208,7 +216,7 @@ contract MorphoCollateralTest is StaticsTestBase {
 
     function testLiquidationHelperForwardsCollateralAndSynchronizesLoss() public {
         stakingAsset.mint(alice, 10 ether);
-        bytes32 marketId = _registerMarket(address(stakingAsset), IStaticsMorpho.CollateralKind.StakedStatics, 0);
+        bytes32 marketId = _registerMarket();
         vm.startPrank(alice);
         stakingAsset.approve(address(diamond), type(uint256).max);
         uint256 positionId = globalRewards.createAndStake(10 ether, alice, new address[](0));
@@ -238,7 +246,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         stakingAsset.approve(address(diamond), type(uint256).max);
         vm.prank(alice);
         uint256 positionId = globalRewards.createAndStake(10 ether, alice, new address[](0));
-        bytes32 marketId = _registerMarket(address(stakingAsset), IStaticsMorpho.CollateralKind.StakedStatics, 0);
+        bytes32 marketId = _registerMarket();
         vm.startPrank(alice);
         morphoApi.deployMorphoCollateral(positionId, marketId, 10 ether);
         morphoApi.borrowMorphoUsd(positionId, marketId, 2 ether, 2 ether, alice);
@@ -263,14 +271,14 @@ contract MorphoCollateralTest is StaticsTestBase {
     }
 
     function testUntrackedSurplusCanOnlyBeWithdrawnAboveTrackedCollateral() public {
-        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintBasketPosition(basketId, 5 ether);
-        bytes32 marketId = _registerMarket(token, IStaticsMorpho.CollateralKind.Basket, basketId);
+        address token = address(stakingAsset);
+        uint256 positionId = _stakePosition(5 ether, false);
+        bytes32 marketId = _registerMarket();
         vm.prank(alice);
         morphoApi.deployMorphoCollateral(positionId, marketId, 5 ether);
         (address account,) = morphoApi.morphoAccount(positionId);
 
-        _mintBobWalletShares(basketId, 2 ether);
+        stakingAsset.mint(bob, 2 ether);
         vm.startPrank(bob);
         IERC20(token).approve(address(morphoBlue), 2 ether);
         morphoBlue.supplyCollateral(morphoApi.morphoMarket(marketId).params, 2 ether, account, "");
@@ -284,9 +292,8 @@ contract MorphoCollateralTest is StaticsTestBase {
     }
 
     function testAccountAddressPersistsAcrossFacetCreationCodeChange() public {
-        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintBasketPosition(basketId, 5 ether);
-        bytes32 marketId = _registerMarket(token, IStaticsMorpho.CollateralKind.Basket, basketId);
+        uint256 positionId = _stakePosition(5 ether, false);
+        bytes32 marketId = _registerMarket();
         vm.prank(alice);
         morphoApi.deployMorphoCollateral(positionId, marketId, 5 ether);
         (address original,) = morphoApi.morphoAccount(positionId);
@@ -310,13 +317,13 @@ contract MorphoCollateralTest is StaticsTestBase {
     }
 
     function testUntrackedSurplusPreventsPositionCloseUntilWithdrawn() public {
-        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintBasketPosition(basketId, 5 ether);
-        bytes32 marketId = _registerMarket(token, IStaticsMorpho.CollateralKind.Basket, basketId);
+        address token = address(stakingAsset);
+        uint256 positionId = _stakePosition(5 ether, false);
+        bytes32 marketId = _registerMarket();
         vm.prank(alice);
         morphoApi.deployMorphoCollateral(positionId, marketId, 5 ether);
         (address account,) = morphoApi.morphoAccount(positionId);
-        _mintBobWalletShares(basketId, 1 ether);
+        stakingAsset.mint(bob, 1 ether);
         vm.startPrank(bob);
         IERC20(token).approve(address(morphoBlue), 1 ether);
         morphoBlue.supplyCollateral(morphoApi.morphoMarket(marketId).params, 1 ether, account, "");
@@ -324,7 +331,7 @@ contract MorphoCollateralTest is StaticsTestBase {
 
         vm.startPrank(alice);
         morphoApi.recallMorphoCollateral(positionId, marketId, 5 ether);
-        basketCollateral.withdrawBasketCollateral(positionId, basketId, 5 ether, alice);
+        globalRewards.unstake(positionId, 5 ether, alice);
         vm.expectRevert(abi.encodeWithSelector(PositionNFTFacet.PositionHasActiveLegs.selector, positionId, 1));
         IStaticsPosition(address(diamond)).closePosition(positionId);
         morphoApi.withdrawUntrackedMorphoCollateral(positionId, marketId, 1 ether, alice);
@@ -333,17 +340,17 @@ contract MorphoCollateralTest is StaticsTestBase {
     }
 
     function testHistoricalMarketSurplusPreventsPositionCloseAfterLegDeactivation() public {
-        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintBasketPosition(basketId, 5 ether);
-        bytes32 marketId = _registerMarket(token, IStaticsMorpho.CollateralKind.Basket, basketId);
+        address token = address(stakingAsset);
+        uint256 positionId = _stakePosition(5 ether, false);
+        bytes32 marketId = _registerMarket();
         vm.startPrank(alice);
         morphoApi.deployMorphoCollateral(positionId, marketId, 5 ether);
         morphoApi.recallMorphoCollateral(positionId, marketId, 5 ether);
-        basketCollateral.withdrawBasketCollateral(positionId, basketId, 5 ether, alice);
+        globalRewards.unstake(positionId, 5 ether, alice);
         vm.stopPrank();
 
         (address account,) = morphoApi.morphoAccount(positionId);
-        _mintBobWalletShares(basketId, 1 ether);
+        stakingAsset.mint(bob, 1 ether);
         vm.startPrank(bob);
         IERC20(token).approve(address(morphoBlue), 1 ether);
         morphoBlue.supplyCollateral(morphoApi.morphoMarket(marketId).params, 1 ether, account, "");
@@ -363,15 +370,14 @@ contract MorphoCollateralTest is StaticsTestBase {
     }
 
     function testClosePreservesRawTokenRecoveryForFinalOwnerOnly() public {
-        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintBasketPosition(basketId, 1 ether);
-        bytes32 marketId = _registerMarket(token, IStaticsMorpho.CollateralKind.Basket, basketId);
+        uint256 positionId = _stakePosition(1 ether, false);
+        bytes32 marketId = _registerMarket();
         address finalOwner = makeAddr("finalOwner");
 
         vm.startPrank(alice);
         morphoApi.deployMorphoCollateral(positionId, marketId, 1 ether);
         morphoApi.recallMorphoCollateral(positionId, marketId, 1 ether);
-        basketCollateral.withdrawBasketCollateral(positionId, basketId, 1 ether, alice);
+        globalRewards.unstake(positionId, 1 ether, alice);
         IERC721(address(diamond)).transferFrom(alice, finalOwner, positionId);
         vm.stopPrank();
 
@@ -406,14 +412,14 @@ contract MorphoCollateralTest is StaticsTestBase {
     }
 
     function testFinalOwnerCanWithdrawNeverTrackedRegisteredCollateralAfterClose() public {
-        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintBasketPosition(basketId, 1 ether);
-        bytes32 trackedMarketId = _registerMarket(token, IStaticsMorpho.CollateralKind.Basket, basketId);
+        address token = address(stakingAsset);
+        uint256 positionId = _stakePosition(1 ether, false);
+        bytes32 trackedMarketId = _registerMarket();
 
         vm.startPrank(alice);
         morphoApi.deployMorphoCollateral(positionId, trackedMarketId, 1 ether);
         morphoApi.recallMorphoCollateral(positionId, trackedMarketId, 1 ether);
-        basketCollateral.withdrawBasketCollateral(positionId, basketId, 1 ether, alice);
+        globalRewards.unstake(positionId, 1 ether, alice);
         vm.stopPrank();
         (address account,) = morphoApi.morphoAccount(positionId);
 
@@ -425,14 +431,9 @@ contract MorphoCollateralTest is StaticsTestBase {
             lltv: 0.7 ether
         });
         bytes32 untrackedMarketId = morphoBlue.createMarket(untrackedParams);
-        assertEq(
-            morphoApi.registerMorphoMarket(
-                untrackedParams, IStaticsMorpho.CollateralKind.Basket, basketId, IStaticsMorpho.MarketMode.Active
-            ),
-            untrackedMarketId
-        );
+        assertEq(morphoApi.registerMorphoMarket(untrackedParams, IStaticsMorpho.MarketMode.Active), untrackedMarketId);
 
-        _mintBobWalletShares(basketId, 1 ether);
+        stakingAsset.mint(bob, 1 ether);
         vm.startPrank(bob);
         IERC20(token).approve(address(morphoBlue), 1 ether);
         morphoBlue.supplyCollateral(untrackedParams, 1 ether, account, "");
@@ -478,7 +479,7 @@ contract MorphoCollateralTest is StaticsTestBase {
 
     function testBorrowRejectsKnownMorphoAccountReceiver() public {
         stakingAsset.mint(alice, 10 ether);
-        bytes32 marketId = _registerMarket(address(stakingAsset), IStaticsMorpho.CollateralKind.StakedStatics, 0);
+        bytes32 marketId = _registerMarket();
         vm.startPrank(alice);
         stakingAsset.approve(address(diamond), type(uint256).max);
         uint256 positionId = globalRewards.createAndStake(10 ether, alice, new address[](0));
@@ -492,9 +493,8 @@ contract MorphoCollateralTest is StaticsTestBase {
     }
 
     function testRecoverRawAccountTokenHonorsAuthorizationAndMinimumReceipt() public {
-        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintBasketPosition(basketId, 1 ether);
-        bytes32 marketId = _registerMarket(token, IStaticsMorpho.CollateralKind.Basket, basketId);
+        uint256 positionId = _stakePosition(1 ether, false);
+        bytes32 marketId = _registerMarket();
         vm.prank(alice);
         morphoApi.deployMorphoCollateral(positionId, marketId, 1 ether);
         (address account,) = morphoApi.morphoAccount(positionId);
@@ -520,9 +520,8 @@ contract MorphoCollateralTest is StaticsTestBase {
     }
 
     function testRecoverRawAccountTokenAcceptsNoReturnTransfer() public {
-        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintBasketPosition(basketId, 1 ether);
-        bytes32 marketId = _registerMarket(token, IStaticsMorpho.CollateralKind.Basket, basketId);
+        uint256 positionId = _stakePosition(1 ether, false);
+        bytes32 marketId = _registerMarket();
         vm.prank(alice);
         morphoApi.deployMorphoCollateral(positionId, marketId, 1 ether);
         (address account,) = morphoApi.morphoAccount(positionId);
@@ -561,7 +560,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         assetA.mint(address(this), 100 ether);
         assetA.approve(address(diamond), 100 ether);
         genesisHarness.accrueGlobalFee(address(assetA), 100 ether);
-        bytes32 marketId = _registerMarket(address(stakingAsset), IStaticsMorpho.CollateralKind.StakedStatics, 0);
+        bytes32 marketId = _registerMarket();
         vm.startPrank(alice);
         morphoApi.deployMorphoCollateral(positionId, marketId, 10 ether);
         morphoApi.borrowMorphoUsd(positionId, marketId, 2 ether, 2 ether, alice);
@@ -634,7 +633,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         assetA.mint(address(this), 100 ether);
         assetA.approve(address(diamond), 100 ether);
         genesisHarness.accrueGlobalFee(address(assetA), 100 ether);
-        bytes32 marketId = _registerMarket(address(stakingAsset), IStaticsMorpho.CollateralKind.StakedStatics, 0);
+        bytes32 marketId = _registerMarket();
         vm.startPrank(alice);
         morphoApi.deployMorphoCollateral(positionId, marketId, 10 ether);
         morphoApi.borrowMorphoUsd(positionId, marketId, 2 ether, 2 ether, alice);
@@ -662,37 +661,6 @@ contract MorphoCollateralTest is StaticsTestBase {
         assertEq(assetA.balanceOf(keeper), 0.9 ether);
     }
 
-    function testBasketLiquidationUsesSameForfeitureAndKeeperPolicy() public {
-        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintBasketPosition(basketId, 10 ether);
-        vm.warp(block.timestamp + 25 hours);
-        assetA.mint(address(this), 100 ether);
-        assetA.approve(address(diamond), 100 ether);
-        genesisHarness.accrueBasketReward(basketId, address(assetA), 100 ether);
-        bytes32 marketId = _registerMarket(token, IStaticsMorpho.CollateralKind.Basket, basketId);
-        vm.startPrank(alice);
-        morphoApi.deployMorphoCollateral(positionId, marketId, 10 ether);
-        morphoApi.borrowMorphoUsd(positionId, marketId, 2 ether, 2 ether, alice);
-        vm.stopPrank();
-
-        address liquidator = makeAddr("basketLiquidator");
-        usdStx.mint(liquidator, 2 ether);
-        (address account,) = morphoApi.morphoAccount(positionId);
-        vm.startPrank(liquidator);
-        usdStx.approve(address(morphoBlue), 2 ether);
-        morphoBlue.liquidate(morphoApi.morphoMarket(marketId).params, account, 2 ether, 0, "");
-        vm.stopPrank();
-        address keeper = makeAddr("basketKeeper");
-        vm.prank(keeper);
-        morphoApi.syncMorpho(positionId, marketId);
-
-        assertEq(morphoApi.morphoSyncBounty(keeper, address(assetA)), 1 ether);
-        assertEq(globalRewards.treasuryAccrued(address(assetA)), 19 ether);
-        (, uint256[] memory pending) = basketRewards.getBasketRewards(positionId, basketId);
-        assertEq(pending[1], 80 ether);
-        assertEq(basketCollateral.basketCollateralPosition(positionId, basketId).depositedShares, 8 ether);
-    }
-
     function testStakeSynchronizesDirectLiquidationBeforeSettlingRewards() public {
         stakingAsset.mint(alice, 11 ether);
         address[] memory rewards = new address[](1);
@@ -709,7 +677,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         assetA.mint(address(this), 100 ether);
         assetA.approve(address(diamond), 100 ether);
         genesisHarness.accrueGlobalFee(address(assetA), 100 ether);
-        bytes32 marketId = _registerMarket(address(stakingAsset), IStaticsMorpho.CollateralKind.StakedStatics, 0);
+        bytes32 marketId = _registerMarket();
         vm.startPrank(alice);
         morphoApi.deployMorphoCollateral(positionId, marketId, 10 ether);
         morphoApi.borrowMorphoUsd(positionId, marketId, 2 ether, 2 ether, alice);
@@ -725,57 +693,20 @@ contract MorphoCollateralTest is StaticsTestBase {
         assertEq(pending[0], 72 ether);
     }
 
-    function testBasketMintSynchronizesDirectLiquidationBeforeSettlingRewards() public {
-        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintBasketPosition(basketId, 10 ether);
-        vm.warp(block.timestamp + 25 hours);
-        _accrueBasketReward(basketId, 100 ether);
-        bytes32 marketId = _registerMarket(token, IStaticsMorpho.CollateralKind.Basket, basketId);
-        vm.startPrank(alice);
-        morphoApi.deployMorphoCollateral(positionId, marketId, 10 ether);
-        morphoApi.borrowMorphoUsd(positionId, marketId, 2 ether, 2 ether, alice);
-        vm.stopPrank();
-        _directLiquidate(positionId, marketId, 2 ether);
-
-        uint256[] memory quote = baskets.quoteMint(basketId, 1 ether);
-        _fundAndApprove(alice, quote[0], quote[1]);
-        vm.prank(alice);
-        basketCollateral.mintBasketCollateral(positionId, basketId, 1 ether, quote);
-
-        assertEq(morphoApi.morphoSyncBounty(alice, address(assetA)), 1 ether);
-        (, uint256[] memory pending) = basketRewards.getBasketRewards(positionId, basketId);
-        assertEq(pending[1], 80 ether);
-    }
-
-    function testBasketWithdrawalSynchronizesDirectLiquidationBeforeSettlingRewards() public {
-        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintBasketPosition(basketId, 10 ether);
-        vm.warp(block.timestamp + 25 hours);
-        _accrueBasketReward(basketId, 100 ether);
-        bytes32 marketId = _registerMarket(token, IStaticsMorpho.CollateralKind.Basket, basketId);
-        vm.startPrank(alice);
-        morphoApi.deployMorphoCollateral(positionId, marketId, 8 ether);
-        morphoApi.borrowMorphoUsd(positionId, marketId, 2 ether, 2 ether, alice);
-        vm.stopPrank();
-        _directLiquidate(positionId, marketId, 2 ether);
-
-        vm.prank(alice);
-        basketCollateral.withdrawBasketCollateral(positionId, basketId, 1 ether, alice);
-
-        assertEq(morphoApi.morphoSyncBounty(alice, address(assetA)), 1 ether);
-        (, uint256[] memory pending) = basketRewards.getBasketRewards(positionId, basketId);
-        assertEq(pending[1], 80 ether);
-    }
-
     function testWalletRepayDoesNotTouchIndependentMorphoPosition() public {
         (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintBasketPosition(basketId, 20 ether);
+        uint256 positionId = _stakePosition(20 ether, true);
         _mintWalletSharesForCredit(basketId);
         vm.warp(block.timestamp + 25 hours);
         vm.prank(alice);
         (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 5 ether, alice);
-        _accrueBasketReward(basketId, 100 ether);
-        bytes32 marketId = _registerMarket(token, IStaticsMorpho.CollateralKind.Basket, basketId);
+        address[] memory rewards = new address[](1);
+        rewards[0] = address(assetA);
+        globalRewards.checkpointRewardAssets(rewards);
+        assetA.mint(address(this), 100 ether);
+        assetA.approve(address(diamond), 100 ether);
+        genesisHarness.accrueGlobalFee(address(assetA), 100 ether);
+        bytes32 marketId = _registerMarket();
         vm.startPrank(alice);
         morphoApi.deployMorphoCollateral(positionId, marketId, 10 ether);
         morphoApi.borrowMorphoUsd(positionId, marketId, 2 ether, 2 ether, alice);
@@ -797,13 +728,18 @@ contract MorphoCollateralTest is StaticsTestBase {
 
     function testWalletRecoveryDoesNotTouchIndependentMorphoPosition() public {
         (uint256 basketId, address token) = _createDefaultBasket(0, 0);
-        uint256 positionId = _mintBasketPosition(basketId, 20 ether);
+        uint256 positionId = _stakePosition(20 ether, true);
         _mintWalletSharesForCredit(basketId);
         vm.warp(block.timestamp + 25 hours);
         vm.prank(alice);
         (uint256 loanId,) = lending.borrow(basketId, 5 ether, alice);
-        _accrueBasketReward(basketId, 100 ether);
-        bytes32 marketId = _registerMarket(token, IStaticsMorpho.CollateralKind.Basket, basketId);
+        address[] memory rewards = new address[](1);
+        rewards[0] = address(assetA);
+        globalRewards.checkpointRewardAssets(rewards);
+        assetA.mint(address(this), 100 ether);
+        assetA.approve(address(diamond), 100 ether);
+        genesisHarness.accrueGlobalFee(address(assetA), 100 ether);
+        bytes32 marketId = _registerMarket();
         vm.startPrank(alice);
         morphoApi.deployMorphoCollateral(positionId, marketId, 10 ether);
         morphoApi.borrowMorphoUsd(positionId, marketId, 2 ether, 2 ether, alice);
@@ -828,26 +764,29 @@ contract MorphoCollateralTest is StaticsTestBase {
         baskets.mint(basketId, 5 ether, alice, quote);
     }
 
-    function _mintBasketPosition(uint256 basketId, uint256 shares) private returns (uint256 positionId) {
-        uint256[] memory quote = baskets.quoteMint(basketId, shares);
-        _fundAndApprove(alice, quote[0], quote[1]);
-        vm.prank(alice);
-        (positionId,) = basketCollateral.createAndMintBasketCollateral(basketId, shares, alice, quote);
+    function _stakePosition(uint256 shares, bool earnsFees) private returns (uint256 positionId) {
+        address[] memory assets = new address[](earnsFees ? 1 : 0);
+        if (earnsFees) assets[0] = address(assetA);
+        stakingAsset.mint(alice, shares);
+        vm.startPrank(alice);
+        stakingAsset.approve(address(diamond), shares);
+        positionId = globalRewards.createAndStake(shares, alice, assets);
+        vm.stopPrank();
     }
 
     function _closeHistoricalMarketAndRedeposit(uint256 redeposited)
         private
         returns (ClosedMorphoRecoveryScenario memory scenario)
     {
-        (uint256 basketId, address collateralToken) = _createDefaultBasket(0, 0);
-        scenario.positionId = _mintBasketPosition(basketId, 1 ether);
-        scenario.marketId = _registerMarket(collateralToken, IStaticsMorpho.CollateralKind.Basket, basketId);
+        address collateralToken = address(stakingAsset);
+        scenario.positionId = _stakePosition(1 ether, false);
+        scenario.marketId = _registerMarket();
         scenario.collateralToken = collateralToken;
 
         vm.startPrank(alice);
         morphoApi.deployMorphoCollateral(scenario.positionId, scenario.marketId, 1 ether);
         morphoApi.recallMorphoCollateral(scenario.positionId, scenario.marketId, 1 ether);
-        basketCollateral.withdrawBasketCollateral(scenario.positionId, basketId, 1 ether, alice);
+        globalRewards.unstake(scenario.positionId, 1 ether, alice);
         IStaticsPosition(address(diamond)).closePosition(scenario.positionId);
         vm.stopPrank();
 
@@ -855,7 +794,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         scenario.closedStateNonce = IModularPositionNFT(address(diamond)).positionState(scenario.positionId).stateNonce;
         _assertClosedMorphoTrackingInactive(scenario, 0);
 
-        _mintBobWalletShares(basketId, redeposited);
+        stakingAsset.mint(bob, redeposited);
         vm.startPrank(bob);
         IERC20(collateralToken).approve(address(morphoBlue), redeposited);
         morphoBlue.supplyCollateral(morphoApi.morphoMarket(scenario.marketId).params, redeposited, scenario.account, "");
@@ -890,19 +829,6 @@ contract MorphoCollateralTest is StaticsTestBase {
         assertFalse(market.debtActive);
     }
 
-    function _mintBobWalletShares(uint256 basketId, uint256 shares) private {
-        uint256[] memory quote = baskets.quoteMint(basketId, shares);
-        _fundAndApprove(bob, quote[0], quote[1]);
-        vm.prank(bob);
-        baskets.mint(basketId, shares, bob, quote);
-    }
-
-    function _accrueBasketReward(uint256 basketId, uint256 amount) private {
-        assetA.mint(address(this), amount);
-        assetA.approve(address(diamond), amount);
-        genesisHarness.accrueBasketReward(basketId, address(assetA), amount);
-    }
-
     function _directLiquidate(uint256 positionId, bytes32 marketId, uint256 seizedAssets) private {
         address liquidator = makeAddr("directLiquidator");
         usdStx.mint(liquidator, seizedAssets);
@@ -913,21 +839,15 @@ contract MorphoCollateralTest is StaticsTestBase {
         vm.stopPrank();
     }
 
-    function _registerMarket(address collateral, IStaticsMorpho.CollateralKind kind, uint256 basketId)
-        private
-        returns (bytes32 marketId)
-    {
-        if (kind == IStaticsMorpho.CollateralKind.Basket) {
-            basketAdmin.setBasketDistributor(basketId, address(morphoBlue), true);
-        }
+    function _registerMarket() private returns (bytes32 marketId) {
         MorphoMarketParams memory params = MorphoMarketParams({
             loanToken: address(usdStx),
-            collateralToken: collateral,
+            collateralToken: address(stakingAsset),
             oracle: makeAddr("oracle"),
             irm: makeAddr("irm"),
             lltv: 0.8 ether
         });
         marketId = morphoBlue.createMarket(params);
-        assertEq(morphoApi.registerMorphoMarket(params, kind, basketId, IStaticsMorpho.MarketMode.Active), marketId);
+        assertEq(morphoApi.registerMorphoMarket(params, IStaticsMorpho.MarketMode.Active), marketId);
     }
 }

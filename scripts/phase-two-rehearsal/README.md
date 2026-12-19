@@ -32,13 +32,13 @@ The impairment scenario launches an unseeded two-asset basket, opens a native
 loan, marks one constituent impaired, and freezes both its transfers and balance
 queries. Mandatory mined cases prove owner authority, blocked mint and ordinary
 redemption, minimum-output rollback, collateral locks, healthy-only repayment,
-and wallet/position exits. The release gate requires impairment rollback state
-and rejects any impaired-token call in repayment or exit traces. Residual assets
-remain reserved even after all basket shares burn.
+and healthy-only wallet exits. The release gate checks that repayment, exit,
+and healthy reward claims leave the impaired token untouched. The impaired
+reward credit and its reserve survive token freezes and healthy claims.
 
 The seeded paths explicitly opt into POL. The pinned run creates a maximum
 16-asset basket through the atomic path, then
-prepares a second maximum basket and seeds it in two eight-pool transactions.
+prepares a second maximum basket and seeds it in batches of four, six, and six pools.
 The Phase 2 cut, preparation, staged batches, mint, redemption, first POL close,
 and unwind are submitted with a 16,777,216 gas limit. Atomic finalization is
 qualified against the target chain's observed transaction cap; it is not treated
@@ -55,9 +55,9 @@ required against the minimum of the observed transaction cap, target/local block
 limits and actual submitted gas limit. `STATICS_REHEARSAL_TRANSACTION_GAS` may
 lower the sender ceiling; it cannot raise it above the observed target cap.
 
-The later Morpho branch transitions the configured market from `Active` to
+The later Morpho branch registers a staked-STATICS market and moves it from `Active` to
 `ExitOnly`. It requires new collateral deployment and borrowing to revert, while
-repayment, recall, liquidation, loss synchronization, and liquidator redemption
+repayment, recall, liquidation, and loss synchronization
 continue against the pinned upstream implementation.
 
 `summary.json` and `later-morpho/summary.json` are written only after every
@@ -163,7 +163,7 @@ The preflight refuses placeholders, omitted cases, changed Safe
 or smoke bytes, expected failures in a mandatory lifecycle action, an outdated
 unqualified cut facets, runtime drift, wrong embedded token creation code,
 changed bindings, topology changes during smoke execution, or anything other than
-the combined 52-facet/364-selector deployment-address routing after the cut. It also recomputes
+the combined 51-facet/359-selector deployment-address routing after the cut. It also recomputes
 the release and artifact digests, binds the exact initializer arguments, and checks
 the Phase 2 deployment phase, zero basket and General creation fees, five-basis-point
 single-asset flash fee, every retained Phase 1 and activated Phase 2 ERC-165

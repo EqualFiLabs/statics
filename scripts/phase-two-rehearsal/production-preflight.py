@@ -91,22 +91,23 @@ REQUIRED_ACTIVE_INTERFACES = {
     "0xa34cbe08": "IStaticsPublicHookPolicy",
     "0xf4f8666d": "IStaticsGovernance",
     "0xd07362bc": "IStaticsBasket",
-    "0x153da1c0": "IStaticsBasketImpairment",
+    "0xf2fea04a": "IStaticsBasketImpairment",
     "0x72a1534b": "IStaticsBasketPreparation",
     "0xac17e214": "IStaticsBasketMarkets",
     "0xfd185b43": "IStaticsBasketArbitrage",
     "0x698bdc5a": "IStaticsBasketLiquidity",
     "0x32fe3866": "IStaticsBasketAdmin",
-    "0x70cd1869": "IStaticsBasketCollateral",
-    "0x1e1e784e": "IStaticsBasketRewards",
+    "0x722cadd0": "IStaticsBasketHolderRewards",
     "0x2f79f7dc": "IStaticsGenesisIntegration",
-    "0xd06fb2b4": "IStaticsBorrowLiquidity",
-    "0x57db920c": "IStaticsLending",
+    "0x7110d828": "IStaticsBorrowLiquidity",
+    "0xa5462319": "IStaticsLending",
     "0xed883f85": "IStaticsFlashLoan",
     "0x7b22dee5": "IStaticsProtocolPools",
     "0x3722fbb1": "IStaticsProtocolRevenue",
 }
 REQUIRED_INACTIVE_INTERFACES = {
+    "0x70cd1869": "retired basket collateral",
+    "0x1e1e784e": "retired position basket rewards",
     "0xe3510e8b": "undeployed basket prototype",
     "0xd05c3eb7": "undeployed basket liquidity prototype",
     "0xfa1cb312": "undeployed basket admin prototype",
@@ -249,7 +250,7 @@ def load_json(path, label):
 
 
 def selector_inventory(simulated):
-    require(simulated.get("facetCount") == 51 and simulated.get("selectorCount") == 358,
+    require(simulated.get("facetCount") == 50 and simulated.get("selectorCount") == 353,
             "frozen selector inventory count drift")
     contracts = simulated.get("contracts")
     require(isinstance(contracts, dict), "frozen selector inventory missing")
@@ -267,7 +268,7 @@ def selector_inventory(simulated):
             selector = selector.lower()
             require(len(selector) == 10 and selector not in result, "duplicate frozen selector")
             result[selector] = entry["artifact"]
-    require(facets == 51 and len(result) == 358, "frozen selector inventory incomplete")
+    require(facets == 50 and len(result) == 353, "frozen selector inventory incomplete")
     return result
 
 
@@ -428,7 +429,7 @@ class Preflight:
                                       "frozen selector inventory")
         self.expected_selector_artifacts = validate_release_manifest(self.release, self.simulated)
         conversion = self.release.get("conversion", {})
-        require(conversion.get("facetCount") == 52 and conversion.get("selectorCount") == 364,
+        require(conversion.get("facetCount") == 51 and conversion.get("selectorCount") == 359,
                 "release evidence does not cover conversion")
         for signature in CONVERSION_SIGNATURES:
             selected = selector(signature)
@@ -612,7 +613,7 @@ class Preflight:
 
     def _assert_topology(self):
         facets = self.scalar(self.candidate["diamond"], "facets()((address,bytes4[])[])")
-        require(len(facets) == 52 and sum(len(item[1]) for item in facets) == 364, "post-cut selector drift")
+        require(len(facets) == 51 and sum(len(item[1]) for item in facets) == 359, "post-cut selector drift")
         self._assert_conversion_configuration()
         candidate_artifacts = {
             entry["address"].lower(): entry["artifact"] for entry in self.candidate["contracts"].values()
@@ -960,7 +961,7 @@ class Preflight:
         save(self.root / "summary.json", dict(status="pass", kind="current-head-production-preflight",
              sourceCommit=self.candidate["sourceCommit"], releaseId=self.candidate["releaseId"], chainId=4663,
              forkBlock=int(os.environ["FORK_BLOCK"]), forkBlockHash=os.environ["FORK_BLOCK_HASH"],
-             finalBlock=int(head["number"], 16), finalBlockHash=head["hash"], facetCount=52, selectorCount=364,
+             finalBlock=int(head["number"], 16), finalBlockHash=head["hash"], facetCount=51, selectorCount=359,
              candidateSha256=digest(self.candidate), safeSha256=digest(self.safe_json),
              smokeSha256=digest(self.smoke), smokeCases=self.smoke_cases))
 

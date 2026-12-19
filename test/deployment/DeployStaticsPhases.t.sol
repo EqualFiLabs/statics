@@ -27,14 +27,12 @@ import {IERC173} from "../../src/interfaces/IERC173.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsBasketPreparation} from "../../src/interfaces/IStaticsBasketPreparation.sol";
 import {IStaticsBasketStaging} from "../../src/interfaces/IStaticsBasketStaging.sol";
-import {IStaticsBasketCollateral} from "../../src/interfaces/IStaticsBasketCollateral.sol";
 import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
 import {IStaticsBasketHolderRewards} from "../../src/interfaces/IStaticsBasketHolderRewards.sol";
-import {IStaticsBasketRewards} from "../../src/interfaces/IStaticsBasketRewards.sol";
 import {IStaticsBasketSettlement} from "../../src/interfaces/IStaticsBasketSettlement.sol";
 import {IStaticsBorrowLiquidity} from "../../src/interfaces/IStaticsBorrowLiquidity.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
-import {IStaticsPosition} from "../../src/interfaces/IStaticsPosition.sol";
+import {IStaticsPosition, IStaticsPositionFees} from "../../src/interfaces/IStaticsPosition.sol";
 import {IStaticsBasketAdmin} from "../../src/interfaces/IStaticsBasketAdmin.sol";
 import {IStaticsBasketConversion} from "../../src/interfaces/IStaticsBasketConversion.sol";
 import {IStaticsBasketLiquidity} from "../../src/interfaces/IStaticsBasketLiquidity.sol";
@@ -109,9 +107,9 @@ contract StagedQuoterMock {
 
 contract DeployStaticsPhasesTest is Test {
     uint256 private constant PHASE_ONE_SELECTORS = 229;
-    uint256 private constant PHASE_TWO_SELECTORS = 367;
-    uint256 private constant PHASE_THREE_SELECTORS = 425;
-    uint256 private constant PHASE_FOUR_SELECTORS = 452;
+    uint256 private constant PHASE_TWO_SELECTORS = 353;
+    uint256 private constant PHASE_THREE_SELECTORS = 411;
+    uint256 private constant PHASE_FOUR_SELECTORS = 438;
     bytes32 private constant PHASE_STORAGE_POSITION = keccak256("statics.storage.deployment.phases.v1");
 
     struct Fixture {
@@ -156,6 +154,7 @@ contract DeployStaticsPhasesTest is Test {
         vm.etch(vm.parseJsonAddress(createX, ".address"), vm.parseJsonBytes(createX, ".runtime"));
         Fixture memory fixture = _phaseOneFixture();
         address diamond = fixture.phaseOne.diamond;
+        uint256 stakedPosition = _selectGlobalRewardBeforePhaseTwo(fixture);
         address[3] memory sharedPositionFacets = _sharedPositionFacets(diamond);
         for (uint256 i; i < sharedPositionFacets.length; ++i) {
             assertNotEq(sharedPositionFacets[i], address(0));
@@ -170,8 +169,9 @@ contract DeployStaticsPhasesTest is Test {
         assertEq(targets.length, 1);
         _executeThroughTimelock(fixture.timelock, targets, values, payloads, keccak256("combined phase two"));
 
-        _assertManifest(diamond, 52, PHASE_TWO_SELECTORS + 6);
+        _assertManifest(diamond, 51, PHASE_TWO_SELECTORS + 6);
         _assertBasketMovementSelectorRouting(IDiamondLoupe(diamond), phaseTwo.parts);
+        _assertGlobalRewardSelection(diamond, stakedPosition, address(fixture.weth));
         assertEq(keccak256(abi.encode(_sharedPositionFacets(diamond))), keccak256(abi.encode(sharedPositionFacets)));
         assertEq(IStaticsBasketAdmin(diamond).creationFee(), 0);
         assertEq(IStaticsProtocolPools(diamond).poolCreationFee(), 0);
@@ -185,6 +185,28 @@ contract DeployStaticsPhasesTest is Test {
         assertEq(factory, phaseTwo.basketTokenFactory);
         assertFalse(IERC165(diamond).supportsInterface(type(IStaticsDollarGateway).interfaceId));
         assertFalse(IERC165(diamond).supportsInterface(type(IStaticsMorpho).interfaceId));
+    }
+
+    function _assertGlobalRewardSelection(address diamond, uint256 positionId, address expected) private view {
+        IStaticsPositionPortfolio portfolio = IStaticsPositionPortfolio(diamond);
+        assertEq(portfolio.positionPortfolioCounts(positionId).globalRewardAssetCount, 1);
+        (address[] memory assets,) = portfolio.globalRewardAssetsOfPosition(positionId, 0, 1);
+        assertEq(assets[0], expected);
+    }
+
+    function _selectGlobalRewardBeforePhaseTwo(Fixture memory fixture) private returns (uint256) {
+        address diamond = fixture.phaseOne.diamond;
+        uint256 fee = IStaticsPositionFees(diamond).positionCreationFee();
+        address staker = makeAddr("phase one staker");
+        vm.deal(staker, fee);
+        fixture.statics.mint(staker, 1 ether);
+        address[] memory rewardAssets = new address[](1);
+        rewardAssets[0] = address(fixture.weth);
+        vm.startPrank(staker);
+        fixture.statics.approve(diamond, 1 ether);
+        uint256 positionId = IStaticsGlobalRewards(diamond).createAndStake{value: fee}(1 ether, staker, rewardAssets);
+        vm.stopPrank();
+        return positionId;
     }
 
     function _sharedPositionFacets(address diamond) private view returns (address[3] memory) {
@@ -209,16 +231,35 @@ contract DeployStaticsPhasesTest is Test {
         assertEq(loupe.facetAddress(IStaticsBasketSettlement.authorizeBasketPoolClaim.selector), parts.basketSettlement);
         assertEq(loupe.facetAddress(IStaticsBasketAdmin.setBasketDistributor.selector), parts.basketAdmin);
 
-        // Position-owned basket entry points also live on facets with wallet-owned operations.
-        assertEq(loupe.facetAddress(IStaticsBasketCollateral.createAndMintBasketCollateral.selector), parts.basketMint);
-        assertEq(loupe.facetAddress(IStaticsBasketCollateral.mintBasketCollateral.selector), parts.basketMint);
-        assertEq(loupe.facetAddress(IStaticsBasketCollateral.redeemBasketCollateral.selector), parts.basketRedemption);
         assertEq(
-            loupe.facetAddress(IStaticsBasketImpairment.redeemImpairedBasketCollateral.selector), parts.basketRedemption
+            loupe.facetAddress(IStaticsBasketHolderRewards.claimBasketHolderReward.selector), parts.basketHolderRewards
         );
-        assertEq(loupe.facetAddress(IStaticsBasketCollateral.depositBasketCollateral.selector), parts.basketCollateral);
-        assertEq(loupe.facetAddress(IStaticsBasketCollateral.withdrawBasketCollateral.selector), parts.basketCollateral);
-        assertEq(loupe.facetAddress(IStaticsBasketRewards.claimBasketRewards.selector), parts.basketRewards);
+        _assertRetiredBasketSelectorsAbsent(loupe);
+    }
+
+    function _assertRetiredBasketSelectorsAbsent(IDiamondLoupe loupe) private view {
+        bytes4[15] memory retired = [
+            bytes4(keccak256("createAndDepositBasketCollateral(uint256,uint256,address)")),
+            bytes4(keccak256("depositBasketCollateral(uint256,uint256,uint256)")),
+            bytes4(keccak256("withdrawBasketCollateral(uint256,uint256,uint256,address)")),
+            bytes4(keccak256("basketCollateralPosition(uint256,uint256)")),
+            bytes4(keccak256("createAndMintBasketCollateral(uint256,uint256,address,uint256[])")),
+            bytes4(keccak256("mintBasketCollateral(uint256,uint256,uint256,uint256[])")),
+            bytes4(keccak256("redeemBasketCollateral(uint256,uint256,uint256,address,uint256[])")),
+            bytes4(keccak256("redeemImpairedBasketCollateral(uint256,uint256,uint256,address,uint256[])")),
+            bytes4(keccak256("getBasketRewardAssets(uint256)")),
+            bytes4(keccak256("getBasketRewards(uint256,uint256)")),
+            bytes4(keccak256("claimBasketRewards(uint256,uint256,address)")),
+            bytes4(keccak256("basketRewardState(uint256,address)")),
+            bytes4(keccak256("basketIdsOfPosition(uint256,uint256,uint256)")),
+            bytes4(keccak256("loanIdsOfPosition(uint256,uint256,uint256)")),
+            bytes4(keccak256("borrow(uint256,uint256,uint256,address)"))
+        ];
+        for (uint256 i; i < retired.length; ++i) {
+            assertEq(loupe.facetAddress(retired[i]), address(0));
+        }
+        assertFalse(IERC165(address(loupe)).supportsInterface(0x70cd1869));
+        assertFalse(IERC165(address(loupe)).supportsInterface(0x1e1e784e));
     }
 
     function testStagedDeploymentReachesFreshDeploymentParity() public {
@@ -244,7 +285,7 @@ contract DeployStaticsPhasesTest is Test {
             fixture.phases.buildPhaseTwoBatch(diamond, phaseTwo, phaseTwoConfig);
         _executeThroughTimelock(fixture.timelock, targets, values, payloads, keccak256("phase two"));
 
-        _assertManifest(diamond, 51, PHASE_TWO_SELECTORS);
+        _assertManifest(diamond, 50, PHASE_TWO_SELECTORS);
         assertEq(_activePhase(diamond), 2);
         assertEq(IStaticsBasketAdmin(diamond).creationFee(), 0.01 ether);
         assertFalse(IStaticsBasketAdmin(diamond).isBasketDistributor(0, address(fixture.timelock)));
@@ -284,7 +325,7 @@ contract DeployStaticsPhasesTest is Test {
         (targets, values, payloads) = fixture.phases.buildPhaseThreeBatch(diamond, phaseThree);
         _executeThroughTimelock(fixture.timelock, targets, values, payloads, keccak256("phase three"));
 
-        _assertManifest(diamond, 56, PHASE_THREE_SELECTORS);
+        _assertManifest(diamond, 55, PHASE_THREE_SELECTORS);
         assertEq(_activePhase(diamond), 3);
         assertTrue(IERC165(diamond).supportsInterface(type(IStaticsCustody).interfaceId));
         assertTrue(IERC165(diamond).supportsInterface(type(IStaticsDollarGateway).interfaceId));
@@ -298,7 +339,7 @@ contract DeployStaticsPhasesTest is Test {
         (targets, values, payloads) = fixture.phases.buildPhaseFourBatch(diamond, phaseFour);
         _executeThroughTimelock(fixture.timelock, targets, values, payloads, keccak256("phase four"));
 
-        _assertManifest(diamond, 61, PHASE_FOUR_SELECTORS);
+        _assertManifest(diamond, 60, PHASE_FOUR_SELECTORS);
         assertEq(_activePhase(diamond), 4);
         assertTrue(IERC165(diamond).supportsInterface(type(IStaticsPositionPortfolio).interfaceId));
         assertTrue(IERC165(diamond).supportsInterface(type(IStaticsMorpho).interfaceId));

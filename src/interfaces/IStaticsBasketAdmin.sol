@@ -25,7 +25,7 @@ interface IStaticsBasketAdmin {
     function creationFee() external view returns (uint256 amount);
     function treasury() external view returns (address);
 
-    /// @notice Set the eligible basket stakers' share of subsequent mint and redemption fees.
+    /// @notice Set the eligible wallet holders' share of subsequent mint and redemption fees.
     function setBasketMintRedemptionStakerShareBps(uint256 basketId, uint16 shareBps) external;
     /// @notice Configured share, before the Treasury fallback for ineligible rewards.
     function basketMintRedemptionStakerShareBps(uint256 basketId) external view returns (uint16);
