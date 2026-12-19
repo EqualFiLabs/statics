@@ -3,6 +3,7 @@ pragma solidity 0.8.33;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {BasketAdminFacet} from "../../src/facets/BasketAdminFacet.sol";
+import {LibBasket} from "../../src/libraries/LibBasket.sol";
 import {IStaticsBasketAdmin} from "../../src/interfaces/IStaticsBasketAdmin.sol";
 import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
 import {IStaticsRewardPolicy} from "../../src/interfaces/IStaticsRewardPolicy.sol";
@@ -27,7 +28,7 @@ contract BasketMintRedemptionFeesTest is StaticsTestBase {
             abi.encodeWithSelector(BasketAdminFacet.InvalidBasketMintRedemptionStakerShareBps.selector, 10_001)
         );
         basketAdmin.setBasketMintRedemptionStakerShareBps(basketId, 10_001);
-        vm.expectRevert(abi.encodeWithSelector(BasketAdminFacet.BasketNotFound.selector, otherId + 1));
+        vm.expectRevert(abi.encodeWithSelector(LibBasket.BasketNotFound.selector, otherId + 1));
         basketAdmin.setBasketMintRedemptionStakerShareBps(otherId + 1, 1);
         vm.expectEmit(true, false, false, true, address(diamond));
         emit IStaticsBasketAdmin.BasketMintRedemptionStakerShareSet(basketId, 10_000, 0);

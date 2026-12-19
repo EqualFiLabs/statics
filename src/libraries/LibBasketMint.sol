@@ -16,7 +16,6 @@ import {LibCustody} from "./LibCustody.sol";
 import {LibGovernance} from "./LibGovernance.sol";
 
 library LibBasketMint {
-    error BasketNotFound(uint256 basketId);
     error InvalidReceiver();
     error InvalidShares();
     error InvalidAmountsLength();
@@ -64,7 +63,7 @@ library LibBasketMint {
         if (shares == 0) revert InvalidShares();
         if (receiver == address(0)) revert InvalidReceiver();
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
-        LibBasket.Basket storage configured = basket(bs, basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         if (!launch || configured.status != IStaticsBasket.BasketStatus.Pending) {
             LibBasket.enforceActive(configured, basketId);
         }
@@ -118,7 +117,7 @@ library LibBasketMint {
         if (shares == 0) revert InvalidShares();
         if (receiver == address(0)) revert InvalidReceiver();
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
-        LibBasket.Basket storage configured = basket(bs, basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         LibBasket.enforceActive(configured, basketId);
         uint256 supply = IERC20(configured.token).totalSupply();
         amountsIn = quote(configured, shares, supply);
@@ -147,14 +146,5 @@ library LibBasketMint {
             amountsIn[i] = LibBasket.backingIncrease(bundleAmount, supply, shares)
                 + LibBasket.convertFeeShares(bundleAmount, feeShares);
         }
-    }
-
-    function basket(LibBasket.BasketStorage storage bs, uint256 basketId)
-        internal
-        view
-        returns (LibBasket.Basket storage configured)
-    {
-        configured = bs.baskets[basketId];
-        if (configured.token == address(0)) revert BasketNotFound(basketId);
     }
 }

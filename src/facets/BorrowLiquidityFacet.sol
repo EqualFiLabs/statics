@@ -64,7 +64,6 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
         bytes32 custodyAccount;
     }
 
-    error BasketNotFound(uint256 basketId);
     error InvalidRecipient();
     error InvalidPoolCount(uint256 provided, uint256 required);
     error DuplicatePoolAsset(address asset);
@@ -98,9 +97,7 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
         LibBasket.Basket storage configured;
         LibBasketLiquidity.LiquidityStorage storage ls;
         {
-            LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
-            configured = bs.baskets[request.basketId];
-            if (configured.token == address(0)) revert BasketNotFound(request.basketId);
+            configured = LibBasket.requireBasket(request.basketId);
             uint256 assetCount = configured.assets.length;
             if (pools.length != assetCount) revert InvalidPoolCount(pools.length, assetCount);
             ls = LibBasketLiquidity.liquidityStorage();

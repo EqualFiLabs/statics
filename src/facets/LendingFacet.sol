@@ -20,7 +20,6 @@ import {LibLending} from "../libraries/LibLending.sol";
 import {LibLoanOrigination} from "../libraries/LibLoanOrigination.sol";
 
 contract LendingFacet is IStaticsLending, ReentrancyGuard {
-    error BasketNotFound(uint256 basketId);
     error LoanNotFound(uint256 loanId);
     error UnauthorizedBorrower(uint256 loanId, address caller);
     error ActionPaused(uint256 action);
@@ -56,7 +55,7 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
         LibLending.Loan memory current = _getLoan(ls, loanId);
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
-        LibBasket.Basket storage configured = _getBasket(bs, current.basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
         bytes32 custodyAccount = LibCustody.basketAccount(current.basketId);
 
         uint256 length = configured.assets.length;
@@ -92,8 +91,7 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         if (msg.sender != current.borrower) revert UnauthorizedBorrower(loanId, msg.sender);
         if (block.timestamp > current.maturity) revert LoanExpired(loanId, current.maturity);
 
-        LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
-        LibBasket.Basket storage configured = _getBasket(bs, current.basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
         LibBasket.enforceActive(configured, current.basketId);
         uint256 length = configured.assets.length;
         if (grossAmountsIn.length != length) revert InvalidExtensionInputLength(grossAmountsIn.length, length);
@@ -125,7 +123,7 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
         LibLending.Loan memory current = _getLoan(ls, loanId);
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
-        LibBasket.Basket storage configured = _getBasket(bs, current.basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
         RecoveryQuote memory quoted = _quoteRecovery(ls, loanId, current, configured);
         if (block.timestamp <= quoted.recoverableAt) {
             revert LoanNotRecoverable(loanId, quoted.recoverableAt);
@@ -183,14 +181,14 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
     }
 
     function quoteBorrow(uint256 basketId, uint256 sharesIn) external view returns (BorrowQuote memory result) {
-        LibBasket.Basket storage configured = _getBasket(LibBasket.basketStorage(), basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         return LibLoanOrigination.quote(configured, sharesIn);
     }
 
     function quoteRecovery(uint256 loanId) external view returns (RecoveryQuote memory result) {
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
         LibLending.Loan memory current = _getLoan(ls, loanId);
-        LibBasket.Basket storage configured = _getBasket(LibBasket.basketStorage(), current.basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
         return _quoteRecovery(ls, loanId, current, configured);
     }
 
@@ -201,7 +199,7 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
     {
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
         LibLending.Loan storage current = _getLoanStorage(ls, loanId);
-        LibBasket.Basket storage configured = _getBasket(LibBasket.basketStorage(), current.basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
         assets = configured.assets;
         uint256 length = assets.length;
         requiredFees = new uint256[](length);
@@ -215,7 +213,7 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
     function loan(uint256 loanId) external view returns (LoanView memory result) {
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
         LibLending.Loan storage current = _getLoanStorage(ls, loanId);
-        LibBasket.Basket storage configured = _getBasket(LibBasket.basketStorage(), current.basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
         uint256 length = configured.assets.length;
         uint256[] memory principals = new uint256[](length);
         for (uint256 i; i < length; ++i) {
@@ -240,15 +238,6 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
 
     function recoveryGracePeriod() external pure returns (uint256) {
         return LibLending.RECOVERY_GRACE_PERIOD;
-    }
-
-    function _getBasket(LibBasket.BasketStorage storage bs, uint256 basketId)
-        private
-        view
-        returns (LibBasket.Basket storage configured)
-    {
-        configured = bs.baskets[basketId];
-        if (configured.token == address(0)) revert BasketNotFound(basketId);
     }
 
     function _getLoan(LibLending.LendingStorage storage ls, uint256 loanId)

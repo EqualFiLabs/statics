@@ -40,7 +40,7 @@ contract BasketImpairmentTest is BasketImpairmentTestBase {
     }
 
     function testInvalidBasketAssetAndPendingLaunchRejected() public {
-        vm.expectRevert(abi.encodeWithSelector(GovernanceFacet.BasketNotFound.selector, 999));
+        vm.expectRevert(abi.encodeWithSelector(LibBasket.BasketNotFound.selector, 999));
         impairment.markBasketAssetImpaired(999, address(bad));
         vm.expectRevert(abi.encodeWithSelector(IStaticsBasketImpairment.AssetNotInBasket.selector, id, address(0)));
         impairment.markBasketAssetImpaired(id, address(0));
@@ -57,6 +57,16 @@ contract BasketImpairmentTest is BasketImpairmentTestBase {
             )
         );
         impairment.markBasketAssetImpaired(pending, address(bad));
+
+        assertEq(uint256(baskets.basketStatus(pending)), uint256(IStaticsBasket.BasketStatus.Pending));
+        uint256[] memory quote = baskets.quoteMint(pending, 1 ether);
+        assertEq(quote.length, params.assets.length);
+        bytes memory notActive =
+            abi.encodeWithSelector(LibBasket.BasketNotActive.selector, pending, IStaticsBasket.BasketStatus.Pending);
+        vm.expectRevert(notActive);
+        baskets.mint(pending, 1 ether, alice, quote);
+        vm.expectRevert(notActive);
+        baskets.redeem(pending, 1 ether, alice, new uint256[](params.assets.length));
     }
 
     function testImpairQuarantinedAndExitOnlyBasketsWithoutReactivation() public {

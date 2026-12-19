@@ -36,7 +36,6 @@ contract BasketLiquidityLifecycleFacet is ReentrancyGuard {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
-    error BasketNotFound(uint256 basketId);
     error CanonicalPoolNotConfigured(uint256 basketId, address asset);
     error BasketNotExitOnly(uint256 basketId, IStaticsBasket.BasketStatus status);
     error BasketLiquidityAlreadyUnwound(uint256 basketId, address asset);
@@ -68,7 +67,7 @@ contract BasketLiquidityLifecycleFacet is ReentrancyGuard {
     }
 
     function unwindBasketLiquidity(uint256 basketId, address asset) external nonReentrant {
-        LibBasket.Basket storage configured = _basket(basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         if (configured.status != IStaticsBasket.BasketStatus.ExitOnly) {
             revert BasketNotExitOnly(basketId, configured.status);
         }
@@ -142,7 +141,7 @@ contract BasketLiquidityLifecycleFacet is ReentrancyGuard {
         uint256 idPlusOne = LibBasket.basketStorage().basketIds[token];
         if (idPlusOne != 0) {
             LibCustody.release(account, token, amount);
-            _burnPolBasketTokens(_basket(idPlusOne - 1), idPlusOne - 1, paired, amount);
+            _burnPolBasketTokens(LibBasket.requireBasket(idPlusOne - 1), idPlusOne - 1, paired, amount);
         } else {
             if (token == address(0)) {
                 LibCustody.release(account, token, amount);
@@ -236,11 +235,6 @@ contract BasketLiquidityLifecycleFacet is ReentrancyGuard {
         LibRangeGauge.stopGauge(poolId, key.tickSpacing, liveTick, currentTime);
         IStaticsGaugeIncentives(address(this)).checkpointGaugePool(poolId);
         emit IStaticsRangeGauge.PoolGaugeStopped(poolId);
-    }
-
-    function _basket(uint256 basketId) private view returns (LibBasket.Basket storage configured) {
-        configured = LibBasket.basketStorage().baskets[basketId];
-        if (configured.token == address(0)) revert BasketNotFound(basketId);
     }
 
     function _enforceReleased(address token, uint256 beforeBalance, uint256 reported) private view {

@@ -18,7 +18,6 @@ import {LibCustody} from "../libraries/LibCustody.sol";
 import {LibGovernance} from "../libraries/LibGovernance.sol";
 
 contract BasketRedemptionFacet is ReentrancyGuard {
-    error BasketNotFound(uint256 basketId);
     error InvalidReceiver();
     error InvalidShares();
     error InvalidAmountsLength();
@@ -60,7 +59,7 @@ contract BasketRedemptionFacet is ReentrancyGuard {
         if (shares == 0) revert InvalidShares();
         if (receiver == address(0)) revert InvalidReceiver();
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
-        LibBasket.Basket storage configured = _getBasket(bs, basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         _enforceRedemptionMode(bs, basketId, impaired);
         if (configured.status == IStaticsBasket.BasketStatus.Pending) LibBasket.enforceActive(configured, basketId);
         if (configured.status != IStaticsBasket.BasketStatus.ExitOnly) {
@@ -86,14 +85,14 @@ contract BasketRedemptionFacet is ReentrancyGuard {
 
     function quoteRedeem(uint256 basketId, uint256 shares) external view returns (uint256[] memory amountsOut) {
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
-        LibBasket.Basket storage configured = _getBasket(bs, basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         _enforceRedemptionMode(bs, basketId, false);
         amountsOut = _quoteRedeem(bs, configured, basketId, shares, IERC20(configured.token).totalSupply());
     }
 
     function quoteRedeemImpaired(uint256 basketId, uint256 shares) external view returns (uint256[] memory amountsOut) {
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
-        LibBasket.Basket storage configured = _getBasket(bs, basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         _enforceRedemptionMode(bs, basketId, true);
         return _quoteRedeem(bs, configured, basketId, shares, IERC20(configured.token).totalSupply());
     }
@@ -167,15 +166,6 @@ contract BasketRedemptionFacet is ReentrancyGuard {
             uint256 fee = LibBasket.convertFeeShares(bundleAmount, feeShares);
             amountsOut[i] = fee < baseOut ? baseOut - fee : 0;
         }
-    }
-
-    function _getBasket(LibBasket.BasketStorage storage bs, uint256 basketId)
-        private
-        view
-        returns (LibBasket.Basket storage configured)
-    {
-        configured = bs.baskets[basketId];
-        if (configured.token == address(0)) revert BasketNotFound(basketId);
     }
 
     function _enforceNotPaused(uint256 action) private view {
