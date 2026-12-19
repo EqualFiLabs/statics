@@ -92,6 +92,32 @@ contract BasketMintRedemptionFeesTest is StaticsTestBase {
         _assertRewards(otherStake, otherId, 0, 0);
     }
 
+    function testFeesStartAtRoundedMaturityAfterWeightedTopUp() public {
+        (uint256 basketId,) = _createDefaultBasket(FEE_SHARES, FEE_SHARES);
+        uint256 firstReceipt = 100 hours + 1;
+        vm.warp(firstReceipt);
+        uint256 stake = _deposit(basketId);
+
+        vm.warp(firstReceipt + 2 hours);
+        uint256[] memory inputs = baskets.quoteMint(basketId, 10 ether);
+        _fundAndApprove(alice, inputs[0], inputs[1]);
+        vm.prank(alice);
+        basketCollateral.mintBasketCollateral(stake, basketId, 10 ether, inputs);
+
+        // The equal top-up shifts the effective start one hour, and the extra second rounds up.
+        uint256 maturity = 126 hours;
+        vm.warp(maturity - 1);
+        uint256 treasuryBefore = globalRewards.treasuryAccrued(address(assetA));
+        _mint(basketId);
+        _assertRewards(stake, basketId, 0, 0);
+        assertEq(globalRewards.treasuryAccrued(address(assetA)) - treasuryBefore, ASSET_A_FEE);
+
+        vm.warp(maturity);
+        _mint(basketId);
+        _assertRewards(stake, basketId, ASSET_A_FEE, ASSET_B_FEE);
+        assertEq(globalRewards.treasuryAccrued(address(assetA)) - treasuryBefore, ASSET_A_FEE);
+    }
+
     function testLastCollateralRedeemerKeepsPriorRewardsAndPaysNewFeeToTreasury() public {
         (uint256 basketId,) = _createDefaultBasket(FEE_SHARES, FEE_SHARES);
         uint256 stake = _deposit(basketId);

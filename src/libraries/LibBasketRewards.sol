@@ -11,6 +11,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IStaticsBasketRewards} from "../interfaces/IStaticsBasketRewards.sol";
 import {LibBasket} from "./LibBasket.sol";
 import {LibBasketCollateral} from "./LibBasketCollateral.sol";
+import {LibBasketRewardTerms} from "./LibBasketRewardTerms.sol";
 import {LibCustody} from "./LibCustody.sol";
 import {LibGlobalRewards} from "./LibGlobalRewards.sol";
 import {LibIndexMath} from "./LibIndexMath.sol";
@@ -20,9 +21,8 @@ import {LibRewardPolicy} from "./LibRewardPolicy.sol";
 library LibBasketRewards {
     bytes32 internal constant STORAGE_POSITION = keccak256("statics.storage.basket.rewards");
     uint256 internal constant RAY = 1e27;
-    uint256 internal constant REWARD_ELIGIBILITY_DELAY = 24 hours;
-    uint256 internal constant REWARD_BUCKET_SIZE = 1 hours;
-    uint8 internal constant REWARD_BUCKET_COUNT = 25;
+    uint256 internal constant REWARD_BUCKET_SIZE = LibBasketRewardTerms.BUCKET_SIZE;
+    uint8 internal constant REWARD_BUCKET_COUNT = LibBasketRewardTerms.BUCKET_COUNT;
 
     struct RewardBook {
         uint256 indexRay;
@@ -130,10 +130,8 @@ library LibBasketRewards {
             RewardStorage storage rs = rewardStorage();
             _rollMatured(rs, basketId, configured);
             uint256 total = rs.totalEligibleShares[basketId];
-            if (total != 0) {
-                stakerAmount = Math.mulDiv(grossFee, shareBps, LibBasket.BPS);
-                if (stakerAmount != 0) _accrue(rs.books[basketId][asset], basketId, asset, stakerAmount, total);
-            }
+            stakerAmount = LibBasketRewardTerms.eligibleFeeShare(grossFee, shareBps, total != 0);
+            if (stakerAmount != 0) _accrue(rs.books[basketId][asset], basketId, asset, stakerAmount, total);
         }
         LibGlobalRewards.accrueReservedTreasuryFee(asset, grossFee - stakerAmount);
     }
@@ -461,18 +459,11 @@ library LibBasketRewards {
         PositionRewards storage position = rs.positions[positionId][basketId];
         EligibilityBook storage book = rs.eligibility[basketId];
         uint256 priorPending = position.pendingShares;
-        uint256 priorCredit;
-        if (priorPending != 0) {
-            _removePendingBucket(book, position.eligibleAt, priorPending);
-            if (block.timestamp > position.pendingStartTime) {
-                priorCredit = block.timestamp - position.pendingStartTime;
-                if (priorCredit > REWARD_ELIGIBILITY_DELAY) priorCredit = REWARD_ELIGIBILITY_DELAY;
-            }
-        }
+        if (priorPending != 0) _removePendingBucket(book, position.eligibleAt, priorPending);
         uint256 totalPending = priorPending + amount;
-        uint256 weightedCredit = priorPending == 0 ? 0 : Math.mulDiv(priorPending, priorCredit, totalPending);
-        uint256 pendingStart = block.timestamp - weightedCredit;
-        uint40 eligibleAt = _eligibleAt(pendingStart);
+        uint256 pendingStart =
+            LibBasketRewardTerms.weightedPendingStart(block.timestamp, priorPending, position.pendingStartTime, amount);
+        uint40 eligibleAt = LibBasketRewardTerms.maturityTime(pendingStart);
         position.pendingShares = totalPending;
         position.pendingStartTime = uint40(pendingStart);
         position.eligibleAt = eligibleAt;
@@ -628,11 +619,6 @@ library LibBasketRewards {
         book.indexedAmount -= dust;
         LibGlobalRewards.accrueReservedTreasuryFee(asset, dust);
         emit IStaticsBasketRewards.BasketRewardDustRouted(basketId, asset, dust);
-    }
-
-    function _eligibleAt(uint256 pendingStart) private pure returns (uint40) {
-        uint256 raw = pendingStart + REWARD_ELIGIBILITY_DELAY;
-        return uint40(((raw + REWARD_BUCKET_SIZE - 1) / REWARD_BUCKET_SIZE) * REWARD_BUCKET_SIZE);
     }
 
     function _addPendingBucket(EligibilityBook storage book, uint40 eligibleAt, uint256 amount) private {

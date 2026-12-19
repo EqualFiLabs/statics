@@ -515,6 +515,82 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         vm.stopPrank();
     }
 
+    function testUsdGWalletRoundTripWithSixteenConstituents() public {
+        Fixture memory f = _fixture(16);
+        for (uint256 i; i < f.routes.length; ++i) {
+            assertEq(f.routes[i].pools.length, 1);
+        }
+        _assertUsdGWalletRoundTrips(f);
+    }
+
+    function testUsdGWalletRoundTripWithZeroHopConstituent() public {
+        Fixture memory f = _fixture(4);
+        assertEq(f.routes[3].currencies[0], USDG);
+        assertEq(f.routes[3].pools.length, 0);
+        _assertUsdGWalletRoundTrips(f);
+    }
+
+    function _assertUsdGWalletRoundTrips(Fixture memory f) private {
+        uint256 snapshot = vm.snapshotState();
+        _assertUsdGWalletRoundTrip(f, false);
+        assertTrue(vm.revertToState(snapshot));
+        _assertUsdGWalletRoundTrip(f, true);
+    }
+
+    function _assertUsdGWalletRoundTrip(Fixture memory f, bool throughRouter) private {
+        uint256 startQuote = IERC20(USDG).balanceOf(alice);
+        assertEq(IERC721(address(diamond)).balanceOf(alice), 0);
+        assertEq(IERC20(f.token).balanceOf(alice), 0);
+
+        for (uint256 i; i < 2; ++i) {
+            uint256 beforeQuote = IERC20(USDG).balanceOf(alice);
+            uint256 paid = _executeUsdGWalletLeg(f, true, throughRouter, 1 ether);
+            assertGt(paid, 0);
+            assertEq(IERC20(USDG).balanceOf(alice), beforeQuote - paid);
+            assertEq(IERC20(f.token).balanceOf(alice), (i + 1) * 1 ether);
+            _assertBacking(f);
+        }
+
+        uint256 beforeSale = IERC20(USDG).balanceOf(alice);
+        uint256 proceeds = _executeUsdGWalletLeg(f, false, throughRouter, 2 ether);
+        assertGt(proceeds, 0);
+        assertLt(proceeds, startQuote - beforeSale);
+        assertEq(IERC20(USDG).balanceOf(alice), beforeSale + proceeds);
+        assertEq(IERC20(f.token).balanceOf(alice), 0);
+        assertEq(IERC721(address(diamond)).balanceOf(alice), 0);
+        _assertBacking(f);
+    }
+
+    function _executeUsdGWalletLeg(Fixture memory f, bool buying, bool throughRouter, uint256 shares)
+        private
+        returns (uint256)
+    {
+        uint256 maximumQuote = 100e6;
+        BasketConversionRequest memory request = _request(f, buying, false);
+        request.limit = buying ? maximumQuote : 1;
+        if (buying) {
+            for (uint256 i; i < request.routeLimits.length; ++i) {
+                request.routeLimits[i] = maximumQuote;
+            }
+        }
+
+        if (!throughRouter) {
+            vm.prank(alice);
+            return buying
+                ? conversionZap.buy(f.poolId, shares, alice, request)
+                : conversionZap.sell(f.poolId, shares, alice, request);
+        }
+
+        BasketConversionStep[] memory steps = new BasketConversionStep[](1);
+        steps[0] = _step(f.key, buying ? USDG : f.token, buying ? int256(shares) : -int256(shares), abi.encode(request));
+        BasketConversionBounds memory bounds =
+            BasketConversionBounds(buying ? maximumQuote : 0, buying ? 0 : 1, buying ? shares : 0, request.deadline);
+        vm.prank(alice);
+        int256 quoteDelta = conversionRouter.execute(f.poolId, steps, buying ? 0 : shares, bounds);
+        assertTrue(buying ? quoteDelta < 0 : quoteDelta > 0);
+        return uint256(buying ? -quoteDelta : quoteDelta);
+    }
+
     function testEvalConversionMintRevenueIsIndexedOnce() public {
         Fixture memory f = _fixture(2);
         uint256 position = _stakeForPrimaryFees(f);
