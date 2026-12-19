@@ -228,6 +228,7 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
         vm.serializeAddress(k, "basket", e.f.token);
         vm.serializeAddress(k, "core", address(diamond));
         vm.serializeAddress(k, "router", address(conversionRouter));
+        vm.serializeAddress(k, "marketRouter", address(marketRouter));
         vm.serializeAddress(k, "zap", address(conversionZap));
         vm.serializeAddress(k, "hook", address(conversionHook));
         vm.serializeAddress(k, "deployer", address(this));

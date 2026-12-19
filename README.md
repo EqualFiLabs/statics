@@ -281,6 +281,31 @@ recovery grace period. Both suites use actual Robinhood WETH, USDG, Chainlink
 price feeds, and the Statics sequencer signal, with 24-hour price freshness and
 one-hour sequencer recovery grace. The required Robinhood fork CI job runs both.
 
+#### BasketToken wallet rehearsal
+
+From a checkout with submodules initialized, use Foundry (Forge, Cast and
+Anvil) and a Python virtual environment with the following packages. Set
+`ROBINHOOD_MAINNET` to an archive RPC that serves the conversion fork pin.
+The runner requires that pin and enabled Python assertions. It exports fresh
+fixtures from the checkout and submits transactions only to local Anvil.
+
+```shell
+python3 -m pip install "eth-abi==5.2.0" "eth-utils==6.0.0" "eth-hash[pycryptodome]" "requests>=2.32,<3"
+python3 scripts/basket-conversion/wallet_rehearsal.py
+```
+
+Select a subset with `--cases edges rounding payouts assets`. The default also
+runs `walk-11480` and `walk-27738`, two 512-step sequences with six wallets,
+16 constituents, basket-share rewards, USDG conversions and overlapping
+loans. Each walk reconciles payouts with token transfers and checks custody
+after all wallet claims and exits. The payout and transfer-behavior cases
+use controlled test assets on separate forks.
+
+Each run creates its own ignored output directory. Inspect the per-case
+summaries and receipts there. The runner writes the final manifest only
+after every selected case passes. To exercise the receipt checks offline,
+run `python3 -m unittest discover -s scripts/basket-conversion -p test_wallet_accounting.py`.
+
 The historical TPA1 arbitrage replay uses the source-pinned receiver artifact
 in `test/fixtures/tpa1-arbitrage-receiver.json` for its archived Diamond ABI.
 Current receiver settlement is covered by the current-Diamond arbitrage suites.
