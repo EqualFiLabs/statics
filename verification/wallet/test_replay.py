@@ -34,6 +34,18 @@ class Acceptance(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             check(case, case)
 
+    def test_unrestricted_diagnostics_still_require_complete_execution(self):
+        case = dict(name="check_amount(uint256)", exitcode=0, num_models=0, num_bounded_loops=0,
+                    num_paths=[24, 4, 0])
+        data = dict(exitcode=0, test_results={".tooling/proof/Sample.t.sol:Sample": [case]})
+        replay.check_symbolic("Sample", data, 1, diagnostic=True)
+        with self.assertRaises(RuntimeError):
+            replay.check_symbolic("Sample", data, 1)
+        for paths in ([1, 0, 0], [24, 4, 1]):
+            case["num_paths"] = paths
+            with self.assertRaises(RuntimeError):
+                replay.check_symbolic("Sample", data, 1, diagnostic=True)
+
     def test_rejects_skipped_or_missing_tests(self):
         log = "[PASS] example()\nRan 1 test suite: 1 tests passed, 0 failed, 0 skipped"
         replay.check_forge(log, 1)

@@ -310,15 +310,22 @@ SYMBOLIC = {
 }
 
 
-def check_symbolic(contract, data, expected):
+def check_symbolic(contract, data, expected, *, diagnostic=False):
     cases = data["test_results"][".tooling/proof/" + contract + ".t.sol:" + contract]
     require(data["exitcode"] == 0 and len(data["test_results"]) == 1 and
             len(cases) == len({case["name"] for case in cases}) == expected, contract)
     for case in cases:
         name = case["name"]
-        paths = 4 if name.endswith("(bool,bool)") else 1 if name.endswith("()") or name.startswith("check_hourCeiling(") else 2
-        require(case["exitcode"] == case["num_models"] == case["num_bounded_loops"] == 0
-                and case["num_paths"][1:] == [paths, 0], name)
+        # The optional unrestricted queries have input-dependent path counts.
+        # The required collection and wallet harnesses have fixed branch counts.
+        _, successful, blocked = case["num_paths"]
+        require(case["exitcode"] == case["num_models"] == case["num_bounded_loops"] == blocked == 0
+                and successful > 0, name)
+        if not diagnostic:
+            paths = 4 if name.endswith("(bool,bool)") else 2
+            if name.endswith("()") or name.startswith("check_hourCeiling("):
+                paths = 1
+            require(successful == paths, name)
     return [case["name"] for case in cases]
 
 
@@ -353,7 +360,8 @@ def evm(out, env, only):
                                   "--solver-threads", "2", "--solver-timeout-branching", "5s",
                                   "--solver-timeout-assertion", "30s", "--solver-max-memory", "2048",
                                   "--forge-build-out", "out", "--json-output", path], env, 500)
-        results[contract] = check_symbolic(contract, json.loads(path.read_text()), n)
+        results[contract] = check_symbolic(contract, json.loads(path.read_text()), n,
+                                           diagnostic=only in ("math", "custody"))
         artifact(d / "out", contract, rows)
         if contract == "ActualManagerFV":
             verify_manager(log, pm, rows)
