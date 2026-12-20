@@ -197,20 +197,24 @@ contract HookDiamondMock {
     }
 }
 
-contract StaticsSwapFeeHookTest is Test, Deployers {
+interface ITestPublicFeeHook is IStaticsSwapFeeHook, IHooks {
+    function getHookPermissions() external pure returns (Hooks.Permissions memory permissions);
+}
+
+abstract contract StaticsSwapFeeHookBehaviorTest is Test, Deployers {
     using PoolIdLibrary for PoolKey;
 
-    uint16 private constant INPUT_FEE_PIPS = 25;
-    uint16 private constant OUTPUT_FEE_PIPS = 25;
+    uint16 internal constant INPUT_FEE_PIPS = 25;
+    uint16 internal constant OUTPUT_FEE_PIPS = 25;
     uint24 private constant LP_FEE = 3_000;
     int24 private constant TICK_SPACING = 10;
     uint256 private constant MAX_HOOK_RUNTIME_SIZE = 24_320;
-    uint160 private constant REQUIRED_FLAGS = Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG
+    uint160 internal constant REQUIRED_FLAGS = Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG
         | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
         | Hooks.BEFORE_DONATE_FLAG;
 
     HookDiamondMock private diamond;
-    StaticsSwapFeeHook private hook;
+    ITestPublicFeeHook private hook;
     PoolId private poolId;
     address private creator = makeAddr("creator");
 
@@ -218,7 +222,7 @@ contract StaticsSwapFeeHookTest is Test, Deployers {
         deployFreshManagerAndRouters();
         deployMintAndApprove2Currencies();
         diamond = new HookDiamondMock();
-        hook = _deployHook(address(diamond));
+        hook = ITestPublicFeeHook(_deployHook(address(diamond)));
         diamond.configureHook(address(hook));
         // General allocation: pol 0, staker 9500, treasury 0 keeps fees observable in one bucket.
         diamond.setGeneralFeeAllocation(
@@ -650,13 +654,7 @@ contract StaticsSwapFeeHookTest is Test, Deployers {
         return PoolKey({currency0: lower, currency1: upper, fee: fee, tickSpacing: tickSpacing, hooks: IHooks(hook)});
     }
 
-    function _deployHook(address diamond_) private returns (StaticsSwapFeeHook deployed) {
-        bytes memory constructorArgs = abi.encode(manager, diamond_, INPUT_FEE_PIPS, OUTPUT_FEE_PIPS, address(1));
-        (address expected, bytes32 salt) =
-            HookMiner.find(address(this), REQUIRED_FLAGS, type(StaticsSwapFeeHook).creationCode, constructorArgs);
-        deployed = new StaticsSwapFeeHook{salt: salt}(manager, diamond_, INPUT_FEE_PIPS, OUTPUT_FEE_PIPS, address(1));
-        assertEq(address(deployed), expected);
-    }
+    function _deployHook(address diamond_) internal virtual returns (address);
 
     function _wrappedHookRevert(bytes4 selector, bytes memory reason) private view returns (bytes memory) {
         return abi.encodeWithSelector(
@@ -670,5 +668,43 @@ contract StaticsSwapFeeHookTest is Test, Deployers {
 
     function _feeFromNet(uint256 netAmount, uint256 feeBps) private pure returns (uint256) {
         return Math.mulDiv(netAmount, feeBps, 1_000_000 - feeBps, Math.Rounding.Ceil);
+    }
+}
+
+contract StaticsSwapFeeHookTest is StaticsSwapFeeHookBehaviorTest {
+    function test_OriginalGeneralHookSolc826RuntimeRemainsPinned() public view {
+        bytes memory runtime = vm.getDeployedCode("src/liquidity/StaticsSwapFeeHook.sol:StaticsSwapFeeHook:0.8.26");
+        assertEq(runtime.length, 17_154);
+        // Check the executable including the immutable placeholders, followed by the IPFS trailer.
+        bytes32 executableHash;
+        bytes10 ipfsPrefix;
+        assembly ("memory-safe") {
+            let executable := add(runtime, 0x20)
+            executableHash := keccak256(executable, 17101)
+            ipfsPrefix := mload(add(executable, 17101))
+        }
+        assertEq(executableHash, 0x030433a34a5e8c7e2965254a416f012d4b1444f099ed49b06c45f73b87689d37);
+        assertEq(bytes32(ipfsPrefix), bytes32(hex"a2646970667358221220"));
+    }
+
+    function _deployHook(address diamond_) internal override returns (address deployed) {
+        bytes memory constructorArgs = abi.encode(manager, diamond_, INPUT_FEE_PIPS, OUTPUT_FEE_PIPS, address(1));
+        (address expected, bytes32 salt) =
+            HookMiner.find(address(this), REQUIRED_FLAGS, type(StaticsSwapFeeHook).creationCode, constructorArgs);
+        deployed =
+            address(new StaticsSwapFeeHook{salt: salt}(manager, diamond_, INPUT_FEE_PIPS, OUTPUT_FEE_PIPS, address(1)));
+        assertEq(deployed, expected);
+    }
+}
+
+contract StaticsSwapFeeHookV2Test is StaticsSwapFeeHookBehaviorTest {
+    string private constant V2_ARTIFACT = "src/liquidity/StaticsSwapFeeHookV2.sol:StaticsSwapFeeHookV2:0.8.33";
+
+    function _deployHook(address diamond_) internal override returns (address deployed) {
+        bytes memory constructorArgs = abi.encode(manager, diamond_, INPUT_FEE_PIPS, OUTPUT_FEE_PIPS, address(1));
+        (address expected, bytes32 salt) =
+            HookMiner.find(address(this), REQUIRED_FLAGS, vm.getCode(V2_ARTIFACT), constructorArgs);
+        deployed = vm.deployCode(V2_ARTIFACT, constructorArgs, salt);
+        assertEq(deployed, expected);
     }
 }

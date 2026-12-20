@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
-// ============================================================================
-//                              STATICS PROTOCOL
-//                         Markets that work for you.
-//                       https://staticsprotocol.com
-//                              EqualFi Labs
-// ============================================================================
 pragma solidity ^0.8.26;
 
-import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-
-/// @notice Shared fee policy for the Diamond and pure swap-fee arithmetic for both public hooks.
+/// @notice Single shared pure fee-policy implementation used by both the Statics Diamond and
+/// `StaticsSwapFeeHook`. Keeping the canonical Statics swap-fee bound in one place prevents the
+/// Diamond and hook from maintaining independent copies that could diverge.
 library LibProtocolPoolFee {
     /// @dev The fixed creator allocation, sourced from the prior treasury allocation.
     uint16 internal constant CREATOR_SHARE_BPS = 500;
@@ -18,9 +12,7 @@ library LibProtocolPoolFee {
     uint16 internal constant TOTAL_SHARE_BPS = 10_000;
 
     /// @dev Configurable (non-creator) allocation share that every stored profile must total.
-    uint16 internal constant CONFIGURABLE_SHARE_BPS = TOTAL_SHARE_BPS - CREATOR_SHARE_BPS;
-
-    uint256 private constant PIPS = 1_000_000;
+    uint16 internal constant CONFIGURABLE_SHARE_BPS = 9_500;
 
     /// @dev Maximum combined bilateral swap-fee rate.
     uint256 internal constant MAX_COMBINED_FEE_PIPS = 20_000;
@@ -37,25 +29,6 @@ library LibProtocolPoolFee {
     /// @dev Inclusive tick-spacing bounds enforced before requesting creator authorization.
     int24 internal constant MIN_TICK_SPACING = 1;
     int24 internal constant MAX_TICK_SPACING = 32_767;
-
-    /// @dev Exact input charges on the gross amount. Exact output grosses up the net amount.
-    function feeForSwapLeg(uint256 amount, uint16 feePips, bool exactInput) internal pure returns (uint256) {
-        return exactInput ? feeFromGross(amount, feePips) : feeFromNet(amount, feePips);
-    }
-
-    function feeFromGross(uint256 amount, uint16 feePips) private pure returns (uint256) {
-        return Math.mulDiv(amount, feePips, PIPS, Math.Rounding.Ceil);
-    }
-
-    function feeFromNet(uint256 amount, uint16 feePips) private pure returns (uint256) {
-        if (feePips == 0) return 0;
-        return Math.mulDiv(amount, feePips, PIPS - feePips, Math.Rounding.Ceil);
-    }
-
-    /// @dev Offset before negating so the magnitude of int256's minimum value is representable.
-    function absolute(int256 value) internal pure returns (uint256) {
-        return value < 0 ? uint256(-(value + 1)) + 1 : uint256(value);
-    }
 
     /// @return valid Whether `inputFeePips + outputFeePips` satisfies the canonical Statics bound.
     function isValidFeeRate(uint16 inputFeePips, uint16 outputFeePips) internal pure returns (bool valid) {

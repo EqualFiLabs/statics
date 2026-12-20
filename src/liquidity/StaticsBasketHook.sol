@@ -27,6 +27,7 @@ import {IStaticsSwapFeeHook} from "../interfaces/IStaticsSwapFeeHook.sol";
 import {IStaticsBasketHook} from "../interfaces/IStaticsBasketHook.sol";
 import {IStaticsSwapCallback} from "../interfaces/IStaticsSwapCallback.sol";
 import {LibProtocolPoolFee} from "../libraries/LibProtocolPoolFee.sol";
+import {LibPublicHookFeeMath} from "../libraries/LibPublicHookFeeMath.sol";
 
 interface IStaticsBasketSwapQuarantine {
     function protocolPoolSwapsBlocked(PoolId poolId) external view returns (bool blocked);
@@ -483,8 +484,8 @@ contract StaticsBasketHook is BaseHook, IStaticsBasketHook, IUnlockCallback {
         bool exactInput = params.amountSpecified < 0;
         EffectiveRate memory rate = _effectiveRate(poolId);
         uint16 feePips = exactInput ? rate.inputFeePips : rate.outputFeePips;
-        uint256 realized = LibProtocolPoolFee.absolute(params.amountSpecified);
-        charged = LibProtocolPoolFee.feeForSwapLeg(realized, feePips, exactInput);
+        uint256 realized = LibPublicHookFeeMath.absolute(params.amountSpecified);
+        charged = LibPublicHookFeeMath.feeForSwapLeg(realized, feePips, exactInput);
         Currency specified = (params.zeroForOne == exactInput) ? key.currency0 : key.currency1;
         uint256 stakerAmount;
         if (charged != 0) stakerAmount = _accrueSwapLegFee(poolId, specified, realized, charged, true);
@@ -543,8 +544,8 @@ contract StaticsBasketHook is BaseHook, IStaticsBasketHook, IUnlockCallback {
         EffectiveRate memory rate = _effectiveRate(poolId);
         context.specifiedFeePips = context.exactInput ? rate.inputFeePips : rate.outputFeePips;
         context.unspecifiedFeePips = context.exactInput ? rate.outputFeePips : rate.inputFeePips;
-        context.specifiedCharged = LibProtocolPoolFee.feeForSwapLeg(
-            LibProtocolPoolFee.absolute(params.amountSpecified), context.specifiedFeePips, context.exactInput
+        context.specifiedCharged = LibPublicHookFeeMath.feeForSwapLeg(
+            LibPublicHookFeeMath.absolute(params.amountSpecified), context.specifiedFeePips, context.exactInput
         );
         _enforceCompleteSpecifiedFill(
             params.amountSpecified,
@@ -553,8 +554,8 @@ contract StaticsBasketHook is BaseHook, IStaticsBasketHook, IUnlockCallback {
         );
         context.currency = context.specifiedCurrencyIs0 ? key.currency1 : key.currency0;
         context.realized =
-            LibProtocolPoolFee.absolute(int256(context.specifiedCurrencyIs0 ? delta.amount1() : delta.amount0()));
-        charged = LibProtocolPoolFee.feeForSwapLeg(context.realized, context.unspecifiedFeePips, context.exactInput);
+            LibPublicHookFeeMath.absolute(int256(context.specifiedCurrencyIs0 ? delta.amount1() : delta.amount0()));
+        charged = LibPublicHookFeeMath.feeForSwapLeg(context.realized, context.unspecifiedFeePips, context.exactInput);
         if (charged != 0) {
             uint256 stakerAmount = _accrueSwapLegFee(poolId, context.currency, context.realized, charged, false);
             packedStakerFees = context.specifiedCurrencyIs0 ? stakerAmount << 128 : stakerAmount;
