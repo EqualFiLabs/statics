@@ -20,6 +20,17 @@ class ConversionUpgradeEvidenceTest(unittest.TestCase):
                     calls=[dict(to="0x01", input="0x1234"), dict(to="0x03", input=swap)],
                     output=action["expectedError"], before=state, after=copy.deepcopy(state))
 
+    def test_replay_requires_distinct_general_hook_roles(self):
+        legacy = "0x12" + "00" * 17 + "10ec"
+        general = "0x34" + "00" * 17 + "10ec"
+        original = {"legacyHook": legacy}
+        fixture = dict(legacyGeneralHook=legacy, generalHook=general, generalHookV2=general,
+                       basketHook="0x56" + "00" * 17 + "1fec")
+        u.check_hook_roles(fixture, original)
+        fixture["generalHook"] = legacy
+        with self.assertRaisesRegex(ValueError, "General hook roles drift"):
+            u.check_hook_roles(fixture, original)
+
     def test_large_fork_runtimes_are_split_below_anvil_request_limit(self):
         actions = [("anvil_setCode", ["0x01", "0x" + "ff" * 550_000]) for _ in range(3)]
         actions += [("anvil_setNonce", ["0x02", "0x1"])] * 300

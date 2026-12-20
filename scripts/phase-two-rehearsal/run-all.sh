@@ -6,6 +6,7 @@ export STATICS_REHEARSAL_RPC_URL=${STATICS_REHEARSAL_RPC_URL:-http://127.0.0.1:1
 source "$SCRIPT_DIR/../phase-one-rehearsal/lib/common.sh"
 require_commands anvil cast forge jq git tmux python3 bc
 export FOUNDRY_BYTECODE_HASH=ipfs
+export FOUNDRY_CBOR_METADATA=true
 cd_repo
 if [[ "${STATICS_REHEARSAL_QUALIFICATION:-}" == true ]]; then
     python3 - <<'PYTHON'

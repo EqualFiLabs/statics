@@ -91,8 +91,13 @@ class Rehearsal:
         self.liquidator = command("cast", "wallet", "address", "--mnemonic", "test test test test test test test test test test test junk", "--mnemonic-index", "6")
         self.executor = command("cast", "wallet", "address", "--mnemonic", "test test test test test test test test test test test junk", "--mnemonic-index", "0")
         self.pool_manager, self.legacy_hook, _ = self.call(self.diamond, "liquidityIntegration()(address,address,bool)")
-        require(self.candidate["generalHook"].lower() == self.legacy_hook.lower(),
-                "General pools must retain the deployed hook")
+        require(self.candidate["generalHook"].lower() == self.fixture["legacyHook"].lower()
+                == self.legacy_hook.lower(), "pre-cut General hook address drift")
+        require("0x" + keccak(bytes.fromhex(self.code(self.legacy_hook)[2:])).hex()
+                == self.fixture["legacyHookRuntimeCodeHash"], "pre-cut General hook runtime drift")
+        require(self.candidate["generalHookV2"].lower() not in
+                (ZERO, self.legacy_hook.lower(), self.candidate["basketHook"].lower()),
+                "General V2 hook must be a separate deployment")
         self.weth = self.scalar(self.legacy_hook, "weth()(address)")
         self.statics = self.scalar(self.diamond, "stakingToken()(address)")
         chain = json.loads((self.repo / "deployments/robinhood-chain-4663.json").read_text())
@@ -101,7 +106,7 @@ class Rehearsal:
         self.baskets = []
         self.pools = {}
         self.identities = [self.candidate[role] for role in
-                           ("generalHook", "basketHook", "basketTokenFactory", "manager", "initializer")]
+                           ("generalHook", "generalHookV2", "basketHook", "basketTokenFactory", "manager", "initializer")]
         self.preparations = []
         self.positions = []
         self.required = {}
@@ -183,6 +188,7 @@ class Rehearsal:
         topology = dict(owner=self.scalar(self.diamond, "owner()(address)"),
                         facets=self.scalar(self.diamond, "facets()((address,bytes4[])[])"),
                         fee=self.scalar(self.diamond, "poolCreationFee()(uint256)"),
+                        integration=self.call(self.diamond, "liquidityIntegration()(address,address,bool)"),
                         manager=self.call(self.diamond, "liquidityManager()(address,bool)"))
         state = dict(topology=topology, custody={}, tokens={}, pools={}, identities={}, positions={})
         state["custody"][ZERO] = {account: self.rpc("eth_getBalance", [account, "latest"])
@@ -358,7 +364,8 @@ class Rehearsal:
         release = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(release)
         verified = []
-        for role, name in (("basketHook", "StaticsBasketHook"),
+        for role, name in (("generalHookV2", "StaticsSwapFeeHookV2"),
+                           ("basketHook", "StaticsBasketHook"),
                            ("basketTokenFactory", "StaticsBasketTokenFactory"),
                            ("manager", "StaticsLiquidityManager"),
                            ("initializer", "StaticsPublicHookReleaseInit")):
@@ -368,6 +375,12 @@ class Rehearsal:
                 if label != name:
                     continue
                 try:
+                    if role == "generalHookV2":
+                        release.enforce_ipfs_metadata(
+                            artifact["metadata"]["settings"],
+                            release.hexbytes(artifact["bytecode"]["object"]),
+                            release.hexbytes(artifact["deployedBytecode"]["object"]),
+                        )
                     release.check_runtime(artifact, runtime)
                 except ValueError:
                     continue
@@ -375,6 +388,12 @@ class Rehearsal:
             require(bool(matching), "candidate differs from isolated build: " + name)
             require(len(runtime) <= 24576, "candidate EIP-170 violation")
             verified.append(dict(role=role, address=self.candidate[role], runtimeKeccak="0x" + keccak(runtime).hex()))
+        general = self.candidate["generalHookV2"]
+        require(int(general, 16) & 0x3fff == 0x10ec
+                and self.scalar(general, "staticsDiamond()(address)").lower() == self.diamond.lower()
+                and self.scalar(general, "poolManager()(address)").lower() == self.pool_manager.lower()
+                and self.scalar(general, "weth()(address)").lower() == self.weth.lower(),
+                "General V2 hook binding drift")
         factory = self.candidate["basketTokenFactory"]
         runtime = bytes.fromhex(self.code(factory)[2:])
         creation_hash = self.scalar(factory, "tokenCreationCodeHash()(bytes32)").lower()

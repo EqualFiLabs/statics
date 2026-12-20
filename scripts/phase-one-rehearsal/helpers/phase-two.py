@@ -18,7 +18,7 @@ QUOTE = "quotePool(" + GENERAL + ")(((address,address,uint24,int24,address),byte
 # The runner cannot silently complete after deleting or skipping a scenario.
 MANDATORY = {
     "legacy-stake", "legacy-managed-ingress", "upgrade-late-rollback", "upgrade-cut",
-    "general-existing-duplicate", "general-zero-fee", "general-hook-attacker", "general-create", "general-second-create", "general-rebind",
+    "general-cross-version-create", "general-zero-fee", "general-hook-attacker", "general-create", "general-second-create", "general-rebind",
     "general-liquidity", "general-swap-in", "general-swap-out", "general-second-liquidity", "general-second-swap",
     "general-unauthorized-creator", "general-initialize-squat", "general-direct-create", "general-duplicate",
     "basket-prepare-gate", "basket-prepare", "basket-config-mismatch",
@@ -111,6 +111,10 @@ class PhaseTwo(Rehearsal):
         payloads = [item["data"] for item in safe["transactions"]]
         require(targets == [self.diamond], "candidate batch target differs")
         old = self.snapshot()
+        rate = "defaultFeeRate()(uint16,uint16)"
+        general_allocation = "generalFeeAllocation()((uint16,uint16,uint16))"
+        legacy_rate = self.call(self.legacy_hook, rate)
+        legacy_allocation = self.scalar(self.legacy_hook, general_allocation)
         forged = data("unlockCallback(bytes)", "0x")
         late = data("execute(address,bytes)", self.candidate["router"], forged)
         self.safe("upgrade-late-rollback", [*targets, self.candidate["actor"]], [*payloads, late],
@@ -121,6 +125,17 @@ class PhaseTwo(Rehearsal):
             "upgrade-cut", targets, payloads, case_target=self.diamond, case_data=payloads[0], gas_limit=2**24
         )
         self.record_gas("upgrade-cut", receipt)
+        general = self.candidate["generalHookV2"]
+        pool_manager, hook, installed = self.call(self.diamond, "liquidityIntegration()(address,address,bool)")
+        require(installed and pool_manager.lower() == self.pool_manager.lower() and hook.lower() == general.lower(),
+                "replacement General hook disconnected")
+        require(self.call(general, rate) == self.call(self.legacy_hook, rate) == legacy_rate
+                and self.scalar(general, general_allocation)
+                == self.scalar(self.legacy_hook, general_allocation) == legacy_allocation,
+                "General hook fee policy drift")
+        for pool_id, key in self.pools.items():
+            require(tuple(self.scalar(self.diamond, POOL, pool_id)[1]) == key,
+                    "existing pool key changed")
         facets = self.scalar(self.diamond, "facets()((address,bytes4[])[])")
         require(len(facets) == 50 and sum(len(f[1]) for f in facets) == 353, "incomplete Phase 2 cut")
         require(self.scalar(self.diamond, "owner()(address)").lower() == self.owner.lower(), "owner changed")
@@ -153,15 +168,25 @@ class PhaseTwo(Rehearsal):
 
     def general(self):
         self.generals = []
-        existing = (ZERO, self.statics, 500, 10, Q96, (500, 500), self.owner, False, 9199, self.deadline())
-        duplicate = data("createPool(" + GENERAL + ",bytes)", existing, "0x")
-        self.safe("general-existing-duplicate", [self.diamond], [duplicate],
-                  error="ProtocolPoolAlreadyRegistered(bytes32,uint8)",
-                  case_target=self.diamond, case_data=duplicate)
+        legacy_key = (ZERO, self.statics, 500, 10, self.legacy_hook)
+        legacy_pool_id = self.pool_id(legacy_key)
+        legacy_pool = self.scalar(self.diamond, POOL, legacy_pool_id)
+        require(legacy_pool[0].lower() == legacy_pool_id.lower()
+                and legacy_pool[1][4].lower() == self.legacy_hook.lower(), "legacy pool registry drift")
+        params = (ZERO, self.statics, 500, 10, Q96, (500, 500), self.owner, False, 9199, self.deadline())
+        creation = data("createPool(" + GENERAL + ",bytes)", params, "0x")
+        self.safe("general-cross-version-create", [self.diamond], [creation],
+                  case_target=self.diamond, case_data=creation)
+        replacement = self.candidate["generalHookV2"]
+        pool_id = self.pool_id((*legacy_key[:4], replacement))
+        pool = self.scalar(self.diamond, POOL, pool_id)
+        require(pool_id != legacy_pool_id and pool[0].lower() == pool_id.lower()
+                and pool[1][4].lower() == replacement.lower(), "new General pool missed V2")
+        require(self.scalar(self.diamond, POOL, legacy_pool_id) == legacy_pool, "legacy pool registry changed")
         for index, label in enumerate(("general-create", "general-second-create")):
             lp_fee, spacing = ((3000, 60), (500, 60))[index]
             params = (ZERO, self.statics, lp_fee, spacing, Q96, (500, 500), self.owner, False, index, self.deadline())
-            hook = self.candidate["generalHook"]
+            hook = self.candidate["generalHookV2"]
             creation = data("createPool(" + GENERAL + ",bytes)", params, "0x")
             if index == 0:
                 self.send("general-zero-fee", self.diamond, creation, error="NotContractOwner(address,address)")
@@ -195,11 +220,11 @@ class PhaseTwo(Rehearsal):
         self.govern(None, "setPoolCreationFee(uint256)", 1)
         params = (ZERO, self.statics, 100, 60, Q96, (500, 500), self.alice, False, 9101, self.deadline())
         creation = data("createPool(" + GENERAL + ",bytes)", params, "0x")
-        key = (ZERO, self.statics, 100, 60, self.candidate["generalHook"])
+        key = (ZERO, self.statics, 100, 60, self.candidate["generalHookV2"])
         self.send("general-unauthorized-creator", self.diamond, creation, sender=self.bob, value=1,
                   error="InvalidCreatorAuthorization(address)")
         self.send("general-initialize-squat", self.pool_manager, data("initialize(" + KEY + ",uint160)", key, Q96),
-                  sender=self.bob, error=data("WrappedError(address,bytes4,bytes,bytes)", self.candidate["generalHook"],
+                  sender=self.bob, error=data("WrappedError(address,bytes4,bytes,bytes)", self.candidate["generalHookV2"],
                     selector("afterInitialize(address," + KEY + ",uint160,int24)"), selector("PoolNotRegistered()"), selector("HookCallFailed()")))
         self.send("general-direct-create", self.diamond, creation, sender=self.alice, value=1)
         self.send("general-duplicate", self.diamond, creation, sender=self.alice, value=1,

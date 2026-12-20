@@ -98,6 +98,7 @@ import {PositionNFTFacet} from "../src/position/PositionNFTFacet.sol";
 import {CoreBootstrapConfig, DeployCoreBootstrap} from "./dollar/DeployCoreBootstrap.s.sol";
 import {StaticsPhaseOneVerifier} from "./libraries/StaticsPhaseOneVerifier.sol";
 import {DeployBasketConversion} from "./libraries/DeployBasketConversion.sol";
+import {DeployGeneralHookV2} from "./libraries/DeployGeneralHookV2.sol";
 import {StaticsProtocolParts, StaticsProtocolPlan} from "./libraries/StaticsProtocolPlan.sol";
 import {RobinhoodDeploymentConfig} from "./RobinhoodDeploymentConfig.sol";
 
@@ -129,6 +130,7 @@ struct PhaseTwoDeployment {
     StaticsProtocolParts parts;
     address initializer;
     address genesisInitializer;
+    address generalHookV2;
     address basketHook;
     address basketTokenFactory;
     IStaticsBasketConversion.Configuration conversion;
@@ -319,6 +321,8 @@ contract DeployStaticsPhases is DeployCoreBootstrap, RobinhoodDeploymentConfig {
         IPoolManager manager = IPoolManager(config.poolManager);
         (deployment.parts.basketConversion, deployment.conversion) =
             DeployBasketConversion.deploy(config.diamond, manager, create2Deployer);
+        deployment.generalHookV2 =
+            DeployGeneralHookV2.deployFromLegacy(config.diamond, manager, config.swapFeeHook, create2Deployer);
         (deployment.basketHook, deployment.basketTokenFactory) = DeployBasketConversion.deployBasketLiquidity(
             config.diamond, manager, StaticsSwapFeeHook(config.swapFeeHook).weth(), create2Deployer
         );
@@ -497,6 +501,7 @@ contract DeployStaticsPhases is DeployCoreBootstrap, RobinhoodDeploymentConfig {
             : abi.encodeCall(
                 StaticsPublicHookReleaseInit.initialize,
                 (
+                    deployment.generalHookV2,
                     deployment.basketHook,
                     deployment.basketTokenFactory,
                     config.liquidityManager,
@@ -964,6 +969,7 @@ contract DeployStaticsPhases is DeployCoreBootstrap, RobinhoodDeploymentConfig {
         console2.log("STATICS_GENESIS_INTEGRATION_INIT_ADDRESS", deployment.genesisInitializer);
         console2.log("STATICS_GENESIS_INTEGRATION_INIT_RUNTIME_CODE_HASH");
         console2.logBytes32(deployment.genesisInitializer.codehash);
+        console2.log("STATICS_GENERAL_HOOK_V2_ADDRESS", deployment.generalHookV2);
         console2.log("STATICS_BASKET_HOOK_ADDRESS", deployment.basketHook);
         console2.log("STATICS_BASKET_TOKEN_FACTORY_ADDRESS", deployment.basketTokenFactory);
         console2.log("STATICS_CONVERSION_HOOK_ADDRESS", deployment.conversion.hook);

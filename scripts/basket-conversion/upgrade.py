@@ -30,6 +30,29 @@ def raw(url, target, signature, *args):
     return e.rpc(url, "eth_call", [{"to": target, "data": e.calldata(signature, *args)}, "latest"])
 
 
+def check_hook_roles(fixture, original):
+    legacy = fixture["legacyGeneralHook"].lower()
+    general = fixture["generalHookV2"].lower()
+    if (legacy != original["legacyHook"].lower() or fixture["generalHook"].lower() != general
+            or general in (legacy, fixture["basketHook"].lower()) or int(general, 16) & 0x3fff != 0x10ec):
+        raise ValueError("conversion upgrade General hook roles drift")
+
+
+def assert_general_integration(url, fixture, original):
+    legacy = fixture["legacyGeneralHook"]
+    general = fixture["generalHookV2"]
+    core, manager = fixture["core"], fixture["poolManager"]
+    code = e.rpc(url, "eth_getCode", [legacy, "latest"])
+    runtime_hash = subprocess.check_output(["cast", "keccak", code], text=True).strip()
+    if runtime_hash != original["legacyHookRuntimeCodeHash"]:
+        raise ValueError("conversion upgrade V1 hook runtime drift")
+    if e.read_words(url, core, "liquidityIntegration()") != [int(manager, 16), int(general, 16), 1]:
+        raise ValueError("conversion upgrade General V2 integration drift")
+    registration = e.read_words(url, general, "poolRegistration(bytes32)", fixture["generalPool"])
+    if len(registration) != 5 or registration[2] != 2 or registration[4] != 1:
+        raise ValueError("conversion upgrade General pool registration drift")
+
+
 def books(url, f):
     core, pm = f["core"], f["poolManager"]
     view = json.loads((ROOT / "deployments/robinhood-chain-4663.json").read_text())["contracts"]["stateView"]["address"]
@@ -61,7 +84,8 @@ def books(url, f):
             "unfunded": e.read(url, core, "unfundedSwapRewards(address)", a),
             "funded": e.read(url, core, "fundedGlobalRewards(address)", a),
             "allowances": [e.read(url, a, "allowance(address,address)", f["buyer"], h) for h in holders[1:]],
-            "claims": [e.read(url, pm, "balanceOf(address,uint256)", f[h], int(a, 16)) for h in ("generalHook", "basketHook")],
+            "claims": {role: e.read(url, pm, "balanceOf(address,uint256)", f[role], int(a, 16))
+                       for role in ("legacyGeneralHook", "generalHookV2", "basketHook")},
         } for a in tokens},
         "pools": {f[key]: {
             "slot0": raw(url, view, "getSlot0(bytes32)", f[key]),
@@ -127,6 +151,7 @@ def check_report(directory, commit):
     original = json.loads((ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
     if fixture["core"].lower() != original["diamond"].lower() or fixture["owner"].lower() != original["owner"].lower():
         raise ValueError("conversion rehearsal does not use original Diamond")
+    check_hook_roles(fixture, original)
     if fixture["commit"] != commit:
         raise ValueError("stale conversion upgrade fixture")
     actions = fixture["actions"]
@@ -158,9 +183,12 @@ def run(directory, commit, endpoint, pin):
     fixture = json.loads((directory / "upgrade-fixture.json").read_text())
     if fixture["commit"] != commit:
         raise ValueError("stale conversion upgrade export")
+    original = json.loads((ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
+    check_hook_roles(fixture, original)
     actions = fixture["actions"]
     with e.anvil_fork(endpoint, pin) as url:
         e.install(url, json.loads((directory / "upgrade-state.json").read_text()))
+        assert_general_integration(url, fixture, original)
         if e.rpc(url, "eth_getCode", [fixture["safeBatch"], "latest"]) != fixture["safeBatchRuntime"]:
             raise ValueError("conversion Safe batch runtime mismatch")
         e.rpc(url, "evm_setNextBlockTimestamp", [fixture["timestamp"] + 1])
@@ -180,6 +208,7 @@ def run(directory, commit, endpoint, pin):
             (directory / f"upgrade-{index}.json").write_text(json.dumps(item, indent=2) + "\n")
             check_case(item)
             print(action["label"] + ": " + ("expected revert" if action["label"] in REJECTED else "passed"), flush=True)
+        assert_general_integration(url, fixture, original)
         if not e.read(url, fixture["core"], "isBasketDistributor(uint256,address)", fixture["basketId"], fixture["zap"]):
             raise ValueError("conversion zap approval missing")
     evidence = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in directory.glob("upgrade-*.json")

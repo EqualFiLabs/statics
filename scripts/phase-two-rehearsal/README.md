@@ -10,10 +10,15 @@ Phase 1 artifacts.
 The run first funds ordinary local actors with real Genesis STATICS and WETH,
 deploys Phase 2 candidates with the release compiler profile, and checks their
 runtime and the basket-token creation code embedded in the factory. It then executes the reviewed Safe upgrade payload,
-creates General pools on the General hook and baskets on the Basket hook, tests the shared
-distributor registry and settlement boundaries, and checks legacy and new
-accounting. A separate later-activation branch exercises pinned upstream Morpho
-and is reverted before Phase 2 retirement.
+creates General pools on the new General V2 hook and baskets on the Basket
+hook, tests the shared distributor registry and settlement boundaries, and
+checks legacy and new accounting. The candidate export records `generalHook`
+for V1 and `generalHookV2` for the new deployment. The rehearsal verifies the
+pinned V1 runtime and preserves the legacy PoolKeys and managed LP legs. It also
+creates a V2 pool using an existing V1 pool's trading parameters and checks that
+both PoolIds retain their respective hook bindings. A separate later-activation
+branch exercises pinned upstream Morpho and is reverted before Phase 2
+retirement.
 
 The pinned run also creates a maximum 16-asset basket without POL or a seed,
 with a 16,777,216 gas limit and at least 10% receipt-based headroom. It requires
@@ -112,15 +117,17 @@ The candidate uses format `statics-phase-two-production-candidate-v4`. It binds
 the frozen `sourceCommit` and `releaseId`, chain `4663`, Diamond, owner, canonical
 PoolManager/PositionManager/Permit2 bindings, the canonical SHA-256 digest of the
 Safe JSON, the canonical SHA-256 digest of the smoke JSON, and a `contracts` object.
-Its `policy` object freezes the deployed General hook and WETH addresses, default input and
-output fees, and the complete basket and General fee allocations read before the
-cut. The preflight requires the deployed General hook to expose those exact values, then
-requires unchanged General settings and the seeded Basket policy immediately after the cut
-and again after the smoke lifecycle.
-Every contract referenced by the cut must be
-listed with its frozen artifact name, deployed address, exact constructor bytes,
-and direct creation transaction hash. The fixed new-deployment role keys are
-`basketHook`, `basketTokenFactory`, `manager`, and `initializer`; facet
+Its `policy` object freezes the deployed General V1 hook and WETH addresses,
+default input and output fees, and the complete Basket and General fee
+allocations read before the cut. The preflight checks the V1 runtime and policy,
+then checks that the cut switches the active General integration to V2. It
+verifies the seeded V2 and Basket settings immediately after the cut and again
+after the smoke lifecycle.
+Every new candidate deployment must be listed with its frozen artifact name,
+deployed address, exact constructor bytes, and deployment transaction hash. Use
+the `generalHookV2` role for `StaticsSwapFeeHookV2` and supply the canonical
+CREATE2 factory transaction that deployed it. The other public-liquidity roles
+are `basketHook`, `basketTokenFactory`, `manager`, and `initializer`. Facet
 keys may use their artifact names.
 
 The following fragment shows the required shape; populate every value from the
@@ -141,8 +148,10 @@ same commit and release ID. `safeBatches` contains exact `to`, `value`, and `dat
 items executed atomically by the real Safe on the fork. `transactions` contains
 exact impersonated `from`, `to`, `value`, `data`, expected status, and optional
 revert bytes. `views` contains exact `eth_call` calldata and expected returned
-bytes. Its `entities` object binds the exact General and basket pool IDs, both
-standalone hook addresses, preparation ID, basket ID, and basket token. These identities derive
+bytes. Its `entities` object binds the exact General and basket pool IDs,
+their V2 and Basket hook addresses, preparation ID, basket ID, and basket token.
+Set `entities.generalHook` to the candidate's V2 address and
+`policy.generalHook` to the deployed V1 address. These identities derive
 the mandatory call and view checks; the input cannot declare substitute targets
 or selectors. The required successful lifecycle cases are `general-create`,
 `general-swap`, `basket-prepare`, `basket-finalize`, `basket-mint`, and
