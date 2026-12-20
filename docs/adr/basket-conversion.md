@@ -137,7 +137,7 @@ then creates a conversion market and exercises zap buying, router buying,
 wallet-prefunded selling and conversion/AMM arbitrage. Late spend, sell-output
 and profit-bound failures require exact errors, mined receipts and call traces,
 unchanged custody, backing, allowances, rewards and pool state, then successful
-retries. One underlying route uses the existing General hook; funding its fees
+retries. One underlying route uses a V2 General pool. Funding its fees
 must preserve the generation-time reward index.
 
 `scripts/basket-conversion/release.py <new-isolated-directory>` runs the original
@@ -156,4 +156,5 @@ Use `PrepareStaticsPublicHookUpgrade.buildCombined` for deployment from Phase 1.
 `PrepareStaticsBasketConversionUpgrade.buildSafeJson` remains a migration helper
 for an earlier basket-only state. It adds conversion selectors and replaces any
 overlapping selectors still running older facets. Governance approves the zap
-separately for each finalized basket. The existing General hook stays in use.
+separately for each finalized basket. Existing General routes keep their V1 keys.
+New General pools use V2 after the combined upgrade.

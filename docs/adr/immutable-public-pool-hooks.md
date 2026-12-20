@@ -18,28 +18,37 @@ approvals live in the existing basket storage; prepared tokens register there
 before funding. Deployed Phase 1 General pools and their liabilities retain their
 existing behavior.
 
-Existing and new General pools use the deployed `StaticsSwapFeeHook`. Basket
-pools use one separate immutable `StaticsBasketHook`, serving multiple pools.
-The Basket hook is standalone and does not inherit from the deployed hook or a
-shared Statics hook base. Both hooks use a pure internal library for fee rounding.
-Existing pools keep their deployed hook addresses in their PoolKeys. Verify each
-historical deployment with its original compiler input and artifacts. For a new
-deployment, mine a salt against the exact candidate creation bytecode and
-constructor arguments to satisfy the required permission bits.
+### General hook generations
 
-The Diamond registers each PoolId before initializing it in the same transaction.
-Both hooks reject initialization of unregistered pools; the Basket hook also
-requires the Diamond as initializer. The Basket hook adds basket-token liquidity,
-swap and exact-claim settlement. Duplicate complete PoolKeys are rejected. No
-child hooks, hook queues, per-pool hook salts, or commit–reveal steps are used.
+The Phase 2 upgrade leaves every existing General pool on its original
+`StaticsSwapFeeHook` (V1). It selects a separately deployed
+`StaticsSwapFeeHookV2` for new General pools. The standalone `StaticsBasketHook`
+serves Basket pools. Only V2 and the Basket hook share the new fee arithmetic.
+Each hook has its own immutable address, registration state and claims.
 
-The owner installs the Basket hook and token-only `StaticsBasketTokenFactory`
-once with `installBasketHook`. Their addresses are exposed together by
-`basketHookConfiguration`; `liquidityIntegration` continues to identify the
-existing General hook. Installation seeds the Basket hook with the current
-General-hook default rates and basket allocation. Subsequent changes remain
-independent: existing administration selectors govern the deployed General hook;
-hook-addressed overloads govern compatible current or future hooks directly.
+The Diamond stores the full PoolKey before pool initialization. The hook is
+part of the PoolId, so two generations may serve the same currencies, LP fee
+and tick spacing. Reusing an entire PoolKey fails. A change to the default
+never moves liquidity, positions, fee overrides or liabilities to a new PoolId.
+All generations require registration. The Basket hook also requires the Diamond
+as initializer.
+
+The one-time release initializer installs the Basket hook and token factory,
+records V1 as the source for outstanding pre-upgrade staker obligations and
+selects V2 for General creation. It seeds V2 with V1's default fee rates and
+General allocation. The Basket hook receives V1's default rates and Basket
+allocation. Subsequent changes are independent. Changing generations again
+would require another Diamond upgrade.
+
+| Question | On-chain read |
+| --- | --- |
+| Which hook handles this pool? | `protocolPool(poolId).key.hooks` |
+| Which hook will a new General pool use? | `liquidityIntegration()` or the key from `quotePool` |
+| Which hook and factory serve baskets? | `basketHookConfiguration()` |
+| What defaults apply to one generation? | The hook-addressed rate and allocation views |
+
+Use the [release procedure](../immutable-public-hooks-release.md) for V1 source
+provenance, V2 constructor bindings, salt selection and the fork checks.
 
 All hooks connect to the existing Diamond custody, fee indexes, creator accounting,
 and reward ownership. Authentication uses the registered PoolKey's hook. Generation
@@ -133,16 +142,16 @@ Phase 2 installs the registry empty and does not activate Morpho.
 
 ## Release requirements
 
-The new Basket hook, BasketToken, the token factory, and embedded creation code include the IPFS
+General V2, the Basket hook, BasketToken, token factory and embedded creation code include the IPFS
 metadata hash. Preserve the historical default compiler profile, solc 0.8.33,
 Cancun, optimizer 200, no global IR, and exact release/dependency provenance.
 Before deployment, independently reproduce the exact creation/runtime code and
 metadata from frozen Standard JSON, then compare a successful fork dry run's
 constructor arguments, runtime substitutions, the factory-embedded token creation code and Diamond
 routes with that build. This is a mandatory pre-deployment check. Explorer full
-match at the new Basket hook address is required before executing the Diamond
+matches for both new hook addresses are required before executing the Diamond
 cut. A partial match, missing status, different compiler, constructor arguments or
-runtime blocks configuration. The existing General hook remains deployed with
+runtime blocks configuration. The original V1 hook remains deployed with
 its original metadata and is outside this new-deployment verification gate.
 
 Use explicit selector replacements/additions and one-time initialization for

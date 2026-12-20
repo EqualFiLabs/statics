@@ -6,14 +6,32 @@ It introduces no launchpad, campaign, procurement, bootstrap zap, or auction API
 Phase 2 installs the shared distributor registry with no initial approvals.
 Morpho uses explicit distributor approval in its later configuration batch;
 this release does not initialize or activate Morpho.
-Existing and new General pools use the deployed `StaticsSwapFeeHook`. Phase 2
-deploys only the Basket hook, token factory and supporting contracts. The deployed
-General hook requires no new source publication or full-match metadata gate.
+Phase 1 General pools keep their deployed `StaticsSwapFeeHook` (V1).
+The cut selects `StaticsSwapFeeHookV2` for new General pools and
+`StaticsBasketHook` for Basket pools. No V1 address changes.
 The production Diamond, PoolManager, existing PoolKeys and position bindings remain
 in place. A zero common pool creation fee continues to mean owner-only creation.
 
 The implementation decision record is
 [immutable-public-pool-hooks.md](adr/immutable-public-pool-hooks.md).
+
+## Verify the original General hook
+
+On Robinhood Mainnet (chain 4663), V1 is
+`0x2a8dfc6608dd8cc8dcb385f8876947f181c1d0ec`. Its full runtime is 17,113 bytes
+and its Keccak-256 hash is
+`0x0d8936534fc529c3dea8271e526b8a9eeff4db92b6997d51c77198b8060d0ec3`.
+Check that identity before and after the upgrade. Existing positions and
+pre-upgrade staker liabilities still depend on V1.
+
+The [historical source revision](https://github.com/EqualFiLabs/statics/tree/42fc9a1829cc00543eca50b78750fa391960c5d7)
+and its pinned dependencies contain the original source inputs. Keep the
+original compiler input and deployment artifacts for historical verification.
+The deployed V1 predates the IPFS metadata requirement. Current builds retain
+IPFS metadata and therefore have a different trailer. Compare the executable
+bytes using the compiler's immutable references, and check the entire deployed
+runtime against the recorded hash on the fork. Never use a fresh V1 build as
+the expected full runtime of the historical deployment.
 
 ## Local qualification
 
@@ -64,7 +82,7 @@ runtime fits EIP-170, deployment initcode fits EIP-3860 including constructor
 arguments, and the token factory embeds the exact IPFS-bearing restricted-token
 creation code.
 
-The same command runs all three pinned Forge fork tests and validates the mandatory Cast/Anvil Phase 2 and later Morpho rehearsals. It captures the simulated
+The same command runs the pinned Forge fork tests and validates the mandatory Cast/Anvil Phase 2 and later Morpho rehearsals. It captures the simulated
 deployments, exact constructor arguments and initcode hashes, runtime bytes and
 immutable substitutions, the token creation code embedded in the factory runtime, all 50 facet
 destinations and 353 selectors, and the simulated Safe transaction. It compares this evidence with
@@ -82,7 +100,7 @@ real Safe owner approvals and `execTransaction` to execute the cut.
 It proves that a late failed call rolls the whole cut and financial state back;
 then checks the actual cut and 50 facets / 353 selectors. The
 same persistent fork opens a legacy stake and LP leg before the cut, creates two
-General pools against the General hook and two prepared restricted baskets against the Basket hook,
+General pools on V2 and two prepared restricted baskets on the Basket hook,
 plus an independent two-basket market, and exercises
 real liquidity, swaps, wallet lending and claims, distributor transfers, allowance
 checks, budget replay, managed LP exit, rewards, basket retirement and unwind.
@@ -155,14 +173,14 @@ eventual explorer receipts to the release; the live deployment field remains
 
 ## Prepare the upgrade
 
-1. Deploy the reviewed Phase 1/2 facet implementations, mined Basket hook,
+1. Deploy the reviewed Phase 1/2 facets, mined General V2 and Basket hooks,
    `StaticsBasketTokenFactory`, a new restricted-aware `StaticsLiquidityManager`,
    and the release initializer, only after explicit deployment
-   authorization. Retain the deployed General hook. The new Basket hook binds the existing
-   Diamond and PoolManager and keeps its own fee settings; it can deploy before the
-   new Diamond selectors exist. Validate live code against the frozen
+   authorization. Retain V1. Mine each new hook's salt using its exact creation code,
+   constructor arguments and deployer. Check the required v4 permission bits,
+   Diamond, PoolManager and WETH bindings. Validate live code against the frozen
    artifacts and constructor arguments, verify the token creation code embedded in the factory runtime, and
-   require the explorer to report a full source match for the Basket hook before
+   require the explorer to report a full source match for each new hook before
    approving the cut.
 2. The replacement manager must bind the same Diamond, PoolManager, PositionManager
    and Permit2 as the existing manager. Existing user/POL legs keep their stored
@@ -176,8 +194,9 @@ eventual explorer receipts to the release; the live deployment field remains
    selectors, empty facets, and an incorrect initializer runtime. **The provided facet and
    manager addresses still require comparison with the frozen release artifacts.**
 5. Review the resulting Add/Replace selectors and initializer input locally. The
-   initializer advances Phase 1 to Phase 2 once, installs the Basket hook and token-factory bindings,
-   and selects the replacement manager. No selector removals or Dollar/Morpho
+   initializer advances Phase 1 to Phase 2 once. Review the General V2 address,
+   Basket hook, token factory, manager, basket fee and flash fee in that order.
+   Verify V1 remains the source of unqueued pre-upgrade rewards. No selector removals or Dollar/Morpho
    initialization are performed.
 6. Source verification and Safe approval are separate from transaction execution.
 
@@ -195,11 +214,13 @@ encoding, runtime, immutable binding and factory-embedded token creation code ag
 release and executes the exact Safe cut.
 It recomputes the release and artifact digests, requires the full cut to reproduce
 the frozen selector-to-facet deployment-address inventory, and binds the initializer
-to the reviewed Basket hook, token factory, manager, zero basket fee and
+to General V2, the Basket hook, token factory, manager, zero basket fee and
 five-basis-point flash fee.
-The candidate also freezes the deployed General hook, WETH, default fee rate, and both
-fee allocations. The preflight checks those values before the cut and checks their
-unchanged General-hook values and seeded Basket-hook values immediately after the cut and after all smoke actions.
+The candidate records V1 under `policy.generalHook` and the newly deployed
+General hook under `contracts.generalHookV2`. Compare V1's WETH, default rates
+and fee allocations with the frozen policy at the cut. Confirm V1 is unchanged,
+V2 inherits the General rates and allocation, and the Basket hook inherits
+the default rates and Basket allocation. The new General smoke pool must bind V2.
 It then requires a real General pool creation and swap plus prepared-token deployment,
 finalization, mint and swap using the supplied production calldata. Post-cut state
 must contain 51 facets and 359 selectors and point to the reviewed General and Basket hooks,
@@ -223,10 +244,10 @@ smoke input changes.
 
 ## Prepare and qualify new identities
 
-Deploy the mined Basket hook once from its frozen creation bytecode and exact
-constructor arguments. Fully verify it before the Diamond cut.
-General pool creation uses the existing deployed General hook directly; there is no
-child hook prediction, salt, code store or deployment step. Basket preparation
+Deploy and fully verify General V2 and the Basket hook before the Diamond cut.
+After the upgrade, each new General pool uses the shared V2 address. A new
+pool with the same currencies, tick spacing and LP fee as an existing V1 pool
+will have a different PoolId. Basket preparation
 deploys only the deterministic restricted-token identity. The Diamond records its
 creator and a hash of the complete basket configuration and launch terms, including
 the deadline; the factory keeps no reservation or intent registry.
@@ -264,7 +285,7 @@ limits. Failure produces no approved release manifest. Use only this frozen
 artifact and exact constructor encoding for deployment; do not rebuild from a
 mutable checkout during submission.
 
-After deploying the Basket hook, submit its preserved Standard JSON input and
+For each new hook, submit its preserved Standard JSON input and
 constructor arguments to the explorer. Confirm a full match for the exact compiler,
 constructor arguments and runtime before authorizing the Diamond cut. A partial
 match or missing status is a release failure requiring investigation of the

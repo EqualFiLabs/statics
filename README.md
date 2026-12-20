@@ -58,12 +58,12 @@ for the canonical machine-readable integration-beta state.
 
 New baskets use a Diamond-controlled `StaticsBasketTokenFactory` wrapping pinned
 CreateX v1.0.0 CREATE3. Phase 2 installs that token factory and one standalone
-immutable `StaticsBasketHook` for basket pools. Existing and new General pools
-use the deployed `StaticsSwapFeeHook`. Both hooks serve multiple pools,
-with independent governed defaults and PoolId-local accounting and lifecycle
-state. Existing pools retain their original hooks and PoolKeys. An identical pair,
-native LP fee, tick spacing and hook forms one complete v4 PoolKey and cannot be
-initialized twice.
+immutable `StaticsBasketHook` for basket pools. Existing General pools keep their
+original `StaticsSwapFeeHook` (V1). Phase 2 selects `StaticsSwapFeeHookV2` for new
+General pools. Each hook serves multiple pools and has its own fee settings.
+Read `protocolPool(poolId).key.hooks` to identify the hook for an existing pool.
+The same pair, LP fee and tick spacing can identify different pools across hook
+generations. Each complete PoolKey can be initialized only once.
 
 For prepared creation, read `basketCreationConfigurationHash`, choose a token
 nonce, check the resulting `preparedSaltFor(intent, nonce)` with `saltAvailable`,
@@ -930,9 +930,9 @@ separately charges governed fees on input and output. It allocates them to
 activated managed POL, eligible wallet holders, eligible global STATICS stakers,
 the fixed 500-bps creator share, and treasury. An unavailable wallet-holder
 share goes to treasury and is excluded from the maintenance tip base. General
-pools use `StaticsSwapFeeHook` with their own fee allocation profile.
+pools use the allocation profile of the General hook recorded in their PoolKey.
 
-POL inventory is settled permissionlessly from PoolManager claims into a PoolId-specific Diamond custody account. An authorized operator may open, increase, decrease, harvest, and close explicit positions through the liquidity manager, but every principal and NFT recipient is fixed to protocol custody. Native LP fees earned by POL route to treasury instead of compounding into principal. General pools start with POL disabled, and the would-be share routes to treasury without creating dormant inventory until the creator pays the exact governed activation fee. The hook-fee default is 500 pips (5 BPS) on each leg. Basket pools inherit the live default. A general-pool creator may select an initial rate as low as 10 pips on each leg, including rates below the default, provided both legs total at most 20,000 pips (200 BPS). Selecting the exact default stores no override; any other selection stores both legs as a fixed PoolId override. Governance may change the global default, replace a PoolId override, or clear an override back to the current default. Creators have no post-creation fee setter. Fee **allocation** remains governed by two global profiles (basket and general); the fixed creator share sits outside those profiles and the configurable shares always total 9,500 bps.
+POL inventory is settled permissionlessly from PoolManager claims into a PoolId-specific Diamond custody account. An authorized operator may open, increase, decrease, harvest, and close explicit positions through the liquidity manager, but every principal and NFT recipient is fixed to protocol custody. Native LP fees earned by POL route to treasury instead of compounding into principal. General pools start with POL disabled, and the would-be share routes to treasury without creating dormant inventory until the creator pays the exact governed activation fee. The hook-fee default is 500 pips (5 BPS) on each leg. Basket pools inherit the live default. A general-pool creator may select an initial rate as low as 10 pips on each leg, including rates below the default, provided both legs total at most 20,000 pips (200 BPS). Selecting the exact default stores no override. Any other selection stores both legs as a fixed PoolId override. Governance may change a hook's default, replace a PoolId override, or clear an override to restore that hook's default. Creators have no post-creation fee setter. Each hook governs fee **allocation** independently. The fixed creator share sits outside the configurable shares, which always total 9,500 bps.
 
 ### Permissionless general pools
 
