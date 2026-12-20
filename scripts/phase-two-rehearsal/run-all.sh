@@ -18,14 +18,18 @@ if changed:
 PYTHON
 fi
 python3 -c 'from Crypto.Hash import keccak'
-export STATICS_REHEARSAL_FORK_BLOCK=$(jq -er .block test/fixtures/immutable-hooks-phase-one.json)
+PIN=$(python3 "$REHEARSAL_DIR/helpers/phase_two_pin.py")
+read -r STATICS_REHEARSAL_FORK_BLOCK STATICS_REHEARSAL_FORK_HASH <<<"$PIN"
+export STATICS_REHEARSAL_FORK_BLOCK STATICS_REHEARSAL_FORK_HASH
 "$REHEARSAL_DIR/start-fork.sh"
 load_current_run
-export RUN_DIR RPC_URL HEAD_COMMIT
-assert_eq "$FORK_BLOCK_HASH" "$(jq -er .blockHash test/fixtures/immutable-hooks-phase-one.json)" 'original fixture hash'
+export RUN_DIR RPC_URL HEAD_COMMIT FORK_BLOCK FORK_BLOCK_HASH
+assert_eq "$FORK_BLOCK" "$STATICS_REHEARSAL_FORK_BLOCK" 'reviewed fork block'
+assert_eq "$FORK_BLOCK_HASH" "$STATICS_REHEARSAL_FORK_HASH" 'reviewed fork block hash'
 export STATICS_DIAMOND_ADDRESS=$(jq -er .diamond test/fixtures/immutable-hooks-phase-one.json)
 export STATICS_REHEARSAL_CANDIDATE="$RUN_DIR/candidate.json"
 export PHASE_TWO_OUT="$ARTIFACT_ROOT/build/out"
+export FOUNDRY_BROADCAST="$ARTIFACT_ROOT/broadcast"
 mkdir -p "$ARTIFACT_ROOT/build"
 # Public disposable Anvil key. No production signer is read by this runner.
 forge build test/helpers/UpstreamMorphoCompilation.sol --evm-version paris \
@@ -33,7 +37,7 @@ forge build test/helpers/UpstreamMorphoCompilation.sol --evm-version paris \
     >"$RUN_DIR/upstream-build.log" 2>&1
 export PRIVATE_KEY=$(anvil_private_key 0)
 forge script script/DeployPhaseTwoRehearsal.s.sol:DeployPhaseTwoRehearsal \
-    --rpc-url "$RPC_URL" --broadcast --slow --legacy --disable-code-size-limit \
+    --sig 'runCombined()' --rpc-url "$RPC_URL" --broadcast --slow --legacy --disable-code-size-limit \
     --out "$PHASE_TWO_OUT" --cache-path "$ARTIFACT_ROOT/build/cache" \
     --build-info --build-info-path "$ARTIFACT_ROOT/build/info" \
     >"$RUN_DIR/candidate-deployment.log" 2>&1

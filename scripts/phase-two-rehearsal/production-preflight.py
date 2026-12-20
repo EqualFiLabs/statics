@@ -14,28 +14,11 @@ HELPERS = ROOT / "scripts/phase-one-rehearsal/helpers"
 sys.path.insert(0, str(HELPERS))
 from chain_gas_policy import transaction_limit
 from execution_evidence import append, capture, local_rpc, require, save  # noqa: E402
+from phase_two_pin import CANDIDATE_ROLES as ROLES, CONVERSION_SIGNATURES, FACET_COUNT, SELECTOR_COUNT, RECENT_PIN, historical_pin
 from phase_two_runtime import ZERO, abi, command, data, decoded, keccak, selector  # noqa: E402
 
 FORMAT = "statics-phase-two-production-candidate-v4"
 SMOKE_FORMAT = "statics-phase-two-production-smoke-v4"
-ROLES = {
-    "generalHookV2": "StaticsSwapFeeHookV2",
-    "basketHook": "StaticsBasketHook",
-    "basketTokenFactory": "StaticsBasketTokenFactory",
-    "manager": "StaticsLiquidityManager",
-    "initializer": "StaticsPublicHookReleaseInit",
-    "conversionFacet": "BasketConversionFacet",
-    "conversionHook": "StaticsBasketConversionHook",
-    "conversionZap": "StaticsBasketConversionZap",
-    "conversionRouter": "StaticsBasketConversionRouter",
-}
-CONVERSION_SIGNATURES = (
-    "basketConversionConfiguration()", "basketConversionMarket(bytes32)",
-    "createBasketConversionMarket(uint256,address,uint256,uint256)",
-    "decommissionBasketConversionMarket(bytes32)",
-    "mintBasketConversion(bytes32,uint256,address,uint256[])",
-    "prefundBasketConversion(bytes32,address,uint256)",
-)
 CONVERSION_ARGS = "(bytes32,uint256,address,(uint256,uint256,uint256[],bool,(address[],(address,address,uint24,int24,address)[],bytes[])[]))"
 CONVERSION_MARKET = "basketConversionMarket(bytes32)(((address,address,uint24,int24,address),uint256,address,address,bool))"
 DEPLOYER = "0x4e59b44847b379578588920ca78fbf26c0b4956c"
@@ -260,7 +243,7 @@ def load_json(path, label):
 
 
 def selector_inventory(simulated):
-    require(simulated.get("facetCount") == 50 and simulated.get("selectorCount") == 353,
+    require(simulated.get("facetCount") == FACET_COUNT and simulated.get("selectorCount") == SELECTOR_COUNT,
             "frozen selector inventory count drift")
     contracts = simulated.get("contracts")
     require(isinstance(contracts, dict), "frozen selector inventory missing")
@@ -273,25 +256,35 @@ def selector_inventory(simulated):
         require(isinstance(entry, dict) and isinstance(entry.get("artifact"), str)
                 and isinstance(entry.get("selectors"), list) and entry["selectors"],
                 "frozen facet inventory invalid: " + label)
-        for selector in entry["selectors"]:
-            hex_data(selector, "frozen selector")
-            selector = selector.lower()
-            require(len(selector) == 10 and selector not in result, "duplicate frozen selector")
-            result[selector] = entry["artifact"]
-    require(facets == 50 and len(result) == 353, "frozen selector inventory incomplete")
+        for selected in entry["selectors"]:
+            hex_data(selected, "frozen selector")
+            selected = selected.lower()
+            require(len(selected) == 10 and selected not in result, "duplicate frozen selector")
+            result[selected] = entry["artifact"]
+    require(facets == FACET_COUNT and len(result) == SELECTOR_COUNT, "frozen selector inventory incomplete")
+    require({selected for selected, name in result.items() if name == "BasketConversionFacet"} ==
+            {selector(signature) for signature in CONVERSION_SIGNATURES},
+            "frozen conversion selector routing differs")
     return result
 
 
-def validate_release_manifest(release, simulated):
+def validate_release_manifest(release, simulated, profile="historical"):
     without_id = dict(release)
     release_id = without_id.pop("releaseId", None)
     require(release_id == digest(without_id), "release manifest digest drift")
-    require(digest(simulated) == release.get("dryRun", {}).get("checkedSha256"),
-            "frozen selector inventory digest drift")
-    general = ROLES["generalHookV2"]
-    require(general in release.get("contracts", {}) and
-            simulated.get("contracts", {}).get(general, {}).get("artifact") == general,
-            "frozen release lacks General V2 qualification")
+    evidence = release.get("rehearsal", {}).get(profile, {})
+    require(digest(simulated) == evidence.get("checkedSha256"), "frozen combined selector inventory digest drift")
+    foundry = release.get("combinedFoundry", {}).get(profile, {})
+    pin = historical_pin() if profile == "historical" else RECENT_PIN
+    require((simulated.get("forkBlock"), simulated.get("forkBlockHash")) == pin
+            and (evidence.get("forkBlock"), evidence.get("forkBlockHash")) == pin
+            and (foundry.get("forkBlock"), foundry.get("forkBlockHash")) == pin
+            and simulated.get("sourceCommit") == evidence.get("sourceCommit") == release.get("commit"),
+            "frozen combined qualification pin or source drift")
+    for artifact in ROLES.values():
+        require(artifact in release.get("contracts", {})
+                and simulated.get("contracts", {}).get(artifact, {}).get("artifact") == artifact,
+                "frozen release lacks qualified deployment: " + artifact)
     return selector_inventory(simulated)
 
 
@@ -443,16 +436,16 @@ class Preflight:
 
     def _validate_inputs(self):
         c = self.candidate
-        self.simulated, _ = load_json(self.release_dir / "simulated-contracts.json",
-                                      "frozen selector inventory")
-        self.expected_selector_artifacts = validate_release_manifest(self.release, self.simulated)
+        historical, _ = load_json(self.release_dir / "combined-contracts-historical.json",
+                                  "frozen historical combined selector inventory")
+        recent, _ = load_json(self.release_dir / "combined-contracts-recent.json",
+                              "frozen recent combined selector inventory")
+        self.expected_selector_artifacts = validate_release_manifest(self.release, historical)
+        require(self.expected_selector_artifacts == validate_release_manifest(self.release, recent, "recent"),
+                "frozen combined selector routing differs between the two fork pins")
         conversion = self.release.get("conversion", {})
-        require(conversion.get("facetCount") == 51 and conversion.get("selectorCount") == 359,
-                "release evidence does not cover conversion")
-        for signature in CONVERSION_SIGNATURES:
-            selected = selector(signature)
-            require(selected not in self.expected_selector_artifacts, "conversion selector collision")
-            self.expected_selector_artifacts[selected] = "BasketConversionFacet"
+        require(conversion.get("facetCount") == FACET_COUNT and conversion.get("selectorCount") == SELECTOR_COUNT,
+                "release evidence does not cover the full conversion receipt matrix")
         require(c.get("format") == FORMAT and c.get("chainId") == 4663, "production candidate format drift")
         require(c.get("sourceCommit") == self.release.get("commit")
                 and c.get("releaseId") == self.release.get("releaseId"), "candidate release identity drift")
@@ -690,7 +683,7 @@ class Preflight:
 
     def _assert_topology(self):
         facets = self.scalar(self.candidate["diamond"], "facets()((address,bytes4[])[])")
-        require(len(facets) == 51 and sum(len(item[1]) for item in facets) == 359, "post-cut selector drift")
+        require(len(facets) == FACET_COUNT and sum(len(item[1]) for item in facets) == SELECTOR_COUNT, "post-cut selector drift")
         self._assert_conversion_configuration()
         candidate_artifacts = {
             entry["address"].lower(): entry["artifact"] for entry in self.candidate["contracts"].values()
@@ -1040,7 +1033,7 @@ class Preflight:
         save(self.root / "summary.json", dict(status="pass", kind="current-head-production-preflight",
              sourceCommit=self.candidate["sourceCommit"], releaseId=self.candidate["releaseId"], chainId=4663,
              forkBlock=int(os.environ["FORK_BLOCK"]), forkBlockHash=os.environ["FORK_BLOCK_HASH"],
-             finalBlock=int(head["number"], 16), finalBlockHash=head["hash"], facetCount=51, selectorCount=359,
+             finalBlock=int(head["number"], 16), finalBlockHash=head["hash"], facetCount=FACET_COUNT, selectorCount=SELECTOR_COUNT,
              candidateSha256=digest(self.candidate), safeSha256=digest(self.safe_json),
              smokeSha256=digest(self.smoke), smokeCases=self.smoke_cases))
 

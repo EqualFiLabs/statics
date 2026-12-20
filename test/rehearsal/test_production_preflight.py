@@ -420,29 +420,41 @@ class ProductionPreflightInputTest(unittest.TestCase):
 
     def test_release_manifest_and_artifact_digests_are_recomputed(self):
         selectors = {f"0x{index:08x}": "Facet" for index in range(353)}
-        simulated = {
-            "facetCount": 50,
-            "selectorCount": 353,
-            "contracts": {
-                **{f"facet-{index}": {"artifact": "Facet", "selectors": []} for index in range(50)},
-            },
-        }
-        for index, selector in enumerate(selectors):
-            simulated["contracts"][f"facet-{index % 50}"]["selectors"].append(selector)
-        general = "StaticsSwapFeeHookV2"
-        simulated["contracts"][general] = {"artifact": general}
-        release = {"format": 1, "dryRun": {"checkedSha256": p.digest(simulated)}, "contracts": {general: {}}}
+        conversion = {p.selector(signature): "BasketConversionFacet" for signature in p.CONVERSION_SIGNATURES}
+        block, block_hash = p.historical_pin()
+        simulated = dict(facetCount=51, selectorCount=359, sourceCommit="candidate", forkBlock=block,
+                         forkBlockHash=block_hash, contracts={
+                             **{f"facet-{index}": {"artifact": "Facet", "selectors": []} for index in range(50)},
+                             "facet-BasketConversionFacet": {"artifact": "BasketConversionFacet", "selectors": list(conversion)},
+                             **{name: {"artifact": name} for name in p.ROLES.values()},
+                         })
+        for index, selected in enumerate(selectors):
+            simulated["contracts"][f"facet-{index % 50}"]["selectors"].append(selected)
+        historical = dict(checkedSha256=p.digest(simulated), sourceCommit="candidate",
+                          forkBlock=block, forkBlockHash=block_hash)
+        release = dict(format=1, commit="candidate", rehearsal={"historical": historical},
+                       combinedFoundry={"historical": {"forkBlock": block, "forkBlockHash": block_hash}},
+                       contracts={name: {} for name in p.ROLES.values()})
         release["releaseId"] = p.digest(release)
-        self.assertEqual(p.validate_release_manifest(release, simulated), selectors)
-        historical = {key: value for key, value in release.items() if key != "releaseId"}
-        historical["contracts"] = {}
-        historical["releaseId"] = p.digest(historical)
-        with self.assertRaisesRegex(ValueError, "General V2 qualification"):
-            p.validate_release_manifest(historical, simulated)
+        self.assertEqual(p.validate_release_manifest(release, simulated), selectors | conversion)
+
+        missing = {key: value for key, value in release.items() if key != "releaseId"}
+        missing["contracts"] = {}
+        missing["releaseId"] = p.digest(missing)
+        with self.assertRaisesRegex(ValueError, "qualified deployment"):
+            p.validate_release_manifest(missing, simulated)
         changed = json.loads(json.dumps(release))
         changed["format"] = 2
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "manifest digest"):
             p.validate_release_manifest(changed, simulated)
+        with self.assertRaisesRegex(ValueError, "inventory digest"):
+            p.validate_release_manifest(release, simulated, "recent")
+
+        misrouted = json.loads(json.dumps(simulated))
+        misrouted["contracts"]["facet-BasketConversionFacet"]["selectors"][0], misrouted["contracts"]["facet-0"]["selectors"][0] = (
+            misrouted["contracts"]["facet-0"]["selectors"][0], misrouted["contracts"]["facet-BasketConversionFacet"]["selectors"][0])
+        with self.assertRaisesRegex(ValueError, "conversion selector routing differs"):
+            p.selector_inventory(misrouted)
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

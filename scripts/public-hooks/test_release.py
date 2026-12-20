@@ -15,6 +15,82 @@ spec.loader.exec_module(r)
 
 
 class PreDeploymentGateTest(unittest.TestCase):
+    def test_pins_require_an_explicit_hash_and_a_distinct_recent_snapshot(self):
+        from phase_two_pin import BLOCK_ENV, HASH_ENV, RECENT_PIN, fork_pin, historical_pin
+        self.assertEqual(fork_pin({}), historical_pin())
+        self.assertEqual(fork_pin({BLOCK_ENV: str(RECENT_PIN[0]), HASH_ENV: RECENT_PIN[1]}), RECENT_PIN)
+        for env in ({BLOCK_ENV: str(RECENT_PIN[0])}, {HASH_ENV: RECENT_PIN[1]},
+                    {BLOCK_ENV: str(RECENT_PIN[0]), HASH_ENV: "0x12"},
+                    {BLOCK_ENV: str(historical_pin()[0]), HASH_ENV: RECENT_PIN[1]}):
+            with self.assertRaises(ValueError):
+                fork_pin(env)
+
+    def test_combined_foundry_gate_rejects_missing_and_skipped_cases(self):
+        for suite, names in r.COMBINED_FORK_SUITES.items():
+            tests = {name + "()": {"status": "Success"} for name in names}
+            passing = {suite: {"test_results": tests}}
+            self.assertEqual(r.check_combined_test_results(passing, suite, names), sorted(tests))
+            first = next(iter(tests))
+            for status in ("Skipped", "Failure"):
+                failed = {**tests, first: {"status": status}}
+                with self.assertRaisesRegex(ValueError, "failed or skipped"):
+                    r.check_combined_test_results({suite: {"test_results": failed}}, suite, names)
+            incomplete = {key: item for key, item in tests.items() if key != first}
+            with self.assertRaisesRegex(ValueError, "missing"):
+                r.check_combined_test_results({suite: {"test_results": incomplete}}, suite, names)
+            with self.assertRaisesRegex(ValueError, "suite did not execute"):
+                r.check_combined_test_results({}, suite, names)
+
+    def test_multi_pool_funding_requires_exact_sources_and_custody(self):
+        from copy import deepcopy
+        from phase_two_runtime import REWARD_SWAPS, ZERO, keccak, validate_reward_funding
+        address = lambda number: f"0x{number:040x}"
+        word = lambda number: f"{number:064x}"
+        diamond, weth = address(1), address(2)
+        candidate = dict(diamond=diamond, generalHookV2=address(3), basketHook=address(4))
+        amounts = {"generalFirst": 20, "generalSecond": 30, "basket": 40}
+        pool_ids = {name: "0x" + word(index) for index, name in enumerate(amounts, 1)}
+        def event(emitter, signature, indexed, values):
+            return dict(address=emitter, topics=["0x" + keccak(signature.encode()).hex(),
+                *("0x" + word(int(value, 16)) for value in indexed)], data="0x" + "".join(map(word, values)))
+
+        source_receipts = {case: {"logs": []} for cases in REWARD_SWAPS.values() for case in cases}
+        for name, amount in amounts.items():
+            basket = name == "basket"
+            hook = candidate["basketHook" if basket else "generalHookV2"]
+            signature = "SwapLegFeeAccrued(bytes32,address,bool," + ",".join(["uint256"] * 7) + ")"
+            source_receipts[REWARD_SWAPS[name][0]]["logs"].append(
+                event(hook, signature, [pool_ids[name], weth if basket else ZERO, "0x01"],
+                      [1000, 100, 0, 0, amount, 0, 100 - amount]))
+        tx_hash = "0x" + word(100)
+        funded = [(10, 90), (20, 70), (30, 40), (40, 0)]
+        receipt = dict(transactionHash=tx_hash, logs=[
+            *(event(diamond, "SwapRewardFunded(address,uint256,uint256)", [weth], values) for values in funded),
+            *(event(diamond, "NativeRevenueWrappedToWeth(address,uint256)", [weth], [amount]) for amount in (10, 20, 30)),
+        ])
+        source_books = {"legacyNative": 10, "legacyWeth": 0, "generalNative": 50, "basketWeth": 40}
+        before = dict(unfunded=100, balance=0, globalReserve=0, feeReserve=0, nativeBalance=13,
+                      rewardBook=[1, 2, 3], positionRewards=[4],
+                      sources={name: dict(pending=amount, liability=amount + 7, claims=amount + 7)
+                               for name, amount in source_books.items()})
+        after = dict(before, unfunded=0, balance=100, globalReserve=100, feeReserve=100,
+                     sources={name: dict(pending=0, liability=7, claims=7) for name in source_books})
+        evidence = dict(diamond=diamond, weth=weth, poolIds=pool_ids, before=before, after=after, transactionHash=tx_hash)
+        result = validate_reward_funding(evidence, receipt, source_receipts, candidate)
+        self.assertEqual(result, dict(amounts, legacyNative=10, legacyWeth=0, funded=100))
+        corrupt = deepcopy(evidence)
+        corrupt["after"]["sources"]["basketWeth"]["claims"] += 1
+        with self.assertRaisesRegex(ValueError, "claims do not reconcile"):
+            validate_reward_funding(corrupt, receipt, source_receipts, candidate)
+        corrupt = deepcopy(evidence)
+        corrupt["after"]["feeReserve"] -= 1
+        with self.assertRaisesRegex(ValueError, "delta drift"):
+            validate_reward_funding(corrupt, receipt, source_receipts, candidate)
+        corrupt = deepcopy(receipt)
+        corrupt["logs"][1], corrupt["logs"][2] = corrupt["logs"][2], corrupt["logs"][1]
+        with self.assertRaisesRegex(ValueError, "source order"):
+            validate_reward_funding(evidence, corrupt, source_receipts, candidate)
+
     @patch.object(r, "check_impaired_reward_evidence")
     def test_impaired_evidence_rejects_calls_or_weakened_frozen_state(self, reward_check):
         helpers = r.ROOT / "scripts/phase-one-rehearsal/helpers"
@@ -117,7 +193,7 @@ class PreDeploymentGateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)
             fixture = json.loads((r.ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
-            r.save(run / "chain-gas-policy.json", dict(chainId=4663, blockHash=fixture["blockHash"],
+            r.save(run / "chain-gas-policy.json", dict(chainId=4663, blockHash=fixture["blockHash"], blockNumber=fixture["block"],
                 transactionGasLimit=30_000_000, blockGasLimit=30_000_000,
                 observation=dict(to="0x000000000000000000000000000000000000006c", data="0x612af178",
                                  result="0x" + "".join(f"{x:064x}" for x in [7_000_000,30_000_000,30_000_000]))))
@@ -147,7 +223,7 @@ class PreDeploymentGateTest(unittest.TestCase):
                        {"hash": transaction, "blockHash": block, "gas": hex(transaction_limit)})
             (run / "case-evidence.jsonl").write_text("\n".join(map(json.dumps, cases)) + "\n")
             (run / "gas-evidence.jsonl").write_text("\n".join(map(json.dumps, gas)) + "\n")
-            summary = {"gasEvidence": "gas-evidence.jsonl"}
+            summary = dict(gasEvidence="gas-evidence.jsonl", forkBlock=fixture["block"], forkBlockHash=fixture["blockHash"])
             self.assertEqual(r.check_gas_evidence(run, summary),
                              {"cases": len(r.REQUIRED_PHASE_TWO_GAS_CASES), "minimumObservedHeadroomBps": 2_000})
 

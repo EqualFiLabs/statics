@@ -22,9 +22,13 @@ fi
 cd_repo
 # The configured provider prunes historical trie proofs, so capture its current
 # executable state and pin the exact block and hash in this run's artifacts.
-FORK_BLOCK=${STATICS_REHEARSAL_FORK_BLOCK:-$(cast block-number --rpc-url "$ROBINHOOD_MAINNET")}
-[[ "$FORK_BLOCK" =~ ^[0-9]+$ ]] || fail "invalid fork block"
-EXPECTED_BLOCK_HASH=$(cast block "$FORK_BLOCK" --field hash --rpc-url "$ROBINHOOD_MAINNET")
+FORK_BLOCK=${STATICS_REHEARSAL_FORK_BLOCK:-$(cast block-number --rpc-url "$ROBINHOOD_MAINNET" 2>/dev/null)}
+[[ "$FORK_BLOCK" =~ ^[0-9]+$ ]] || fail "private RPC returned no valid fork block"
+EXPECTED_BLOCK_HASH=$(cast block "$FORK_BLOCK" --field hash --rpc-url "$ROBINHOOD_MAINNET" 2>/dev/null) \
+    || fail "private RPC could not read fork block hash"
+if [[ -n "${STATICS_REHEARSAL_FORK_HASH:-}" ]]; then
+    assert_eq "$EXPECTED_BLOCK_HASH" "$STATICS_REHEARSAL_FORK_HASH" 'reviewed upstream block hash'
+fi
 RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
 RUN_DIR="$ARTIFACT_ROOT/$RUN_ID"
 mkdir -p "$RUN_DIR"
@@ -32,6 +36,10 @@ mkdir -p "$RUN_DIR"
 python3 "$SCRIPT_DIR/helpers/chain_gas_policy.py" "$FORK_BLOCK" "$RUN_DIR/chain-gas-policy.json"
 ANVIL_LOG="$RUN_DIR/anvil.log"
 ANVIL_SESSION="statics-p1-$RUN_ID"
+if [[ -n "${STATICS_REHEARSAL_ANVIL_SESSION_SUFFIX:-}" ]]; then
+    [[ "$STATICS_REHEARSAL_ANVIL_SESSION_SUFFIX" =~ ^[a-z0-9-]+$ ]] || fail "invalid rehearsal session suffix"
+    ANVIL_SESSION+="-$STATICS_REHEARSAL_ANVIL_SESSION_SUFFIX"
+fi
 ANVIL_PORT=$(python3 -c 'import sys; from urllib.parse import urlsplit
 p=urlsplit(sys.argv[1])
 assert p.scheme=="http" and p.hostname=="127.0.0.1" and p.port and not p.username and not p.password

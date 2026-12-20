@@ -2,22 +2,29 @@
 
 Run `scripts/phase-two-rehearsal/run-all.sh` from the repository checkout. The
 runner loads the canonical private RPC configuration, forks the exact historical
-pre-upgrade block pinned by `test/fixtures/immutable-hooks-phase-one.json`, and
-writes timestamped artifacts under `artifacts/phase-two-rehearsal`. It sends
+pre-upgrade block pinned by `test/fixtures/immutable-hooks-phase-one.json` by
+default, and writes timestamped artifacts under `artifacts/phase-two-rehearsal`. It sends
 transactions only to a loopback Anvil process. It does not reuse or overwrite
-Phase 1 artifacts.
+Phase 1 artifacts. An alternate reviewed state requires both a decimal
+`STATICS_REHEARSAL_FORK_BLOCK` and `STATICS_REHEARSAL_FORK_HASH`. The remote
+header and local Anvil must match that pin.
 
 The run first funds ordinary local actors with real Genesis STATICS and WETH,
 deploys Phase 2 candidates with the release compiler profile, and checks their
-runtime and the basket-token creation code embedded in the factory. It then executes the reviewed Safe upgrade payload,
+runtime and the basket-token creation code embedded in the factory. It then
+executes the combined Safe upgrade with 51 facets and 359 selectors,
 creates General pools on the new General V2 hook and baskets on the Basket
 hook, tests the shared distributor registry and settlement boundaries, and
 checks legacy and new accounting. The candidate export records `generalHook`
 for V1 and `generalHookV2` for the new deployment. The rehearsal verifies the
 pinned V1 runtime and preserves the legacy PoolKeys and managed LP legs. It also
 creates a V2 pool using an existing V1 pool's trading parameters and checks that
-both PoolIds retain their respective hook bindings. A separate later-activation
-branch exercises pinned upstream Morpho and is reverted before Phase 2
+both PoolIds retain their respective hook bindings. The late rollback compares
+Diamond state and the V1, V2 and Basket fee policies, registrations and claim
+books before the clean retry. Mixed-source funding reconciles the V1 and V2
+native claims and Basket WETH claims against the same WETH book. A first bounded
+conversion buy and sell checks the unseeded conversion market on that Diamond.
+A separate later-activation branch exercises pinned upstream Morpho and is reverted before Phase 2
 retirement.
 
 The pinned run also creates a maximum 16-asset basket without POL or a seed,
@@ -70,9 +77,12 @@ mandatory case passes. `case-evidence.jsonl` ties each named case to its receipt
 transaction, trace, and block; `case-requirements.json` records exact expected
 calldata and error data. Failed runs retain their artifacts for diagnosis. Run
 `python3 -m unittest discover -s test/rehearsal -v` for the offline corruption
-tests. The pre-deployment `scripts/public-hooks/release.py` gate repeats this
-rehearsal on a clean committed candidate and compares deployed roots to its
-frozen compiler artifacts.
+tests. The pre-deployment gate repeats the combined rehearsal on a clean committed
+candidate at the original and recent fixed pins. It checks both mined selector
+inventories against frozen compiler artifacts and requires both combined
+Foundry suites at each pin. Run the full release through
+`scripts/basket-conversion/release.py` for the independent conversion matrix
+and receipt replay as well.
 
 Run the real-PoolManager stateful settlement hammer separately:
 
@@ -198,10 +208,10 @@ Safe JSON, and smoke calldata have been reviewed. Its presence alone is not
 current-head evidence; only a passing `summary.json` tied to the captured block
 hash and input digests is evidence.
 
-The production preflight also requires the conversion hook, zap, router and facet
-as frozen deployment roles. Use the combined cut from
-`PrepareStaticsPublicHookUpgrade.buildCombined` for production. The basket-only
-rehearsal remains a narrower regression gate.
+The production preflight requires the conversion hook, zap, router and facet
+as frozen deployment roles and consumes the two checked combined selector
+inventories. Use the cut from `PrepareStaticsPublicHookUpgrade.buildCombined`.
+The standalone basket-only Forge simulation remains a separate regression.
 
 Add a `conversion` object to the reviewed smoke JSON. It contains `buyer`,
 `quote`, `basketToken`, `basketId`, `poolId`, `shares`, `deadline`, two Safe

@@ -10,8 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("public_hook_release", ROOT/"scripts/public-hooks/release.py")
 base = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(base)
-NAMES = ("StaticsBasketConversionHook", "StaticsBasketConversionZap", "StaticsBasketConversionRouter", "BasketConversionFacet")
-ROOTS = tuple("src/" + ("facets/" if name.endswith("Facet") else "liquidity/") + name + ".sol" for name in NAMES)
+NAMES = tuple(base.CONVERSION_ROLES.values())
 
 
 def check_liquidity(fixture):
@@ -98,7 +97,7 @@ def check_execution(directory, commit, evidence, deep=False):
         check_contract_bindings(fixture, evidence)
     return {"manifestSha256":base.sha((directory/"manifest.json").read_bytes()),"receipts":len(actual),
         "maximumGas":max(row["gasUsed"] for row in report["results"]),"qualifiedGasMaximum":2**24*9//10,
-        "facetCount":51,"selectorCount":359}
+        "facetCount":base.FACET_COUNT,"selectorCount":base.SELECTOR_COUNT}
 
 
 def check_contract_bindings(fixture, evidence):
@@ -247,7 +246,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination")
     args = parser.parse_args()
-    base.freeze(args.destination, extra_roots=ROOTS, extra_names=NAMES, qualification=qualify)
+    base.freeze(args.destination, qualification=qualify)
 
 
 if __name__ == "__main__":
