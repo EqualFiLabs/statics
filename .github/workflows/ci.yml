@@ -235,6 +235,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/rehearsal-venv"
           "$RUNNER_TEMP/rehearsal-venv/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: pycryptodome==3.23.0
           "$RUNNER_TEMP/rehearsal-venv/bin/python" -m unittest discover -s test/rehearsal -v
+          "$RUNNER_TEMP/rehearsal-venv/bin/python" -m unittest discover -s scripts/public-hooks -v
       - name: Check repository independence
         run: python3 test/scripts/test_repository_independence.py
       - name: Test conversion evidence gate
