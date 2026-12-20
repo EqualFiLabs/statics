@@ -82,7 +82,9 @@ library LibPoolRewards {
 
     /// @dev WETH and native source claims fund the same WETH reward book, without changing its math.
     function settleStaker(address asset, uint256 amount) internal {
-        IStaticsSwapFeeHook hook = IStaticsSwapFeeHook(LibBasketLiquidity.liquidityStorage().hook);
+        LibBasketLiquidity.LiquidityStorage storage ls = LibBasketLiquidity.liquidityStorage();
+        IStaticsSwapFeeHook hook =
+            IStaticsSwapFeeHook(ls.legacyGeneralHook == address(0) ? ls.hook : ls.legacyGeneralHook);
         uint256 tokenAmount = amount;
         if (asset == hook.weth()) {
             uint256 pending = hook.pendingStakerRewards(Currency.wrap(asset));
