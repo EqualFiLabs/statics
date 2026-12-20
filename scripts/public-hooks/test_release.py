@@ -41,6 +41,37 @@ class PreDeploymentGateTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "suite did not execute"):
                 r.check_combined_test_results({}, suite, names)
 
+    def test_upgrade_evidence_binds_a_checksum_address_and_the_clean_retry(self):
+        from copy import deepcopy
+        from phase_two_runtime import ZERO, selector
+        diamond, weth, pool = "0x" + "aB" * 20, "0x" + "03" * 20, "0x" + "04" * 32
+        cut_selector = selector("diamondCut((address,uint8,bytes4[])[],address,bytes)")
+        candidate = dict(diamond=diamond, weth=weth, generalHook="0x" + "05" * 20, generalHookV2="0x" + "06" * 20,
+                         basketHook="0x" + "07" * 20, conversionFacet="0x" + "08" * 20)
+        fixture = {"legacyPools": [{"poolId": pool}]}
+        before = dict(phaseWord="0x01", safeNonce=5, conversionFacet=ZERO, poolCreationFee=10,
+                      pools={pool: [pool, [ZERO, weth]]}, hooks={
+                          role: dict(address=candidate[role], rates=[0, 0], basketAllocation=[0, 0, 0, 0],
+                                     generalAllocation=[] if role == "basketHook" else [0, 0, 0],
+                                     pools={pool: dict(registration=[ZERO, weth, 0, ZERO, role == "generalHook"])},
+                                     books={currency: dict(pending=0, liability=0, claims=0) for currency in (ZERO, weth)})
+                          for role in ("generalHook", "generalHookV2", "basketHook")})
+        after = dict(deepcopy(before), phaseWord="0x02", safeNonce=6, poolCreationFee=0,
+                     conversionFacet=candidate["conversionFacet"])
+        cases = {"upgrade-cut": dict(to=diamond.lower(), selector=cut_selector, status="0x1", transactionHash="0x10"),
+                 "upgrade-late-rollback": dict(status="0x0", requiredState=["upgradeHooks"], stateFile="state.json",
+                                               requiredCalls=[dict(to=diamond, selector=cut_selector)])}
+        snapshot = dict(topology=dict(fee=10), upgradeHooks=before)
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            r.save(run / "state.json", dict(before=snapshot, after=snapshot))
+            transition = dict(before=before, after=after, cutTransactionHash="0x10")
+            r.save(run / "combined-upgrade-state.json", transition)
+            self.assertEqual(r.check_upgrade_evidence(run, cases, candidate, fixture), r.sha(r.canonical(transition)))
+            cases["upgrade-late-rollback"]["requiredCalls"][0]["to"] = weth
+            with self.assertRaisesRegex(ValueError, "never reached"):
+                r.check_upgrade_evidence(run, cases, candidate, fixture)
+
     def test_multi_pool_funding_requires_exact_sources_and_custody(self):
         from copy import deepcopy
         from phase_two_runtime import REWARD_SWAPS, ZERO, keccak, validate_reward_funding

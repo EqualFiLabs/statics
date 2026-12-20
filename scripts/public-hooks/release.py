@@ -577,7 +577,8 @@ def check_upgrade_evidence(run, cases, candidate, fixture):
     row = cases["upgrade-late-rollback"]
     require(row["status"] == "0x0" and "upgradeHooks" in row["requiredState"], "upgrade rollback evidence weakened")
     cut = cases["upgrade-cut"]
-    require(row["requiredCalls"] == [{"to": cut["to"], "selector": cut["selector"]}]
+    earlier = [(call["to"].lower(), call["selector"].lower()) for call in row["requiredCalls"]]
+    require(earlier == [(cut["to"].lower(), cut["selector"].lower())]
             and cut["status"] == "0x1" and cut["selector"] == selector("diamondCut((address,uint8,bytes4[])[],address,bytes)"),
             "upgrade rollback never reached the combined cut before the clean retry")
     state = read_inside(run, row["stateFile"])
