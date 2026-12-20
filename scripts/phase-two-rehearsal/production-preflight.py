@@ -195,6 +195,15 @@ def validate_policy(candidate):
     return policy
 
 
+def validate_staged_hook_constructors(candidate):
+    expected = command("cast", "abi-encode", "f(address,address,uint16,uint16,address)",
+                       candidate["bindings"]["poolManager"], candidate["diamond"], "0", "0",
+                       candidate["policy"]["weth"])
+    for role in ("generalHookV2", "basketHook"):
+        args = candidate["contracts"][role]["constructorArgs"]
+        require(args.lower() == expected.lower(), role + " staged constructor arguments drift")
+
+
 def validate_entities(smoke):
     entities = smoke.get("entities")
     require(isinstance(entities, dict) and set(entities) == ENTITY_FIELDS,
@@ -466,6 +475,11 @@ class Preflight:
         require(self.policy["generalHook"].lower() not in
                 {entry["address"].lower() for entry in contracts.values()},
                 "legacy General hook address reused by the release")
+        bindings = c.get("bindings")
+        require(isinstance(bindings, dict), "candidate bindings missing")
+        for key in ("poolManager", "positionManager", "permit2"):
+            address(bindings.get(key), "candidate " + key)
+        validate_staged_hook_constructors(c)
         self.safe_transactions, self.expected_selector_routes = validate_safe(
             c, self.safe_json, self.expected_selector_artifacts)
         require(c.get("smokeSha256") == digest(self.smoke), "smoke JSON digest differs from candidate")
@@ -473,10 +487,6 @@ class Preflight:
         self.conversion_smoke = self.smoke.get("conversion")
         require(isinstance(self.conversion_smoke, dict), "missing USDG round-trip smoke")
         self.lifecycle_step = 0
-        bindings = c.get("bindings")
-        require(isinstance(bindings, dict), "candidate bindings missing")
-        for key in ("poolManager", "positionManager", "permit2"):
-            address(bindings.get(key), "candidate " + key)
         require(self.rpc("eth_chainId", []) == hex(4663), "wrong preflight chain")
         self.rpc("anvil_nodeInfo", [])
 

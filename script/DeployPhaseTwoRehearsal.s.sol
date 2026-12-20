@@ -68,7 +68,7 @@ contract DeployPhaseTwoRehearsal is Script, DeployStaticsProtocol {
         StaticsProtocolParts memory parts = _deployPhaseTwoProtocolParts(_deployPhaseOneProtocolParts());
         if (withConversion) parts.basketConversion = _deployConversion(c, pool);
         c.generalHook = legacyHook;
-        c.generalHookV2 = DeployGeneralHookV2.deployFromLegacy(c.diamond, pool, legacyHook, FOUNDRY_CREATE2_DEPLOYER);
+        c.generalHookV2 = DeployGeneralHookV2.deployStaged(c.diamond, pool, legacyHook, FOUNDRY_CREATE2_DEPLOYER);
         (c.basketHook, c.basketTokenFactory) = DeployBasketConversion.deployBasketLiquidity(
             c.diamond, pool, IStaticsSwapFeeHook(legacyHook).weth(), FOUNDRY_CREATE2_DEPLOYER
         );

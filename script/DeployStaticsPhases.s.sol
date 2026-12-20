@@ -322,7 +322,7 @@ contract DeployStaticsPhases is DeployCoreBootstrap, RobinhoodDeploymentConfig {
         (deployment.parts.basketConversion, deployment.conversion) =
             DeployBasketConversion.deploy(config.diamond, manager, create2Deployer);
         deployment.generalHookV2 =
-            DeployGeneralHookV2.deployFromLegacy(config.diamond, manager, config.swapFeeHook, create2Deployer);
+            DeployGeneralHookV2.deployStaged(config.diamond, manager, config.swapFeeHook, create2Deployer);
         (deployment.basketHook, deployment.basketTokenFactory) = DeployBasketConversion.deployBasketLiquidity(
             config.diamond, manager, StaticsSwapFeeHook(config.swapFeeHook).weth(), create2Deployer
         );

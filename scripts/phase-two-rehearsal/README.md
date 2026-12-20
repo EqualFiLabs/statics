@@ -124,9 +124,12 @@ then checks that the cut switches the active General integration to V2. It
 verifies the seeded V2 and Basket settings immediately after the cut and again
 after the smoke lifecycle.
 Every new candidate deployment must be listed with its frozen artifact name,
-deployed address, exact constructor bytes, and deployment transaction hash. Use
-the `generalHookV2` role for `StaticsSwapFeeHookV2` and supply the canonical
-CREATE2 factory transaction that deployed it. The other public-liquidity roles
+deployed address, exact constructor bytes, and deployment transaction hash.
+Both staged hooks use the same constructor arguments in this order:
+`(PoolManager, Diamond, uint16(0), uint16(0), WETH)`. The initializer copies
+current V1 fee policy during the cut. Use the `generalHookV2` role for
+`StaticsSwapFeeHookV2` and supply the canonical CREATE2 factory transaction
+that deployed it. The other public-liquidity roles
 are `basketHook`, `basketTokenFactory`, `manager`, and `initializer`. Facet
 keys may use their artifact names.
 

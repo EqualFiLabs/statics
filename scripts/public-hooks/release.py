@@ -224,9 +224,9 @@ def _check_general_hook_v2(frozen, checked, diamond, legacy):
         raise ValueError("simulated General V2 hook address or permissions drift")
     args = hexbytes(general["constructorArgs"])
     basket_args = hexbytes(basket["constructorArgs"])
-    if (len(args) != 160 or len(basket_args) != 160 or args[:64] != basket_args[:64]
-            or args[128:] != basket_args[128:] or args[32:64] != hexbytes(diamond).rjust(32, b"\0")):
-        raise ValueError("simulated General V2 hook constructor binding drift")
+    if (len(args) != 160 or args != basket_args or any(args[64:128])
+            or args[32:64] != hexbytes(diamond).rjust(32, b"\0")):
+        raise ValueError("simulated General V2 staged constructor arguments drift")
     check_named_immutables(frozen[name], general["immutableValues"], dict(
         poolManager="0x" + args[:32].hex(), staticsDiamond=diamond, weth="0x" + args[128:].hex()))
 

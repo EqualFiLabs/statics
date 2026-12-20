@@ -14,13 +14,13 @@ library DeployGeneralHookV2 {
 
     error HookAddressMismatch(address expected, address actual);
 
-    function deployFromLegacy(address diamond, IPoolManager manager, address legacy, address create2Deployer)
+    /// @dev The release initializer copies the live V1 policy at activation.
+    function deployStaged(address diamond, IPoolManager manager, address legacy, address create2Deployer)
         internal
         returns (address)
     {
         IStaticsSwapFeeHook legacyHook = IStaticsSwapFeeHook(legacy);
-        (uint16 inputFeePips, uint16 outputFeePips) = legacyHook.defaultFeeRate();
-        return deploy(diamond, manager, inputFeePips, outputFeePips, legacyHook.weth(), create2Deployer);
+        return deploy(diamond, manager, 0, 0, legacyHook.weth(), create2Deployer);
     }
 
     function deploy(

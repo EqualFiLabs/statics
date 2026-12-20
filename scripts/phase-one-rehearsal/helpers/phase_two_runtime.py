@@ -394,6 +394,9 @@ class Rehearsal:
                 and self.scalar(general, "poolManager()(address)").lower() == self.pool_manager.lower()
                 and self.scalar(general, "weth()(address)").lower() == self.weth.lower(),
                 "General V2 hook binding drift")
+        for role in ("generalHookV2", "basketHook"):
+            rate = self.call(self.candidate[role], "defaultFeeRate()(uint16,uint16)")
+            require(list(map(int, rate)) == [0, 0], role + " staged fee rate drift")
         factory = self.candidate["basketTokenFactory"]
         runtime = bytes.fromhex(self.code(factory)[2:])
         creation_hash = self.scalar(factory, "tokenCreationCodeHash()(bytes32)").lower()

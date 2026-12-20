@@ -337,6 +337,15 @@ class PreDeploymentGateTest(unittest.TestCase):
         general["immutableValues"]["2"] = "0x" + "00" * 32
         with self.assertRaisesRegex(ValueError, "immutable binding differs"):
             r._check_general_hook_v2(frozen, checked, diamond, legacy)
+        general["immutableValues"]["2"] = "0x" + weth[2:].zfill(64)
+        seeded = subprocess.check_output(["cast", "abi-encode", "f(address,address,uint16,uint16,address)",
+                                          manager, diamond, "1", "0", weth], text=True).strip()
+        general["constructorArgs"] = seeded
+        with self.assertRaisesRegex(ValueError, "staged constructor arguments drift"):
+            r._check_general_hook_v2(frozen, checked, diamond, legacy)
+        checked["StaticsBasketHook"]["constructorArgs"] = seeded
+        with self.assertRaisesRegex(ValueError, "staged constructor arguments drift"):
+            r._check_general_hook_v2(frozen, checked, diamond, legacy)
 
     def test_relative_compiler_path_executes_and_hashes_same_absolute_file(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:

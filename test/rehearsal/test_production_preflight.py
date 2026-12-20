@@ -191,6 +191,29 @@ class ProductionPreflightInputTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.validate_policy(changed)
 
+    def test_staged_hook_constructors_bind_roles_and_zero_fees(self):
+        weth = self.candidate["policy"]["weth"]
+        signature = "f(address,address,uint16,uint16,address)"
+        args = p.command("cast", "abi-encode", signature, self.pool_manager, self.diamond, "0", "0", weth)
+        roles = ("generalHookV2", "basketHook")
+        for role in roles:
+            self.candidate["contracts"][role]["constructorArgs"] = args
+        p.validate_staged_hook_constructors(self.candidate)
+        for role in roles:
+            for manager, diamond, in_fee, out_fee, wrapped in (
+                (self.manager, self.diamond, "0", "0", weth),
+                (self.pool_manager, self.initializer, "0", "0", weth),
+                (self.pool_manager, self.diamond, "1", "0", weth),
+                (self.pool_manager, self.diamond, "0", "1", weth),
+                (self.pool_manager, self.diamond, "0", "0", self.basket_token),
+            ):
+                with self.subTest(role=role, manager=manager, diamond=diamond, in_fee=in_fee, out_fee=out_fee, weth=wrapped):
+                    self.candidate["contracts"][role]["constructorArgs"] = p.command(
+                        "cast", "abi-encode", signature, manager, diamond, in_fee, out_fee, wrapped)
+                    with self.assertRaisesRegex(ValueError, role + " staged constructor arguments drift"):
+                        p.validate_staged_hook_constructors(self.candidate)
+            self.candidate["contracts"][role]["constructorArgs"] = args
+
     def test_phase_two_switches_general_integration_and_copies_policy(self):
         self.assertNotIn("generalHook", p.ROLES)
         self.assertEqual(p.ROLES["generalHookV2"], "StaticsSwapFeeHookV2")
