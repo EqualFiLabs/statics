@@ -82,7 +82,11 @@ runtime fits EIP-170, deployment initcode fits EIP-3860 including constructor
 arguments, and the token factory embeds the exact IPFS-bearing restricted-token
 creation code.
 
-The same command runs the pinned Forge fork tests and validates the mandatory Cast/Anvil Phase 2 and later Morpho rehearsals. It captures the simulated
+The same command runs the pinned Forge fork tests and validates the mandatory
+Cast/Anvil Phase 2 and later Morpho rehearsals. The Forge tests compare all six
+V1 pools across the cut and fund historical WETH liabilities from V1. They also
+interleave V1 and V2 swaps, settle rewards and POL, and exit managed LP legs on
+both generations. The command captures the simulated
 deployments, exact constructor arguments and initcode hashes, runtime bytes and
 immutable substitutions, the token creation code embedded in the factory runtime, all 50 facet
 destinations and 353 selectors, and the simulated Safe transaction. It compares this evidence with
@@ -97,12 +101,13 @@ stale copies of the rehearsal from other workspace compiler profiles.
 
 The Cast/Anvil run starts at the original pre-upgrade Diamond fixture and uses
 real Safe owner approvals and `execTransaction` to execute the cut.
-It proves that a late failed call rolls the whole cut and financial state back;
-then checks the actual cut and 50 facets / 353 selectors. The
-same persistent fork opens a legacy stake and LP leg before the cut, creates two
-General pools on V2 and two prepared restricted baskets on the Basket hook,
-plus an independent two-basket market, and exercises
-real liquidity, swaps, wallet lending and claims, distributor transfers, allowance
+It checks that a late failed call rolls back the whole cut and financial state,
+then checks the actual cut and its 50 facets and 353 selectors.
+The same fork opens a stake and LP leg before the cut. It creates a V2 market
+with a V1 market's currencies, LP fee and tick spacing and verifies that each
+PoolId still resolves to its own hook. It also creates two more V2 markets,
+two prepared restricted baskets and an independent two-basket market. It exercises
+liquidity, swaps, wallet lending and claims, distributor transfers, allowance
 checks, budget replay, managed LP exit, rewards, basket retirement and unwind.
 The second basket proves distributor approval applies to tokens created after
 that approval and that revocation applies to both tokens.
@@ -176,7 +181,10 @@ eventual explorer receipts to the release; the live deployment field remains
 1. Deploy the reviewed Phase 1/2 facets, mined General V2 and Basket hooks,
    `StaticsBasketTokenFactory`, a new restricted-aware `StaticsLiquidityManager`,
    and the release initializer, only after explicit deployment
-   authorization. Retain V1. Mine each new hook's salt using its exact creation code,
+   authorization. Retain V1. For the staged cut, both new hooks take the
+   PoolManager, Diamond, zero input rate, zero output rate and V1 WETH address.
+   The initializer copies the live fee policy when the cut executes.
+   Mine each new hook's salt using its exact creation code,
    constructor arguments and deployer. Check the required v4 permission bits,
    Diamond, PoolManager and WETH bindings. Validate live code against the frozen
    artifacts and constructor arguments, verify the token creation code embedded in the factory runtime, and
