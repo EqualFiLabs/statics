@@ -99,8 +99,6 @@ contract GeneralVersionsForkTest is CombinedPhaseTwoForkBase {
         nextBefore = _versionState(next);
         _exitRetiredPositions();
         vm.prank(owner);
-        pools.finalizeGeneralPoolDecommission(legacy);
-        vm.prank(owner);
         vm.expectPartialRevert(ProtocolPoolAdminFacet.PoolDecommissionAlreadyFinalized.selector);
         pools.finalizeGeneralPoolDecommission(legacy);
         assertEq(_versionState(next), nextBefore, "V2 is unchanged by V1 exits and finalization");
@@ -543,8 +541,10 @@ contract GeneralVersionsForkTest is CombinedPhaseTwoForkBase {
         IStaticsRangeGauge.LpLegView memory migrated = GAUGES.lpLeg(migrationPosition, legacy);
         assertTrue(original.tickLower <= before.referenceTick && before.referenceTick < original.tickUpper);
         assertTrue(migrated.tickLower <= before.referenceTick && before.referenceTick < migrated.tickUpper);
-        _exit(position, legacy, legacyManager);
         _exit(migrationPosition, legacy, nextManager);
+        vm.prank(owner);
+        pools.finalizeGeneralPoolDecommission(legacy);
+        _exit(position, legacy, legacyManager);
         // Later snapshots may include other users' positions.
         IStaticsRangeGauge.GaugePoolView memory remaining = GAUGES.gaugePool(legacy);
         assertEq(before.managedLegCount - remaining.managedLegCount, 2);
