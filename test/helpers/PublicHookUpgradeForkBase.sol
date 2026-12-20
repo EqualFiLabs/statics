@@ -13,6 +13,7 @@ import {StaticsDiamond} from "../../src/diamond/StaticsDiamond.sol";
 import {StaticsPublicHookReleaseInit} from "../../src/diamond/StaticsPublicHookReleaseInit.sol";
 import {StaticsLiquidityManager} from "../../src/liquidity/StaticsLiquidityManager.sol";
 import {StaticsSwapFeeHook} from "../../src/liquidity/StaticsSwapFeeHook.sol";
+import {StaticsSwapFeeHookV2} from "../../src/liquidity/StaticsSwapFeeHookV2.sol";
 import {StaticsBasketHook} from "../../src/liquidity/StaticsBasketHook.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
 import {StaticsBasketRewardLedger} from "../../src/tokens/StaticsBasketRewardLedger.sol";
@@ -35,6 +36,7 @@ import {IStaticsPositionFees} from "../../src/interfaces/IStaticsPosition.sol";
 import {IStaticsMarketTape} from "../../src/interfaces/IStaticsMarketTape.sol";
 import {IERC173} from "../../src/interfaces/IERC173.sol";
 import {DeployStaticsProtocol} from "../../script/dollar/DeployStaticsProtocol.s.sol";
+import {DeployGeneralHookV2} from "../../script/libraries/DeployGeneralHookV2.sol";
 import {PrepareStaticsPublicHookUpgrade} from "../../script/PrepareStaticsPublicHookUpgrade.s.sol";
 import {StaticsProtocolParts} from "../../script/libraries/StaticsProtocolPlan.sol";
 import {CanonicalPoolTestBase, CanonicalV4Router} from "./CanonicalPoolTestBase.sol";
@@ -53,6 +55,7 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
     uint256 private constant BLOCK = 88_780_151;
     address internal owner;
     IStaticsProtocolPools internal pools;
+    StaticsSwapFeeHookV2 internal generalHookV2;
     StaticsBasketHook private basketHook;
     string private fixture;
     string internal evidenceOutput;
@@ -80,6 +83,7 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
         (address manager, address hook,) = basketLiquidity.liquidityIntegration();
         poolManager = IPoolManager(manager);
         swapFeeHook = StaticsSwapFeeHook(payable(hook));
+        _assertLegacyHook();
         v4Router = new CanonicalV4Router(poolManager);
         assetA = new MockERC20("Fork A", "FA", 18);
         assetB = new MockERC20("Fork B", "FB", 18);
@@ -115,6 +119,9 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
 
     function _deployStandaloneHooks() private {
         // Deploy against the original Diamond before adding any Phase 2 selectors.
+        generalHookV2 = StaticsSwapFeeHookV2(
+            payable(DeployGeneralHookV2.deploy(DIAMOND, poolManager, 0, 0, swapFeeHook.weth(), address(this)))
+        );
         uint160 flags = Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
             | Hooks.AFTER_SWAP_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG | Hooks.BEFORE_DONATE_FLAG
             | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG
@@ -159,25 +166,30 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
             address(new StaticsLiquidityManager(DIAMOND, old.positionManager(), address(poolManager), old.permit2()));
         parts = new PublicHookCandidateDeployer().deployParts();
         parts.basketConversion = conversionFacet;
-        PrepareStaticsPublicHookUpgrade.Configuration memory config = PrepareStaticsPublicHookUpgrade.Configuration(
-            DIAMOND,
-            address(new StaticsPublicHookReleaseInit()),
-            address(basketHook),
-            address(_localBasketFactory),
-            manager,
-            0,
-            5
-        );
+        PrepareStaticsPublicHookUpgrade.Configuration memory config = PrepareStaticsPublicHookUpgrade.Configuration({
+            diamond: DIAMOND,
+            initializer: address(new StaticsPublicHookReleaseInit()),
+            generalHookV2: address(generalHookV2),
+            basketHook: address(basketHook),
+            basketTokenFactory: address(_localBasketFactory),
+            liquidityManager: manager,
+            basketFee: 0,
+            flashFeeBps: 5
+        });
         PrepareStaticsPublicHookUpgrade builder = new PrepareStaticsPublicHookUpgrade();
         if (conversionFacet == address(0)) {
             (targets,, payloads) = builder.build(config, parts);
         } else {
             (targets,, payloads) = builder.buildCombined(config, parts);
         }
+        assertEq(targets.length, 1);
+        assertEq(payloads.length, 1);
+        assertEq(targets[0], DIAMOND);
         string memory safeJson = builder.buildSafeJson(config, parts);
         assertEq(vm.parseJsonAddress(safeJson, ".transactions[0].to"), DIAMOND);
         assertEq(vm.parseJsonBytes(safeJson, ".transactions[0].data"), payloads[0]);
         if (bytes(evidenceOutput).length != 0) vm.writeJson(safeJson, evidenceOutput, ".safeTransactionBuilder");
+        _record("StaticsSwapFeeHookV2", address(generalHookV2), hookArgs, type(StaticsSwapFeeHookV2).creationCode);
         _record("StaticsBasketHook", address(basketHook), hookArgs, type(StaticsBasketHook).creationCode);
         _record(
             "StaticsBasketTokenFactory",
@@ -203,6 +215,7 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
     }
 
     function _assertUpgrade(StaticsProtocolParts memory parts, address manager) internal view {
+        _assertLegacyHook();
         IDiamondCut.FacetCut[] memory expected = StaticsProtocolPlan.cumulative(parts, 2);
         for (uint256 i; i < expected.length; ++i) {
             for (uint256 j; j < expected[i].functionSelectors.length; ++j) {
@@ -213,13 +226,37 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
         }
         (address installed,) = basketLiquidity.liquidityManager();
         assertEq(installed, manager);
+        (address installedPoolManager, address general, bool integrationInstalled) =
+            basketLiquidity.liquidityIntegration();
+        assertTrue(integrationInstalled);
+        assertEq(installedPoolManager, address(poolManager));
+        assertEq(general, address(generalHookV2));
+        assertNotEq(general, address(swapFeeHook));
+        assertEq(generalHookV2.staticsDiamond(), DIAMOND);
+        assertEq(address(generalHookV2.poolManager()), address(poolManager));
+        assertEq(generalHookV2.weth(), swapFeeHook.weth());
+        (uint16 legacyInput, uint16 legacyOutput) = swapFeeHook.defaultFeeRate();
+        (uint16 newInput, uint16 newOutput) = generalHookV2.defaultFeeRate();
+        assertEq(newInput, legacyInput);
+        assertEq(newOutput, legacyOutput);
+        assertEq(
+            keccak256(abi.encode(generalHookV2.generalFeeAllocation())),
+            keccak256(abi.encode(swapFeeHook.generalFeeAllocation()))
+        );
         assertEq(pools.poolCreationFee(), 0);
         assertEq(IERC173(DIAMOND).owner(), owner);
         (address b, address f) = IStaticsPublicHookPolicy(DIAMOND).basketHookConfiguration();
         assertEq(b, address(basketHook));
         assertEq(f, address(_localBasketFactory));
+        assertNotEq(general, b);
+        assertEq(IDiamondLoupe(DIAMOND).facetAddress(StaticsPublicHookReleaseInit.initialize.selector), address(0));
         assertEq(IDiamondLoupe(DIAMOND).facetAddress(bytes4(keccak256("weth()"))), address(0));
         assertEq(IDiamondLoupe(DIAMOND).facetAddress(bytes4(keccak256("morpho()"))), address(0));
+    }
+
+    function _assertLegacyHook() private view {
+        assertEq(address(swapFeeHook), vm.parseJsonAddress(fixture, ".legacyHook"));
+        assertEq(address(swapFeeHook).codehash, vm.parseJsonBytes32(fixture, ".legacyHookRuntimeCodeHash"));
     }
 
     struct LegacyPosition {
@@ -291,32 +328,38 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
             keccak256(abi.encode(swapFeeHook.claimLiability(key.currency0), swapFeeHook.claimLiability(key.currency1)));
     }
 
-    function _newGeneralFlow() internal {
+    function _createGeneralMarket(address tokenA, address tokenB, bool activatePol) internal returns (PoolId id) {
+        (uint16 inputFee, uint16 outputFee) = generalHookV2.defaultFeeRate();
         IStaticsProtocolPools.CreatePoolParams memory params = IStaticsProtocolPools.CreatePoolParams(
-            address(0),
-            address(assetA),
+            tokenA,
+            tokenB,
             3_000,
             10,
             1 << 96,
-            IStaticsProtocolPools.PoolSwapFeeRate(2_500, 2_500),
+            IStaticsProtocolPools.PoolSwapFeeRate(inputFee, outputFee),
             owner,
-            false,
+            activatePol,
             0,
             type(uint256).max
         );
+        IStaticsProtocolPools.GeneralPoolQuote memory quote = pools.quotePool(params);
+        assertEq(address(quote.key.hooks), address(generalHookV2));
         vm.prank(alice);
         vm.expectRevert();
-        pools.createPool(params, "");
+        pools.createPool{value: quote.totalNativeFee}(params, "");
+        vm.deal(owner, owner.balance + quote.totalNativeFee);
         vm.prank(owner);
-        PoolId id = pools.createPool(params, "");
+        id = pools.createPool{value: quote.totalNativeFee}(params, "");
+        assertEq(PoolId.unwrap(id), PoolId.unwrap(quote.poolId));
+        assertEq(address(pools.protocolPool(id).key.hooks), address(generalHookV2));
+        assertFalse(swapFeeHook.poolRegistration(id).registered);
+        assertTrue(generalHookV2.poolRegistration(id).registered);
+        assertEq(generalHookV2.poolRegistration(id).creator, owner);
+    }
+
+    function _newGeneralFlow() internal {
+        PoolId id = _createGeneralMarket(address(0), address(assetA), false);
         PoolKey memory key = pools.protocolPool(id).key;
-        assertEq(address(key.hooks), address(swapFeeHook));
-        StaticsSwapFeeHook hook = StaticsSwapFeeHook(payable(address(key.hooks)));
-        assertEq(hook.staticsDiamond(), DIAMOND);
-        assertEq(address(hook.poolManager()), address(poolManager));
-        assertEq(hook.weth(), swapFeeHook.weth());
-        assertTrue(hook.poolRegistration(id).registered);
-        assertEq(hook.poolRegistration(id).creator, owner);
         assetA.mint(alice, 1 ether);
         vm.prank(alice);
         assetA.approve(address(v4Router), 1 ether);
@@ -372,6 +415,8 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
         vm.serializeUint("dry-run", "forkBlock", BLOCK);
         vm.serializeAddress("dry-run", "diamond", DIAMOND);
         vm.serializeAddress("dry-run", "owner", owner);
+        vm.serializeAddress("dry-run", "legacyGeneralHook", address(swapFeeHook));
+        vm.serializeBytes32("dry-run", "legacyGeneralHookRuntimeKeccak", address(swapFeeHook).codehash);
         string memory result = vm.serializeBool("dry-run", "prepared", true);
         vm.writeJson(result, evidenceOutput);
     }
@@ -412,7 +457,7 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
             assertEq(hook.poolRegistration(poolId).creator, owner);
         }
         IStaticsBasketLiquidity.CanonicalPoolView memory market = basketLiquidity.canonicalPool(id, address(assetA));
-        assertTrue(address(pools.protocolPool(market.poolId).key.hooks) != address(swapFeeHook));
+        assertEq(address(pools.protocolPool(market.poolId).key.hooks), address(basketHook));
         _fundAndApprove(alice, 10 ether, 30 ether);
         uint256[] memory amounts = baskets.quoteMint(id, 1 ether);
         vm.prank(alice);
