@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-export STATICS_REHEARSAL_ARTIFACT_ROOT=${STATICS_REHEARSAL_ARTIFACT_ROOT:-"$SCRIPT_DIR/../../artifacts/phase-two-production-preflight"}
+export STATICS_REHEARSAL_ARTIFACT_ROOT=${STATICS_REHEARSAL_ARTIFACT_ROOT:-"$SCRIPT_DIR/../../artifacts/phase-two-rehearsal/production-preflight"}
 export STATICS_REHEARSAL_RPC_URL=${STATICS_REHEARSAL_RPC_URL:-http://127.0.0.1:18546}
 source "$SCRIPT_DIR/../phase-one-rehearsal/lib/common.sh"
 require_commands anvil cast forge jq git tmux python3

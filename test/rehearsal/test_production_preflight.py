@@ -2,6 +2,7 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -59,6 +60,18 @@ class ProductionPreflightInputTest(unittest.TestCase):
             },
         }
         self.candidate["safeSha256"] = p.digest(self.safe)
+
+    def test_default_helper_output_is_under_a_foundry_write_permission(self):
+        wrapper = SCRIPT.with_name("run-production-preflight.sh")
+        prefix = 'export STATICS_REHEARSAL_ARTIFACT_ROOT=${STATICS_REHEARSAL_ARTIFACT_ROOT:-"$SCRIPT_DIR/'
+        assignment = next(line for line in wrapper.read_text().splitlines() if line.startswith(prefix))
+        directory = (wrapper.parent / assignment.removeprefix(prefix).removesuffix('"}')).resolve()
+        helper = directory / "pinned-block-run/helper.json"
+        config = tomllib.loads((p.ROOT / "foundry.toml").read_text())
+        write_roots = {(p.ROOT / item["path"]).resolve() for item in config["profile"]["default"]["fs_permissions"]
+                       if item["access"] in ("write", "read-write")}
+        self.assertIn("production-preflight", directory.parts)
+        self.assertTrue(any(helper.is_relative_to(root) for root in write_roots))
 
     def test_safe_json_binds_cut_initializer_and_artifacts(self):
         initializer = p.data(
