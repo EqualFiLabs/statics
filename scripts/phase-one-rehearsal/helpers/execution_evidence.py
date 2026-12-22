@@ -134,6 +134,8 @@ def validate_transaction(root, row):
     require(tx["to"].lower() == receipt["to"].lower() == trace["to"].lower(), "outer target mismatch")
     require(tx["from"].lower() == receipt["from"].lower() == trace["from"].lower(), "outer sender mismatch")
     require(tx["input"].lower() == trace["input"].lower(), "outer calldata mismatch")
+    require(int(trace["value"], 16) == int(tx["value"], 16), "outer trace value mismatch")
+    require(int(trace["gasUsed"], 16) == int(receipt["gasUsed"], 16), "outer trace gas mismatch")
     require(bool(trace.get("error")) == (receipt["status"] == "0x0"), "outer trace status mismatch")
     return receipt, trace
 
