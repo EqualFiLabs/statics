@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 IPFS_NAMES = (
+    "StaticsSwapFeeHookV2",
     "StaticsBasketHook", "StaticsBasketTokenFactory", "StaticsBasketToken",
     "StaticsBasketRewardLedgerDeployer", "StaticsBasketRewardLedger",
 )
@@ -162,6 +163,11 @@ def check_dry_run(report, artifacts, destination, commit):
     if (report.get("completed") is not True or report["kind"] != "local-fork-simulation" or report["sourceCommit"] != commit
             or report["chainId"] != 4663 or report["forkBlock"] != 88_780_151):
         raise ValueError("dry run belongs to a different candidate or chain snapshot")
+    fixture = json.loads((ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
+    if (str(report.get("diamond", "")).lower() != fixture["diamond"].lower()
+            or str(report.get("legacyGeneralHook", "")).lower() != fixture["legacyHook"].lower()
+            or report.get("legacyGeneralHookRuntimeKeccak") != fixture["legacyHookRuntimeCodeHash"]):
+        raise ValueError("deployed General V1 hook evidence drift")
     simulated = json_object(report["contracts"])
     required = set(IPFS_NAMES)
     required.update(("StaticsLiquidityManager", "StaticsPublicHookReleaseInit"))
@@ -205,8 +211,24 @@ def check_dry_run(report, artifacts, destination, commit):
         raise ValueError("incomplete Phase 1/2 selector simulation")
     enforce_embedded_token(hexbytes(checked["StaticsBasketTokenFactory"]["runtime"]),
                            hexbytes(frozen["StaticsBasketToken"]["bytecode"]["object"]))
+    _check_general_hook_v2(frozen, checked, report["diamond"], fixture["legacyHook"])
     _check_wallet_reward_deployments(frozen, checked, report["diamond"])
     return {"contracts": checked, "facetCount": len(facet_addresses), "selectorCount": len(selectors)}
+
+
+def _check_general_hook_v2(frozen, checked, diamond, legacy):
+    name = "StaticsSwapFeeHookV2"
+    general, basket = checked[name], checked["StaticsBasketHook"]
+    address = general["address"].lower()
+    if (address in (legacy.lower(), basket["address"].lower()) or int(address, 16) & 0x3fff != 0x10ec):
+        raise ValueError("simulated General V2 hook address or permissions drift")
+    args = hexbytes(general["constructorArgs"])
+    basket_args = hexbytes(basket["constructorArgs"])
+    if (len(args) != 160 or args != basket_args or any(args[64:128])
+            or args[32:64] != hexbytes(diamond).rjust(32, b"\0")):
+        raise ValueError("simulated General V2 staged constructor arguments drift")
+    check_named_immutables(frozen[name], general["immutableValues"], dict(
+        poolManager="0x" + args[:32].hex(), staticsDiamond=diamond, weth="0x" + args[128:].hex()))
 
 
 def _check_wallet_reward_deployments(frozen, checked, diamond):
@@ -279,7 +301,7 @@ def simulate(destination, artifacts, commit):
 
 def check_test_results(results):
     required = {"testPinnedCutPreservesAllSixPoolsAndCreatesConnectedRestrictedBasket()",
-                "testPreUpgradeStakeAndManagedPositionRemainLiveAcrossTheCut()",
+                "testPreUpgradeStakeAndBothManagedPositionsRemainLiveAcrossTheCut()",
                 "testApprovedDistributorTransfersPreserveSettlementAfterUpgrade()"}
     suites = [suite for name, suite in results.items()
               if name == "test/deployment/ImmutablePublicHookUpgradeFork.t.sol:ImmutablePublicHookUpgradeForkTest"]
@@ -474,7 +496,11 @@ def check_rehearsal(destination, commit):
     require(set(later_requirements) == morpho_module.MANDATORY, "later Morpho mandatory case set drift")
     validate_cases(later, later_requirements)
     candidate = json.loads((run / "candidate.json").read_text())
-    for role, name in (("basketHook", "StaticsBasketHook"),
+    require(candidate["generalHook"].lower() == fixture["legacyHook"].lower()
+            and candidate["generalHookV2"].lower() != fixture["legacyHook"].lower(),
+            "pinned rehearsal did not supply a separate General V2 deployment")
+    for role, name in (("generalHookV2", "StaticsSwapFeeHookV2"),
+                       ("basketHook", "StaticsBasketHook"),
                        ("basketTokenFactory", "StaticsBasketTokenFactory"),
                        ("manager", "StaticsLiquidityManager"),
                        ("initializer", "StaticsPublicHookReleaseInit")):
@@ -502,6 +528,7 @@ def freeze(destination, extra_roots=(), extra_names=(), qualification=None):
     destination.mkdir(parents=True, exist_ok=False)
     build = destination / "build"
     roots = ["src/facets", "src/position/PositionNFTFacet.sol", "src/diamond/StaticsInterfaceInit.sol",
+             "src/liquidity/StaticsSwapFeeHookV2.sol",
              "src/liquidity/StaticsBasketHook.sol", "src/liquidity/StaticsBasketTokenFactory.sol",
              "src/liquidity/StaticsBasketRewardLedgerDeployer.sol", "src/tokens/StaticsBasketRewardLedger.sol",
              "src/liquidity/StaticsLiquidityManager.sol", "src/diamond/StaticsPublicHookReleaseInit.sol"]

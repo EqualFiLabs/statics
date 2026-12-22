@@ -20,6 +20,7 @@ class ProductionPreflightInputTest(unittest.TestCase):
         self.facet = "0x" + "55" * 20
         self.basket_hook = "0x" + "77" * 20
         self.general_hook = "0x00000000000000000000000000000000000010ec"
+        self.general_hook_v2 = "0x11110000000000000000000000000000000010ec"
         self.basket_factory = "0x" + "88" * 20
         self.manager = "0x" + "99" * 20
         self.pool_manager = "0x" + "aa" * 20
@@ -50,6 +51,7 @@ class ProductionPreflightInputTest(unittest.TestCase):
             },
             "contracts": {
                 "initializer": {"address": self.initializer, "artifact": "StaticsPublicHookReleaseInit"},
+                "generalHookV2": {"address": self.general_hook_v2, "artifact": "StaticsSwapFeeHookV2"},
                 "basketHook": {"address": self.basket_hook, "artifact": "StaticsBasketHook"},
                 "basketTokenFactory": {"address": self.basket_factory, "artifact": "StaticsBasketTokenFactory"},
                 "manager": {"address": self.manager, "artifact": "StaticsLiquidityManager"},
@@ -60,8 +62,8 @@ class ProductionPreflightInputTest(unittest.TestCase):
 
     def test_safe_json_binds_cut_initializer_and_artifacts(self):
         initializer = p.data(
-            "initialize(address,address,address,uint256,uint256)",
-            self.basket_hook, self.basket_factory, self.manager,
+            "initialize(address,address,address,address,uint256,uint256)",
+            self.general_hook_v2, self.basket_hook, self.basket_factory, self.manager,
             p.EXPECTED_BASKET_FEE, p.EXPECTED_FLASH_FEE_BPS,
         )
         decoded = [json.dumps({"success": True, "errors": [],
@@ -83,10 +85,19 @@ class ProductionPreflightInputTest(unittest.TestCase):
         with patch.object(p, "command", side_effect=wrong_facet), self.assertRaises(ValueError):
             p.validate_safe(self.candidate, self.safe, {"0x12345678": "DifferentFacet"})
 
-        wrong_init = [json.dumps({"success": True, "errors": [],
-                      "data": [[[self.facet, 0, ["0x12345678"]]], self.initializer, "0x01"]})]
-        with patch.object(p, "command", side_effect=wrong_init), self.assertRaises(ValueError):
-            p.validate_safe(self.candidate, self.safe, {"0x12345678": "FacetArtifact"})
+        for bad_init in (
+            "0x01",
+            p.data("initialize(address,address,address,uint256,uint256)",
+                   self.basket_hook, self.basket_factory, self.manager,
+                   p.EXPECTED_BASKET_FEE, p.EXPECTED_FLASH_FEE_BPS),
+            p.data("initialize(address,address,address,address,uint256,uint256)",
+                   self.general_hook, self.basket_hook, self.basket_factory, self.manager,
+                   p.EXPECTED_BASKET_FEE, p.EXPECTED_FLASH_FEE_BPS),
+        ):
+            wrong_init = [json.dumps({"success": True, "errors": [],
+                         "data": [[[self.facet, 0, ["0x12345678"]]], self.initializer, bad_init]})]
+            with patch.object(p, "command", side_effect=wrong_init), self.assertRaisesRegex(ValueError, "calldata drift"):
+                p.validate_safe(self.candidate, self.safe, {"0x12345678": "FacetArtifact"})
 
     def _smoke(self):
         selectors = {**{name: "0x12345678" for name in p.REQUIRED_SMOKE}, **p.REQUIRED_DIAMOND_SMOKE}
@@ -94,7 +105,7 @@ class ProductionPreflightInputTest(unittest.TestCase):
             "generalPoolId": self.general_pool_id,
             "preparationId": self.preparation_id,
             "basketPoolId": self.basket_pool_id,
-            "generalHook": self.general_hook, "basketHook": self.basket_hook,
+            "generalHook": self.general_hook_v2, "basketHook": self.basket_hook,
             "basketId": 7,
             "basketToken": self.basket_token,
         }
@@ -127,6 +138,11 @@ class ProductionPreflightInputTest(unittest.TestCase):
         self.assertEqual(set(actions), p.REQUIRED_SMOKE)
         self.assertEqual(entities["generalPoolId"], self.general_pool_id)
         self.assertEqual(set(view_requirements), p.REQUIRED_SMOKE_VIEWS)
+
+        legacy_smoke = json.loads(json.dumps(smoke))
+        legacy_smoke["entities"]["generalHook"] = self.general_hook
+        with self.assertRaisesRegex(ValueError, "smoke hook addresses differ"):
+            p.validate_smoke(self.candidate, legacy_smoke)
 
         missing = json.loads(json.dumps(smoke))
         missing["safeBatches"].pop()
@@ -175,48 +191,75 @@ class ProductionPreflightInputTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.validate_policy(changed)
 
-    def test_general_hook_is_existing_dependency_and_basket_policy_is_seeded(self):
+    def test_staged_hook_constructors_bind_roles_and_zero_fees(self):
+        weth = self.candidate["policy"]["weth"]
+        signature = "f(address,address,uint16,uint16,address)"
+        args = p.command("cast", "abi-encode", signature, self.pool_manager, self.diamond, "0", "0", weth)
+        roles = ("generalHookV2", "basketHook")
+        for role in roles:
+            self.candidate["contracts"][role]["constructorArgs"] = args
+        p.validate_staged_hook_constructors(self.candidate)
+        for role in roles:
+            for manager, diamond, in_fee, out_fee, wrapped in (
+                (self.manager, self.diamond, "0", "0", weth),
+                (self.pool_manager, self.initializer, "0", "0", weth),
+                (self.pool_manager, self.diamond, "1", "0", weth),
+                (self.pool_manager, self.diamond, "0", "1", weth),
+                (self.pool_manager, self.diamond, "0", "0", self.basket_token),
+            ):
+                with self.subTest(role=role, manager=manager, diamond=diamond, in_fee=in_fee, out_fee=out_fee, weth=wrapped):
+                    self.candidate["contracts"][role]["constructorArgs"] = p.command(
+                        "cast", "abi-encode", signature, manager, diamond, in_fee, out_fee, wrapped)
+                    with self.assertRaisesRegex(ValueError, role + " staged constructor arguments drift"):
+                        p.validate_staged_hook_constructors(self.candidate)
+            self.candidate["contracts"][role]["constructorArgs"] = args
+
+    def test_phase_two_switches_general_integration_and_copies_policy(self):
         self.assertNotIn("generalHook", p.ROLES)
+        self.assertEqual(p.ROLES["generalHookV2"], "StaticsSwapFeeHookV2")
         preflight = p.Preflight.__new__(p.Preflight)
         preflight.candidate = self.candidate
         preflight.policy = self.candidate["policy"]
         policy = preflight.policy
-        calls = []
+        integration_hook = self.general_hook
+        rates = {hook: policy["defaultFeeRate"] for hook in (self.general_hook_v2, self.basket_hook)}
 
         def call(target, signature, *args):
-            calls.append((target, signature))
-            if signature.startswith("basketHookConfiguration"):
-                return [self.basket_hook, self.basket_factory]
             if signature.startswith("liquidityIntegration"):
-                return [self.pool_manager, self.general_hook, True]
+                return [self.pool_manager, integration_hook, True]
             if signature.startswith("defaultFeeRate"):
-                return policy["defaultFeeRate"]
+                return rates[target]
             raise AssertionError(signature)
 
         def scalar(target, signature, *args):
-            calls.append((target, signature))
             if signature.startswith("weth"):
                 return policy["weth"]
             if signature.startswith("basketFeeAllocation"):
+                self.assertEqual(target, self.basket_hook)
                 return policy["basketFeeAllocation"]
             if signature.startswith("generalFeeAllocation"):
-                self.assertEqual(target, self.general_hook)
+                self.assertEqual(target, self.general_hook_v2)
                 return policy["generalFeeAllocation"]
             raise AssertionError(signature)
 
-        with patch.object(preflight, "call", side_effect=call), patch.object(preflight, "scalar", side_effect=scalar):
+        with patch.object(preflight, "call", side_effect=call), patch.object(preflight, "scalar", side_effect=scalar), \
+                patch.object(preflight, "_assert_legacy_policy") as legacy_policy:
+            preflight._assert_pre_cut_policy()
+            with self.assertRaisesRegex(ValueError, "liquidity integration drift"):
+                preflight._assert_copied_policy()
+            integration_hook = self.general_hook_v2
             preflight._assert_copied_policy()
-        self.assertIn((self.general_hook, "generalFeeAllocation()((uint16,uint16,uint16))"), calls)
-        with patch.object(preflight, "call", return_value=[self.general_hook, self.basket_factory]), \
-                self.assertRaises(ValueError):
-            preflight._assert_copied_policy()
+            self.assertEqual(legacy_policy.call_count, 2)
+            rates[self.general_hook_v2] = [0, 0]
+            with self.assertRaisesRegex(ValueError, "General V2 seeded default fee rate drift"):
+                preflight._assert_copied_policy()
 
-    def test_general_smoke_rejects_a_replacement_hook(self):
+    def test_general_smoke_rejects_the_legacy_hook(self):
         preflight = p.Preflight.__new__(p.Preflight)
         preflight.candidate = self.candidate
         preflight.policy = self.candidate["policy"]
-        with patch.object(preflight, "_require_code"), self.assertRaises(ValueError):
-            preflight._assert_hook_binding(self.basket_hook, self.general_pool_id, 2, "general pool")
+        with patch.object(preflight, "_require_code"), self.assertRaisesRegex(ValueError, "generalHookV2"):
+            preflight._assert_hook_binding(self.general_hook, self.general_pool_id, 2, "general pool")
 
     def test_swap_semantics_require_pool_manager_event_for_exact_pool_and_value(self):
         preflight = p.Preflight.__new__(p.Preflight)
@@ -386,9 +429,16 @@ class ProductionPreflightInputTest(unittest.TestCase):
         }
         for index, selector in enumerate(selectors):
             simulated["contracts"][f"facet-{index % 50}"]["selectors"].append(selector)
-        release = {"format": 1, "dryRun": {"checkedSha256": p.digest(simulated)}, "contracts": {}}
+        general = "StaticsSwapFeeHookV2"
+        simulated["contracts"][general] = {"artifact": general}
+        release = {"format": 1, "dryRun": {"checkedSha256": p.digest(simulated)}, "contracts": {general: {}}}
         release["releaseId"] = p.digest(release)
         self.assertEqual(p.validate_release_manifest(release, simulated), selectors)
+        historical = {key: value for key, value in release.items() if key != "releaseId"}
+        historical["contracts"] = {}
+        historical["releaseId"] = p.digest(historical)
+        with self.assertRaisesRegex(ValueError, "General V2 qualification"):
+            p.validate_release_manifest(historical, simulated)
         changed = json.loads(json.dumps(release))
         changed["format"] = 2
         with self.assertRaises(ValueError):

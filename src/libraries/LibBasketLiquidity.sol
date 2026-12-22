@@ -37,6 +37,8 @@ library LibBasketLiquidity {
         mapping(uint256 basketId => mapping(address asset => CanonicalPool pool)) canonicalPools;
         // Reserved to preserve the deployed liquidity-storage layout. Basket identities use LibBasketMarkets.
         mapping(PoolId poolId => PoolAssociation association) poolAssociations;
+        // Pre-source-queue staker claims remain payable from the original General hook.
+        address legacyGeneralHook;
     }
 
     function liquidityStorage() internal pure returns (LiquidityStorage storage ls) {

@@ -2,24 +2,18 @@
 pragma solidity 0.8.33;
 
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
-import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
-import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 
 import {IStaticsBasketLiquidity} from "../../src/interfaces/IStaticsBasketLiquidity.sol";
 import {IStaticsPublicHookPolicy} from "../../src/interfaces/IStaticsPublicHookPolicy.sol";
 import {StaticsLiquidityManager} from "../../src/liquidity/StaticsLiquidityManager.sol";
-import {StaticsSwapFeeHook} from "../../src/liquidity/StaticsSwapFeeHook.sol";
 import {DeployBasketConversion} from "../libraries/DeployBasketConversion.sol";
+import {DeployGeneralHookV2} from "../libraries/DeployGeneralHookV2.sol";
 import {DeployStaticsDollar, StaticsDollarLocalConfig, StaticsDollarStackDeployment} from "./DeployStaticsDollar.s.sol";
 
 /// @notice Complete local-only Statics deployment for browser and integration rehearsals.
 contract DeployLocalStaticsWithLiquidity is DeployStaticsDollar {
-    uint160 private constant REQUIRED_HOOK_FLAGS = Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG
-        | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
-        | Hooks.BEFORE_DONATE_FLAG;
     address private constant FOUNDRY_CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
 
-    error HookAddressMismatch(address expected, address actual);
     error DependencyDeploymentFailed(bytes32 dependency);
 
     function runLocalWithLiquidity() external returns (StaticsDollarStackDeployment memory deployment) {
@@ -61,7 +55,9 @@ contract DeployLocalStaticsWithLiquidity is DeployStaticsDollar {
             "POSITION_MANAGER"
         );
         address stateView = _deployCode("out/StateView.sol/StateView.json", abi.encode(poolManager), "STATE_VIEW");
-        address hook = _deployHook(poolManager, deployment.diamond, deployment.weth);
+        address hook = DeployGeneralHookV2.deploy(
+            deployment.diamond, IPoolManager(poolManager), 25, 25, deployment.weth, FOUNDRY_CREATE2_DEPLOYER
+        );
         StaticsLiquidityManager liquidityManager =
             new StaticsLiquidityManager(deployment.diamond, positionManager, poolManager, permit2);
 
@@ -82,15 +78,6 @@ contract DeployLocalStaticsWithLiquidity is DeployStaticsDollar {
         (address basketHook, address basketFactory) =
             DeployBasketConversion.deployBasketLiquidity(diamond, poolManager, weth, FOUNDRY_CREATE2_DEPLOYER);
         IStaticsPublicHookPolicy(diamond).installBasketHook(basketHook, basketFactory);
-    }
-
-    function _deployHook(address poolManager, address diamond, address weth) private returns (address hook) {
-        bytes memory constructorArgs = abi.encode(IPoolManager(poolManager), diamond, uint16(25), uint16(25), weth);
-        (address expectedHook, bytes32 salt) = HookMiner.find(
-            FOUNDRY_CREATE2_DEPLOYER, REQUIRED_HOOK_FLAGS, type(StaticsSwapFeeHook).creationCode, constructorArgs
-        );
-        hook = address(new StaticsSwapFeeHook{salt: salt}(IPoolManager(poolManager), diamond, 25, 25, weth));
-        if (hook != expectedHook) revert HookAddressMismatch(expectedHook, hook);
     }
 
     function _deployCode(string memory artifact, bytes memory constructorArgs, bytes32 dependency)

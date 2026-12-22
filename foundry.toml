@@ -41,6 +41,7 @@ compilation_restrictions = [
     { paths = "src/liquidity/StaticsBasketConversionRouter.sol", version = "=0.8.33", bytecode_hash = "Ipfs", optimizer_runs = 200 },
     { paths = "src/facets/BasketConversionFacet.sol", version = "=0.8.33", bytecode_hash = "Ipfs", optimizer_runs = 200 },
     # Include metadata in deployed contracts and factory-embedded constructor bytecode.
+    { paths = "src/liquidity/StaticsSwapFeeHookV2.sol", version = "=0.8.33", bytecode_hash = "Ipfs", optimizer_runs = 200 },
     { paths = "src/liquidity/StaticsBasketHook.sol", version = "=0.8.33", bytecode_hash = "Ipfs", optimizer_runs = 200 },
     { paths = "src/liquidity/StaticsBasketTokenFactory.sol", version = "=0.8.33", bytecode_hash = "Ipfs", optimizer_runs = 200 },
     { paths = "src/tokens/StaticsBasketToken.sol", version = "=0.8.33", bytecode_hash = "Ipfs", optimizer_runs = 200 },

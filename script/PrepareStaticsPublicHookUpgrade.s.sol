@@ -2,6 +2,7 @@
 pragma solidity 0.8.33;
 
 import {Script} from "forge-std/Script.sol";
+import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {IDiamondCut} from "../src/interfaces/IDiamondCut.sol";
 import {IDiamondLoupe} from "../src/interfaces/IDiamondLoupe.sol";
 import {IERC173} from "../src/interfaces/IERC173.sol";
@@ -12,6 +13,10 @@ import {IStaticsBasketConversion} from "../src/interfaces/IStaticsBasketConversi
 import {StaticsBasketConversionHook} from "../src/liquidity/StaticsBasketConversionHook.sol";
 import {StaticsBasketConversionZap} from "../src/liquidity/StaticsBasketConversionZap.sol";
 import {StaticsBasketConversionRouter} from "../src/liquidity/StaticsBasketConversionRouter.sol";
+import {IStaticsBasketLiquidity} from "../src/interfaces/IStaticsBasketLiquidity.sol";
+import {IStaticsSwapFeeHook} from "../src/interfaces/IStaticsSwapFeeHook.sol";
+import {StaticsSwapFeeHookV2} from "../src/liquidity/StaticsSwapFeeHookV2.sol";
+import {DeployGeneralHookV2} from "./libraries/DeployGeneralHookV2.sol";
 import {IStaticsLiquidityManager} from "../src/interfaces/IStaticsLiquidityManager.sol";
 
 /// @notice Read-only payload construction. Does not deploy, broadcast, or assume a timelock owner.
@@ -24,6 +29,7 @@ contract PrepareStaticsPublicHookUpgrade is Script {
     struct Configuration {
         address diamond;
         address initializer;
+        address generalHookV2;
         address basketHook;
         address basketTokenFactory;
         address liquidityManager;
@@ -101,6 +107,7 @@ contract PrepareStaticsPublicHookUpgrade is Script {
         if (config.initializer.codehash != keccak256(type(StaticsPublicHookReleaseInit).runtimeCode)) {
             revert InvalidUpgradeContract(config.initializer);
         }
+        _validateGeneralHook(config);
         IDiamondCut.FacetCut[] memory desired = StaticsProtocolPlan.cumulative(parts, 2);
         _enforceRetainedSelectors(config.diamond, desired);
         IDiamondCut.FacetCut[] memory cut = _replacementCut(config.diamond, desired);
@@ -116,6 +123,7 @@ contract PrepareStaticsPublicHookUpgrade is Script {
                 abi.encodeCall(
                     StaticsPublicHookReleaseInit.initialize,
                     (
+                        config.generalHookV2,
                         config.basketHook,
                         config.basketTokenFactory,
                         config.liquidityManager,
@@ -125,6 +133,19 @@ contract PrepareStaticsPublicHookUpgrade is Script {
                 )
             )
         );
+    }
+
+    function _validateGeneralHook(Configuration memory config) private view {
+        (address poolManager, address legacyHook, bool installed) =
+            IStaticsBasketLiquidity(config.diamond).liquidityIntegration();
+        address replacement = config.generalHookV2;
+        StaticsSwapFeeHookV2 hook = StaticsSwapFeeHookV2(payable(replacement));
+        if (
+            !installed || replacement.code.length == 0 || replacement == legacyHook || replacement == config.basketHook
+                || (uint160(replacement) & Hooks.ALL_HOOK_MASK) != DeployGeneralHookV2.REQUIRED_FLAGS
+                || hook.staticsDiamond() != config.diamond || address(hook.poolManager()) != poolManager
+                || hook.weth() != IStaticsSwapFeeHook(legacyHook).weth()
+        ) revert InvalidUpgradeContract(replacement);
     }
 
     function _enforceRetainedSelectors(address diamond, IDiamondCut.FacetCut[] memory desired) private view {

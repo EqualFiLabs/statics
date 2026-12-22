@@ -2,8 +2,6 @@
 pragma solidity 0.8.33;
 
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
-import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
-import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 
 import {
     DeployStaticsDollarBase,
@@ -13,7 +11,7 @@ import {
 } from "./dollar/DeployStaticsDollar.s.sol";
 import {StaticsTimelock} from "../src/governance/StaticsTimelock.sol";
 import {StaticsLiquidityManager} from "../src/liquidity/StaticsLiquidityManager.sol";
-import {StaticsSwapFeeHook} from "../src/liquidity/StaticsSwapFeeHook.sol";
+import {DeployGeneralHookV2} from "./libraries/DeployGeneralHookV2.sol";
 import {RobinhoodDeploymentConfig} from "./RobinhoodDeploymentConfig.sol";
 
 interface IPositionManagerBindings {
@@ -51,11 +49,7 @@ contract DeployStatics is DeployStaticsDollarBase, RobinhoodDeploymentConfig {
     error InvalidV4CodeHash(address target, bytes32 expected, bytes32 actual);
     error InvalidV4Binding(address target, address expected, address actual);
     error InvalidHookFees(uint256 inputFeePips, uint256 outputFeePips);
-    error HookAddressMismatch(address expected, address actual);
 
-    uint160 private constant REQUIRED_HOOK_FLAGS = Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG
-        | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
-        | Hooks.BEFORE_DONATE_FLAG;
     address public constant FOUNDRY_CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
 
     function run() external returns (StaticsDollarStackDeployment memory deployment, StaticsTimelock timelock) {
@@ -185,30 +179,21 @@ contract DeployStatics is DeployStaticsDollarBase, RobinhoodDeploymentConfig {
         _validateV4(config);
         address boundWeth = IPositionManagerBindings(config.positionManager).WETH9();
         if (boundWeth != deployment.weth) revert InvalidV4Binding(config.positionManager, deployment.weth, boundWeth);
-        bytes memory constructorArgs = abi.encode(
-            IPoolManager(config.poolManager),
+        address hook = DeployGeneralHookV2.deploy(
             deployment.diamond,
+            IPoolManager(config.poolManager),
             config.inputFeePips,
             config.outputFeePips,
-            deployment.weth
+            deployment.weth,
+            create2Deployer
         );
-        (address expectedHook, bytes32 salt) =
-            HookMiner.find(create2Deployer, REQUIRED_HOOK_FLAGS, type(StaticsSwapFeeHook).creationCode, constructorArgs);
-        StaticsSwapFeeHook hook = new StaticsSwapFeeHook{salt: salt}(
-            IPoolManager(config.poolManager),
-            deployment.diamond,
-            config.inputFeePips,
-            config.outputFeePips,
-            deployment.weth
-        );
-        if (address(hook) != expectedHook) revert HookAddressMismatch(expectedHook, address(hook));
         StaticsLiquidityManager manager =
             new StaticsLiquidityManager(deployment.diamond, config.positionManager, config.poolManager, config.permit2);
 
         deployment.poolManager = config.poolManager;
         deployment.positionManager = config.positionManager;
         deployment.permit2 = config.permit2;
-        deployment.swapFeeHook = address(hook);
+        deployment.swapFeeHook = hook;
         deployment.liquidityManager = address(manager);
     }
 

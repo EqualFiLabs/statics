@@ -45,7 +45,7 @@ StaticsBasketToken (one address per basket)
 ├── wallet balances and credit locks
 └── one wallet reward ledger for eligibility and per-asset indexes
 
-StaticsBasketHook / StaticsSwapFeeHook
+StaticsBasketHook / StaticsSwapFeeHook (V1) / StaticsSwapFeeHookV2
 ├── bilateral swap fees for Basket / General pools respectively
 ├── claim-backed managed-POL inventory
 └── swap-time STATICS-staker reward classification
@@ -188,7 +188,7 @@ Each initialized pool can accept ordinary liquidity; swaps require funded liquid
 borrow-to-liquidity path. Callers bound execution with token amount caps and
 deadlines.
 
-The Diamond, both public hooks, and the liquidity manager keep independent books:
+The Diamond, each public hook and the liquidity manager keep independent books.
 
 ```text
 StaticsDiamond
@@ -198,7 +198,7 @@ StaticsDiamond
 ├── global per-asset treasury reserves
 └── custody for the configured staking token
 
-StaticsBasketHook / StaticsSwapFeeHook
+StaticsBasketHook / StaticsSwapFeeHook (V1) / StaticsSwapFeeHookV2
 ├── per-pool/per-currency pending POL
 ├── PoolManager claim backing
 └── bilateral fee classification by pool class

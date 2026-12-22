@@ -300,13 +300,52 @@ class PreDeploymentGateTest(unittest.TestCase):
                 r.check_runtime(artifact, bytes.fromhex(bad))
 
     def test_dry_run_requires_same_commit_chain_and_complete_deployments(self):
+        fixture = json.loads((r.ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
         report = {"completed": True, "kind": "local-fork-simulation", "sourceCommit": "candidate", "chainId": 4663,
-                  "forkBlock": 88_780_151, "contracts": {}}
+                  "forkBlock": 88_780_151, "contracts": {}, "diamond": fixture["diamond"],
+                  "legacyGeneralHook": fixture["legacyHook"],
+                  "legacyGeneralHookRuntimeKeccak": fixture["legacyHookRuntimeCodeHash"]}
         for key, value in (("completed", False), ("kind", "live"), ("sourceCommit", "old"), ("chainId", 1), ("forkBlock", 88_780_150)):
             with self.subTest(field=key), self.assertRaises(ValueError):
                 r.check_dry_run({**report, key: value}, {}, Path("unused"), "candidate")
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "missing release deployments"):
             r.check_dry_run(report, {}, Path("unused"), "candidate")
+        wrong_legacy = {**report, "legacyGeneralHookRuntimeKeccak": "0x" + "00" * 32}
+        with self.assertRaisesRegex(ValueError, "deployed General V1 hook evidence drift"):
+            r.check_dry_run(wrong_legacy, {}, Path("unused"), "candidate")
+
+    def test_dry_run_binds_general_v2_to_frozen_constructor_roles(self):
+        name = "StaticsSwapFeeHookV2"
+        manager = "0x" + "aa" * 20
+        diamond = "0x" + "22" * 20
+        weth = "0x" + "ef" * 20
+        legacy = "0x12" + "00" * 17 + "10ec"
+        general_address = "0x34" + "00" * 17 + "10ec"
+        args = subprocess.check_output(["cast", "abi-encode", "f(address,address,uint16,uint16,address)",
+                                        manager, diamond, "0", "0", weth], text=True).strip()
+        frozen = {name: {"immutableNames": {"0": "poolManager", "1": "staticsDiamond", "2": "weth"}}}
+        general = {
+            "address": general_address, "constructorArgs": args,
+            "immutableValues": {str(index): "0x" + value[2:].zfill(64)
+                                for index, value in enumerate((manager, diamond, weth))},
+        }
+        checked = {name: general,
+                   "StaticsBasketHook": {"address": "0x56" + "00" * 17 + "1fec", "constructorArgs": args}}
+        r._check_general_hook_v2(frozen, checked, diamond, legacy)
+        with self.assertRaisesRegex(ValueError, "permissions drift"):
+            r._check_general_hook_v2(frozen, checked, diamond, general_address)
+        general["immutableValues"]["2"] = "0x" + "00" * 32
+        with self.assertRaisesRegex(ValueError, "immutable binding differs"):
+            r._check_general_hook_v2(frozen, checked, diamond, legacy)
+        general["immutableValues"]["2"] = "0x" + weth[2:].zfill(64)
+        seeded = subprocess.check_output(["cast", "abi-encode", "f(address,address,uint16,uint16,address)",
+                                          manager, diamond, "1", "0", weth], text=True).strip()
+        general["constructorArgs"] = seeded
+        with self.assertRaisesRegex(ValueError, "staged constructor arguments drift"):
+            r._check_general_hook_v2(frozen, checked, diamond, legacy)
+        checked["StaticsBasketHook"]["constructorArgs"] = seeded
+        with self.assertRaisesRegex(ValueError, "staged constructor arguments drift"):
+            r._check_general_hook_v2(frozen, checked, diamond, legacy)
 
     def test_relative_compiler_path_executes_and_hashes_same_absolute_file(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
@@ -320,7 +359,7 @@ class PreDeploymentGateTest(unittest.TestCase):
 
     def test_filtered_failed_or_skipped_lifecycle_tests_cannot_pass_gate(self):
         names = ("testPinnedCutPreservesAllSixPoolsAndCreatesConnectedRestrictedBasket()",
-                 "testPreUpgradeStakeAndManagedPositionRemainLiveAcrossTheCut()",
+                 "testPreUpgradeStakeAndBothManagedPositionsRemainLiveAcrossTheCut()",
                  "testApprovedDistributorTransfersPreserveSettlementAfterUpgrade()")
         key = "test/deployment/ImmutablePublicHookUpgradeFork.t.sol:ImmutablePublicHookUpgradeForkTest"
         tests = {name: {"status": "Success"} for name in names}

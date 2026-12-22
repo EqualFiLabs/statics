@@ -19,6 +19,7 @@ from phase_two_runtime import ZERO, abi, command, data, decoded, keccak, selecto
 FORMAT = "statics-phase-two-production-candidate-v4"
 SMOKE_FORMAT = "statics-phase-two-production-smoke-v4"
 ROLES = {
+    "generalHookV2": "StaticsSwapFeeHookV2",
     "basketHook": "StaticsBasketHook",
     "basketTokenFactory": "StaticsBasketTokenFactory",
     "manager": "StaticsLiquidityManager",
@@ -194,6 +195,15 @@ def validate_policy(candidate):
     return policy
 
 
+def validate_staged_hook_constructors(candidate):
+    expected = command("cast", "abi-encode", "f(address,address,uint16,uint16,address)",
+                       candidate["bindings"]["poolManager"], candidate["diamond"], "0", "0",
+                       candidate["policy"]["weth"])
+    for role in ("generalHookV2", "basketHook"):
+        args = candidate["contracts"][role]["constructorArgs"]
+        require(args.lower() == expected.lower(), role + " staged constructor arguments drift")
+
+
 def validate_entities(smoke):
     entities = smoke.get("entities")
     require(isinstance(entities, dict) and set(entities) == ENTITY_FIELDS,
@@ -278,6 +288,10 @@ def validate_release_manifest(release, simulated):
     require(release_id == digest(without_id), "release manifest digest drift")
     require(digest(simulated) == release.get("dryRun", {}).get("checkedSha256"),
             "frozen selector inventory digest drift")
+    general = ROLES["generalHookV2"]
+    require(general in release.get("contracts", {}) and
+            simulated.get("contracts", {}).get(general, {}).get("artifact") == general,
+            "frozen release lacks General V2 qualification")
     return selector_inventory(simulated)
 
 
@@ -298,7 +312,8 @@ def validate_safe(candidate, safe, expected_selectors):
                           "diamondCut((address,uint8,bytes4[])[],address,bytes)", transactions[0]["data"]))
     require(cut[1].lower() == candidate["contracts"]["initializer"]["address"].lower(),
             "cut initializer drift")
-    expected_init = data("initialize(address,address,address,uint256,uint256)",
+    expected_init = data("initialize(address,address,address,address,uint256,uint256)",
+                         candidate["contracts"]["generalHookV2"]["address"],
                          candidate["contracts"]["basketHook"]["address"],
                          candidate["contracts"]["basketTokenFactory"]["address"],
                          candidate["contracts"]["manager"]["address"],
@@ -332,6 +347,9 @@ def validate_smoke(candidate, smoke):
     require("requirements" not in smoke,
             "self-declared smoke requirements are unsupported; use protocol-derived entities")
     entities = validate_entities(smoke)
+    require(entities["generalHook"].lower() == candidate["contracts"]["generalHookV2"]["address"].lower()
+            and entities["basketHook"].lower() == candidate["contracts"]["basketHook"]["address"].lower(),
+            "smoke hook addresses differ from candidate deployments")
     view_requirements = expected_smoke_views(candidate, entities)
     actions = []
     calls_by_case = {}
@@ -454,6 +472,14 @@ class Preflight:
             hex_data(entry.get("constructorArgs"), role + " constructor")
             require(HASH.fullmatch(entry.get("transactionHash", "")), "candidate deployment hash invalid: " + role)
             require(entry.get("artifact") == ROLES.get(role, entry.get("artifact")), "candidate role artifact drift")
+        require(self.policy["generalHook"].lower() not in
+                {entry["address"].lower() for entry in contracts.values()},
+                "legacy General hook address reused by the release")
+        bindings = c.get("bindings")
+        require(isinstance(bindings, dict), "candidate bindings missing")
+        for key in ("poolManager", "positionManager", "permit2"):
+            address(bindings.get(key), "candidate " + key)
+        validate_staged_hook_constructors(c)
         self.safe_transactions, self.expected_selector_routes = validate_safe(
             c, self.safe_json, self.expected_selector_artifacts)
         require(c.get("smokeSha256") == digest(self.smoke), "smoke JSON digest differs from candidate")
@@ -461,10 +487,6 @@ class Preflight:
         self.conversion_smoke = self.smoke.get("conversion")
         require(isinstance(self.conversion_smoke, dict), "missing USDG round-trip smoke")
         self.lifecycle_step = 0
-        bindings = c.get("bindings")
-        require(isinstance(bindings, dict), "candidate bindings missing")
-        for key in ("poolManager", "positionManager", "permit2"):
-            address(bindings.get(key), "candidate " + key)
         require(self.rpc("eth_chainId", []) == hex(4663), "wrong preflight chain")
         self.rpc("anvil_nodeInfo", [])
 
@@ -490,7 +512,10 @@ class Preflight:
             receipt = self.rpc("eth_getTransactionReceipt", [entry["transactionHash"]])
             require(tx is not None and receipt is not None and receipt["status"] == "0x1",
                     "candidate deployment failed: " + role)
-            if role in ("conversionHook", "basketHook") and (tx.get("to") or "").lower() == DEPLOYER:
+            deployed_by_factory = (tx.get("to") or "").lower() == DEPLOYER
+            if role == "generalHookV2":
+                require(deployed_by_factory, "General V2 hook requires the reviewed CREATE2 factory")
+            if deployed_by_factory and role in ("generalHookV2", "conversionHook", "basketHook"):
                 actual = bytes.fromhex(tx["input"][2:])
                 deployer = bytes.fromhex(self.rpc("eth_getCode", [DEPLOYER, receipt["blockNumber"]])[2:])
                 predicted = keccak(b"\xff" + bytes.fromhex(DEPLOYER[2:]) + actual[:32] + keccak(expected_init))[-20:]
@@ -553,7 +578,7 @@ class Preflight:
         c, b = self.candidate, self.candidate["bindings"]
         basket = c["contracts"]["basketTokenFactory"]["address"]
         manager = c["contracts"]["manager"]["address"]
-        for role, flags in (("basketHook", 0x1fec),):
+        for role, flags in (("generalHookV2", 0x10ec), ("basketHook", 0x1fec)):
             hook = c["contracts"][role]["address"]
             require(self.scalar(hook, "staticsDiamond()(address)").lower() == c["diamond"].lower()
                     and self.scalar(hook, "poolManager()(address)").lower() == b["poolManager"].lower()
@@ -574,14 +599,24 @@ class Preflight:
         require(self.scalar(basket, "tokenCreationCodeHash()(bytes32)").lower() == "0x" + keccak(expected).hex(),
                 "token factory creation hash drift")
 
-    def _assert_pre_cut_policy(self):
+    def _assert_general_integration(self, hook):
         integration = self.call(self.candidate["diamond"], "liquidityIntegration()(address,address,bool)")
         require(integration[0].lower() == self.candidate["bindings"]["poolManager"].lower()
-                and integration[1].lower() == self.policy["generalHook"].lower() and integration[2],
-                "pre-cut liquidity integration drift")
+                and integration[1].lower() == hook.lower() and integration[2],
+                "General hook liquidity integration drift")
+
+    def _assert_legacy_policy(self):
         legacy = self.policy["generalHook"]
-        require(self.scalar(legacy, "weth()(address)").lower() == self.policy["weth"].lower(),
-                "deployed General hook WETH drift")
+        fixture = json.loads((ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
+        require(legacy.lower() == fixture["legacyHook"].lower(), "deployed General hook address drift")
+        runtime = hex_data(self.rpc("eth_getCode", [legacy, "latest"]), "deployed General hook code")
+        require("0x" + keccak(bytes.fromhex(runtime[2:])).hex() == fixture["legacyHookRuntimeCodeHash"],
+                "deployed General hook runtime drift")
+        require(self.scalar(legacy, "staticsDiamond()(address)").lower() == self.candidate["diamond"].lower()
+                and self.scalar(legacy, "poolManager()(address)").lower()
+                == self.candidate["bindings"]["poolManager"].lower()
+                and self.scalar(legacy, "weth()(address)").lower() == self.policy["weth"].lower(),
+                "deployed General hook binding drift")
         require(list(map(int, self.call(legacy, "defaultFeeRate()(uint16,uint16)")))
                 == self.policy["defaultFeeRate"], "legacy default fee rate drift")
         require(list(map(int, self.scalar(legacy, "basketFeeAllocation()((uint16,uint16,uint16,uint16))")))
@@ -589,21 +624,23 @@ class Preflight:
         require(list(map(int, self.scalar(legacy, "generalFeeAllocation()((uint16,uint16,uint16))")))
                 == self.policy["generalFeeAllocation"], "legacy general fee allocation drift")
 
+    def _assert_pre_cut_policy(self):
+        self._assert_general_integration(self.policy["generalHook"])
+        self._assert_legacy_policy()
+
     def _assert_copied_policy(self):
-        configuration = self.call(self.candidate["diamond"], "basketHookConfiguration()(address,address)")
-        require(configuration[0].lower() == self.candidate["contracts"]["basketHook"]["address"].lower(),
-                "post-cut Basket hook drift")
-        general = self.policy["generalHook"]
+        general = self.candidate["contracts"]["generalHookV2"]["address"]
+        self._assert_general_integration(general)
         basket = self.candidate["contracts"]["basketHook"]["address"]
-        require(self.scalar(basket, "weth()(address)").lower() == self.policy["weth"].lower(),
-                "Basket hook WETH drift")
-        require(list(map(int, self.call(basket, "defaultFeeRate()(uint16,uint16)")))
-                == self.policy["defaultFeeRate"], "Basket seeded default fee rate drift")
+        for hook, label in ((general, "General V2"), (basket, "Basket")):
+            require(self.scalar(hook, "weth()(address)").lower() == self.policy["weth"].lower(), label + " WETH drift")
+            require(list(map(int, self.call(hook, "defaultFeeRate()(uint16,uint16)")))
+                    == self.policy["defaultFeeRate"], label + " seeded default fee rate drift")
         require(list(map(int, self.scalar(general, "generalFeeAllocation()((uint16,uint16,uint16))")))
-                == self.policy["generalFeeAllocation"], "General allocation drift")
+                == self.policy["generalFeeAllocation"], "General V2 allocation drift")
         require(list(map(int, self.scalar(basket, "basketFeeAllocation()((uint16,uint16,uint16,uint16))")))
                 == self.policy["basketFeeAllocation"], "Basket allocation drift")
-        self._assert_pre_cut_policy()
+        self._assert_legacy_policy()
 
     def _send(self, target, calldata, sender, value=0, case=None, status="0x1", error=None):
         transaction_gas = transaction_limit(self.root, self.rpc)
@@ -813,8 +850,8 @@ class Preflight:
 
     def _assert_hook_binding(self, hook, pool_id, kind, label):
         self._require_code(hook, label)
-        role = "generalHook" if kind == 2 else "basketHook"
-        expected = self.policy["generalHook"] if kind == 2 else self.candidate["contracts"][role]["address"]
+        role = "generalHookV2" if kind == 2 else "basketHook"
+        expected = self.candidate["contracts"][role]["address"]
         require(hook.lower() == expected.lower(),
                 label + " does not use the configured " + role)
         registration = self.scalar(hook,

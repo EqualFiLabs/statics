@@ -150,6 +150,8 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
         vm.serializeAddress(key, "zap", address(zap));
         vm.serializeAddress(key, "router", address(router));
         vm.serializeAddress(key, "poolManager", address(poolManager));
+        vm.serializeAddress(key, "legacyGeneralHook", address(swapFeeHook));
+        vm.serializeAddress(key, "generalHookV2", address(generalHookV2));
         vm.serializeAddress(key, "token", token);
         vm.serializeAddress(key, "quote", USDG);
         vm.serializeAddress(key, "buyer", buyer);
@@ -322,7 +324,7 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
     function _seedGeneralMarket() private {
         PoolKey memory real = _key(AAPL, USDG, address(0), 3000, 60);
         (uint160 livePrice,,,) = poolManager.getSlot0(real.toId());
-        (uint16 input, uint16 outputRate) = swapFeeHook.defaultFeeRate();
+        (uint16 input, uint16 outputRate) = generalHookV2.defaultFeeRate();
         vm.prank(owner);
         PoolId general = pools.createPool(
             IStaticsProtocolPools.CreatePoolParams(
@@ -340,7 +342,7 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
             ""
         );
         generalKey = pools.protocolPool(general).key;
-        assertEq(address(generalKey.hooks), address(swapFeeHook));
+        assertEq(address(generalKey.hooks), address(generalHookV2));
         vm.prank(alice);
         v4Router.modifyLiquidity(generalKey, ModifyLiquidityParams(-887220, 887220, 1e15, bytes32(0)));
     }
@@ -471,7 +473,9 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
                     baskets.vaultBalance(basketId, a),
                     globalRewards.rewardAsset(a),
                     globalRewards.unfundedSwapRewards(a),
-                    globalRewards.treasuryAccrued(a)
+                    globalRewards.treasuryAccrued(a),
+                    poolManager.balanceOf(address(swapFeeHook), Currency.wrap(a).toId()),
+                    poolManager.balanceOf(address(generalHookV2), Currency.wrap(a).toId())
                 )
             );
             for (uint256 j; j < holders.length; ++j) {
@@ -518,7 +522,9 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
         vm.serializeAddress(key, "zap", address(zap));
         vm.serializeAddress(key, "router", address(router));
         vm.serializeAddress(key, "poolManager", address(poolManager));
-        vm.serializeAddress(key, "generalHook", address(swapFeeHook));
+        vm.serializeAddress(key, "generalHook", address(generalKey.hooks));
+        vm.serializeAddress(key, "legacyGeneralHook", address(swapFeeHook));
+        vm.serializeAddress(key, "generalHookV2", address(generalHookV2));
         vm.serializeAddress(key, "basketHook", address(_localBasketHook));
         vm.serializeUint(key, "basketId", basketId);
         vm.serializeUint(key, "stake", stake);

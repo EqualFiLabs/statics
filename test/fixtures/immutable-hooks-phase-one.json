@@ -6,6 +6,7 @@
   "owner": "0x603a8a2f22ac1d61e9c932a4f6fa23170cecb9ff",
   "poolCreationFee": 0,
   "legacyHook": "0x2a8dfc6608dd8cc8dcb385f8876947f181c1d0ec",
+  "legacyHookRuntimeCodeHash": "0x0d8936534fc529c3dea8271e526b8a9eeff4db92b6997d51c77198b8060d0ec3",
   "facets": [
     {
       "address": "0x52fa09822df807fb4296b5bcf38d997cdedca9cb",

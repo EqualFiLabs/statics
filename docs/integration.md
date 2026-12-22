@@ -122,11 +122,16 @@ allowances remain independent and PoolManager settlement restrictions take
 precedence. Approval of a caller alone does not approve the transfer endpoints.
 The basket-admin ERC-165 interface includes the distributor selectors.
 
-Existing and new General pools use the deployed `StaticsSwapFeeHook`; basket
-pools use the separate configured immutable Basket hook. Each hook serves multiple pools. Integrators must identify markets by the complete PoolKey or
-PoolId; a hook address alone does not identify one market. An identical pair,
-native LP fee and tick spacing resolves to the same complete PoolKey and cannot be
-initialized twice. General hook addresses and existing PoolKeys remain unchanged.
+For an existing General pool, read `protocolPool(poolId).key.hooks`. The Phase 2
+upgrade leaves V1 pools on `StaticsSwapFeeHook` and selects
+`StaticsSwapFeeHookV2` for new General pools. The hook returned by
+`liquidityIntegration()` is the current creation default. Basket pools use
+the separate `StaticsBasketHook` returned by `basketHookConfiguration()`.
+
+Cache markets by PoolId or the complete PoolKey. Two pools can share a pair,
+LP fee and tick spacing across different hook generations. Requote any
+unsubmitted General pool creation after the cut. Its hook, PoolId and
+authorization digest change, so relayers need a new creator signature.
 
 The later Morpho configuration registers staked-STATICS markets.
 Users may call Morpho's `supplyCollateral` with the Statics position's Morpho
@@ -148,7 +153,7 @@ signaling only and is not enforced by `transferFrom` or `safeTransferFrom`.
 
 Read effective public hook fee configuration through the Diamond's protocol
 pool views. Use the deployed pool's hook address to inspect claim-backed pending
-fee inventory. `IStaticsSwapFeeHook` describes the General hook and
+fee inventory. `IStaticsSwapFeeHook` covers both General generations and
 `IStaticsBasketHook` describes the Basket-specific pending and settlement results.
 The Basket `pendingFeeDistribution` returns one tuple with five fields. In
 order, they are `basketStaker`, `staticsStaker`, `creator`, `treasury`, and
@@ -509,7 +514,7 @@ launch split: 15% managed POL / 30% eligible BasketToken holders /
               5% creator (fixed) / 20% treasury
 ```
 
-Governance may update the global bilateral default, set or clear PoolId-specific
+Governance may update each hook's bilateral default, set or clear PoolId-specific
 overrides, and update the configurable allocation shares. The combined
 input/output rate is capped at 20,000 pips (200 BPS) and the
 configurable shares always total 9,500 BPS beside the fixed 500-BPS creator
@@ -572,28 +577,30 @@ a new PoolId, so a second creation with the same currencies, native LP fee,
 tick spacing, and Statics hook reverts as a duplicate.
 
 Hook-fee **rate** and fee **allocation** are separate policy dimensions. New
-basket pools inherit the live global default, initially 500 pips input plus 500 pips
+basket pools inherit the Basket hook's default, initially 500 pips input plus 500 pips
 output. A general-pool creator supplies `initialFeeRate`. Each selected leg must be at least 10 pips at transaction execution and the
 combined rate must satisfy `inputFeePips + outputFeePips <= 20_000`. Selecting
 the exact default stores no override, so the pool inherits future default
 changes. Any other selection stores both selected legs as a fixed PoolId override.
 
-The Diamond owner may update the default with
-`setDefaultProtocolPoolFeeRate(feeRate)`, affecting every non-overridden pool
-immediately. It may replace a pool rate with
+The Diamond owner may update the current General default with
+`setDefaultProtocolPoolFeeRate(feeRate)`. To target a particular hook, use
+`setDefaultProtocolPoolFeeRate(hook, feeRate)`. Only pools that inherit that
+hook's rate change immediately. The owner may replace a pool rate with
 `setProtocolPoolFeeRate(poolId, feeRate)` and restore inheritance with
 `clearProtocolPoolFeeRate(poolId)`. Creators have no post-creation rate setter.
-Read the global rate through
+Read the current General hook's default through
 `defaultProtocolPoolFeeRate()` and the effective rate plus `overridden` flag
 through `protocolPoolFeeRate(poolId)`.
 
-Fee allocation starts from two global profiles. The creator share is permanently fixed at 500 BPS and is not
+Fee allocation is independent for each hook. The creator share is permanently fixed at 500 BPS and is not
 part of any governance-mutable structure. Governance configures the remaining
 9,500 BPS through `setBasketFeeAllocation(allocation)` and
 `setGeneralFeeAllocation(allocation)`, readable through `basketFeeAllocation()`
 and `generalFeeAllocation()`. These Basket selectors target the configured Basket
-hook; the General selectors target the existing General hook. Hook-addressed
-overloads configure and read an explicitly selected compatible hook independently.
+hook. The General selectors target V2 after the upgrade. Use hook-addressed
+overloads to read or change V1 settings. A PoolId-specific override still targets
+the hook in the registered key.
 Each stored configurable profile must total
 exactly 9,500 BPS so that the profile plus the fixed 500-BPS creator share sums
 to 10,000 BPS. The initial launch-default profiles are:
