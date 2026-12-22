@@ -107,13 +107,12 @@ depth or gauge-boundary density does not have a universal gas guarantee.
 
 ## Local qualification and release
 
-Run the local conversion tests and real-PoolManager invariant normally. Fork work
-loads the canonical private RPC environment in the same shell. Then run
-`scripts/basket-conversion/run-fork.py`; it checks chain ID, block number and block
-hash before executing the maintained Robinhood strategy suite.
-
-`scripts/basket-conversion/execution.py` exports production-contract fixtures and
-mines user transactions exclusively on fresh loopback Anvil instances. Its full
+Run `scripts/phase-two-rehearsal/run-all.sh` for the complete release gate.
+The conversion strategy suite consumes the post-upgrade block of the local
+Robinhood fork at the reviewed conversion pin. It requires the deployed
+Diamond, Safe, PoolManager and conversion addresses from the combined cut.
+The receipt driver exports scenario setup from that block, applies the setup
+inside an isolated snapshot and mines trades on the same local Anvil. Its
 matrix covers 2, 3, 4, 7 and 16 constituents; hook/zap buys and sells; both AMM
 arbitrage directions; first and repeated execution after 0, 1 and 26 hours. The
 four-asset fixture includes USDG as a zero-hop constituent. Other constituents use
@@ -124,7 +123,7 @@ Arbitrage fixtures use 1e15 full-range secondary liquidity plus a 1e13 gauge leg
 Exports record each underlying PoolId and its active liquidity at preparation.
 Repeated trades use the resulting pool state without restoring its price.
 
-The additional `execution.py --counts 16 --modes buy sell --route-hops 4` gate
+The additional 16-asset four-hop matrix
 measures hook/zap buys and sells, first and repeated, after 26 hours of reward
 history. Each constituent route uses one pinned real hop followed by three
 locally funded ERC-20 bridge hops with distinct bridge tokens. This is a bounded
@@ -140,9 +139,8 @@ unchanged custody, backing, allowances, rewards and pool state, then successful
 retries. One underlying route uses a V2 General pool. Funding its fees
 must preserve the generation-time reward index.
 
-`scripts/basket-conversion/release.py <new-isolated-directory>` runs the original
-Phase 2 freeze, bytecode reproduction and Cast/Anvil rehearsal unchanged, then
-adds the conversion upgrade, strategy and receipt gates. The conversion extension
+A single gate requires bytecode reproduction, combined wallet and pool
+lifecycles, conversion upgrade, strategies and receipt evidence. The conversion extension
 has 51 facets and 359 selectors (50/353 before extension). Every qualified user
 transaction must consume less than 90% of 16,777,216 gas. The gate checks actual
 receipt status, gas, transaction and call-trace binding; exact shared hook identity;

@@ -1,15 +1,39 @@
 # Phase 2 Cast/Anvil rehearsal
 
-Run `scripts/phase-two-rehearsal/run-all.sh` from the repository checkout. The
-runner loads the canonical private RPC configuration, forks the exact historical
-pre-upgrade block pinned by `test/fixtures/immutable-hooks-phase-one.json` by
-default, and writes timestamped artifacts under `artifacts/phase-two-rehearsal`. It sends
-transactions only to a loopback Anvil process. It does not reuse or overwrite
-Phase 1 artifacts. An alternate reviewed state requires both a decimal
-`STATICS_REHEARSAL_FORK_BLOCK` and `STATICS_REHEARSAL_FORK_HASH`. The remote
-header and local Anvil must match that pin.
+Use `scripts/phase-two-rehearsal/run-all.sh [new-evidence-directory]` from a
+clean, committed checkout with submodules. Install the Python dependencies
+listed in the [project README](../../README.md#phase-2-fork-rehearsal).
+The default output is a new directory under `.tooling/basket-conversion`.
+Use an unused directory there if supplying a destination. The runner also
+requires the pinned Foundry toolchain, tmux, jq, bc and the canonical private
+archive RPC configuration. It checks chain 4663 and each block hash upstream
+and locally. The upstream receives reads only.
 
-The run first funds ordinary local actors with real Genesis STATICS and WETH,
+One run checks Robinhood mainnet blocks 88,780,151, 91,275,907 and 142,633,219.
+Each block has a separate local Anvil listener. At each pin the original Safe
+approves and executes the upgrade on the existing Diamond. Foundry deploys
+candidate components locally. Cast handles setup transfers, reads and ABI
+encoding. The Python drivers submit transactions with `eth_sendTransaction`
+to local Anvil and check mined receipts and traces.
+
+The wallet cases branch from the mined post-upgrade state before the first
+ordinary basket launch. Each branch must restore its starting block. They
+create baskets and fund accounts through transactions, including two controlled
+constituent tokens for transfer and payout behavior. At block 88,780,151 the
+wallet setup adds liquidity to the existing QQQ pool using fork-local transfers
+and a PoolManager deposit. The recorded opening depth and added amount keep this
+scenario distinguishable from trading at the unmodified historical depth.
+
+At block 91,275,907 the staged upgrade regression first runs in a snapshot
+and restores Phase 1. The runner then performs the same combined cut used by
+the other pins. Foundry reads the exact post-cut local block for conversion
+strategy tests and matrix setup. Only the supplementary receipt matrix and
+staged upgrade replay import Foundry fixture state changes. Their imports
+reject deployed code changes. The wallet walks, combined cut and main pool
+lifecycle use transaction setup. Only the aggregate release manifest indicates
+that the entire run passed.
+
+The combined cut setup funds ordinary local actors with real Genesis STATICS and WETH,
 deploys Phase 2 candidates with the release compiler profile, and checks their
 runtime and the basket-token creation code embedded in the factory. It then
 executes the combined Safe upgrade with 51 facets and 359 selectors,
@@ -77,12 +101,9 @@ mandatory case passes. `case-evidence.jsonl` ties each named case to its receipt
 transaction, trace, and block; `case-requirements.json` records exact expected
 calldata and error data. Failed runs retain their artifacts for diagnosis. Run
 `python3 -m unittest discover -s test/rehearsal -v` for the offline corruption
-tests. The pre-deployment gate repeats the combined rehearsal on a clean committed
-candidate at the original and recent fixed pins. It checks both mined selector
-inventories against frozen compiler artifacts and requires both combined
-Foundry suites at each pin. Run the full release through
-`scripts/basket-conversion/release.py` for the independent conversion matrix
-and receipt replay as well.
+tests. The gate compares all three selector inventories against the frozen
+compiler artifacts and binds wallet evidence to the cut transaction, the last
+setup block and the original Diamond. The wallet cases have no standalone runner.
 
 Run the real-PoolManager stateful settlement hammer separately:
 
@@ -209,7 +230,7 @@ current-head evidence; only a passing `summary.json` tied to the captured block
 hash and input digests is evidence.
 
 The production preflight requires the conversion hook, zap, router and facet
-as frozen deployment roles and consumes the two checked combined selector
+as frozen deployment roles and consumes all three checked combined selector
 inventories. Use the cut from `PrepareStaticsPublicHookUpgrade.buildCombined`.
 The standalone basket-only Forge simulation remains a separate regression.
 
