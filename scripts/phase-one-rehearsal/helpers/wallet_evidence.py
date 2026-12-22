@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import re
 
-from execution_evidence import read_inside, require, validate_row
+from execution_evidence import read_inside, require, validate_row, validate_view
 
 WALKS = {"walk-11480": 11480, "walk-27738": 27738}
 MODEL_CASES = (*WALKS, "edges", "rounding")
@@ -98,7 +98,7 @@ class _Evidence:
         self.root = root.resolve()
         self.files = {}
 
-    def read(self, name):
+    def _raw(self, name):
         path = (self.root / name).resolve()
         require(path.is_relative_to(self.root), "wallet evidence path escapes the fork run")
         try:
@@ -106,7 +106,13 @@ class _Evidence:
         except OSError as exc:
             raise ValueError("missing wallet evidence: " + name) from exc
         self.files[name] = hashlib.sha256(raw).digest()
-        return json.loads(raw)
+        return raw
+
+    def read(self, name):
+        return json.loads(self._raw(name))
+
+    def rows(self, name):
+        return [json.loads(line) for line in self._raw(name).splitlines()]
 
     def digest(self):
         digest = hashlib.sha256()
@@ -152,9 +158,54 @@ def _count_map(values):
     return Counter(values)
 
 
+def _check_mined(row):
+    receipt, tx, request, trace, block = (row[key] for key in ("receipt", "transaction", "tx", "trace", "block"))
+    status = receipt["status"]
+    require(status in ("0x0", "0x1") and isinstance(receipt["logs"], list), "invalid wallet receipt")
+    tx_hash = _hash(receipt["transactionHash"])
+    require(tx_hash == tx["hash"], "wallet transaction hash mismatch")
+    require(receipt["blockHash"] == tx["blockHash"] == block["hash"]
+            and receipt["blockNumber"] == tx["blockNumber"] == block["number"], "wallet block mismatch")
+    index = _number(receipt["transactionIndex"])
+    require(receipt["transactionIndex"] == tx["transactionIndex"] and index < len(block["transactions"])
+            and block["transactions"][index] == tx_hash, "wallet transaction absent from block")
+    require(_address(request["from"]) == _address(tx["from"]) == _address(receipt["from"])
+            == _address(trace["from"]), "wallet sender mismatch")
+    calldata = _hex(request["data"], r"0x(?:[a-fA-F0-9]{2})*", "wallet calldata").lower()
+    require(calldata == tx["input"].lower() == trace["input"].lower(), "wallet calldata mismatch")
+    require(_number(tx["value"]) == _number(request.get("value", "0x0")), "wallet value mismatch")
+    if receipt["to"] is None:
+        require(request.get("to") is None and tx["to"] is None and trace["type"] == "CREATE"
+                and _address(trace["to"]) == _address(receipt["contractAddress"]), "wallet creation target mismatch")
+    else:
+        require(trace["type"] == "CALL" and _address(request["to"]) == _address(tx["to"])
+                == _address(receipt["to"]) == _address(trace["to"]), "wallet call target mismatch")
+    require(bool(trace.get("error")) == (status == "0x0"), "wallet trace status mismatch")
+
+
+def _check_case_views(evidence, case, summary, diamond, known_blocks):
+    rows = evidence.rows(f"{case}/observed-views.jsonl")
+    require(bool(rows), f"{case} wallet view evidence is empty")
+    selectors = set()
+    start, end = (_block(summary[key]) for key in ("startBlock", "endBlock"))
+    for row in rows:
+        block_hash, height = _hash(row["blockHash"]), _number(row["blockNumber"])
+        selector = _hex(row["selector"], r"0x[0-9a-f]{8}", "wallet view selector")
+        require(row["scenario"] == case and row["status"] == "0x1" and _address(row["to"]) == diamond,
+                f"{case} view does not bind a successful call to the original Diamond")
+        _hex(row["request"]["data"], r"0x[0-9a-f]{8}(?:[a-fA-F0-9]{2})*", "wallet view calldata")
+        _hex(row["result"], r"0x(?:[a-fA-F0-9]{2})*", "wallet view result")
+        require(selector not in selectors, f"{case} duplicate wallet view selector")
+        require(start <= height <= end and known_blocks.setdefault(height, block_hash) == block_hash,
+                f"{case} wallet view block differs from its branch")
+        relative = f"view-blocks/{block_hash}.json"
+        require(row["blockFile"] == relative, f"{case} wallet view block path differs")
+        evidence.read(f"{case}/{relative}")
+        validate_view(evidence.root / case, row)
+        selectors.add(selector)
+
+
 def _model_row(row, receipt, market):
-    require(_address(row["tx"]["from"]) == _address(receipt["from"])
-            and _address(row["tx"]["to"]) == _address(receipt["to"]), "wallet request and receipt differ")
     kind = row["kind"]
     require(isinstance(kind, str) and bool(kind) and kind != "idle-block", "invalid wallet receipt kind")
     target = _address(receipt["to"])
@@ -181,18 +232,8 @@ def _model_row(row, receipt, market):
 
 def _leaf_row(case, row, receipt):
     if case == "assets":
-        require(row["trace"].get("from", "").lower() == _address(receipt["from"])
-                and bool(row["trace"].get("error")) == (receipt["status"] == "0x0"),
-                "asset case trace and receipt differ")
-        if receipt["to"] is not None:
-            require(_address(row["trace"]["to"]) == _address(receipt["to"]), "asset case trace target differs")
         return row["name"]
 
-    tx, block = row["transaction"], row["block"]
-    require(tx["hash"] == receipt["transactionHash"] and tx["blockHash"] == receipt["blockHash"] == block["hash"]
-            and tx["blockNumber"] == receipt["blockNumber"] == block["number"]
-            and tx["to"] == receipt["to"] and _address(tx["from"]) == _address(receipt["from"]),
-            "payout case receipt is not bound to its transaction and block")
     if receipt["status"] == "0x0":
         require(row["before"] == row["after"] and bool(row["before"]), "payout case rollback differs")
     return row["case"]
@@ -205,6 +246,7 @@ def _check_case_rows(evidence, case, summary, market):
     start = _block(summary["startBlock"])
     succeeded, reverted, hashes, launches = Counter(), Counter(), set(), []
     latest = summary["startBlock"]
+    known_blocks = {start: latest["hash"]}
     for sequence, path in enumerate(files, 1):
         row = evidence.read(f"{case}/{path.name}")
         receipt = row["receipt"]
@@ -214,8 +256,9 @@ def _check_case_rows(evidence, case, summary, market):
         require(tx_hash not in hashes and _number(latest["number"]) < height, f"{case} duplicate or unordered receipt")
         hashes.add(tx_hash)
         latest = block
+        known_blocks[height] = block["hash"]
+        _check_mined(row)
         status = receipt["status"]
-        require(status in ("0x0", "0x1") and isinstance(receipt["logs"], list), f"{case} invalid receipt")
         if case in MODEL_CASES:
             require(row["sequence"] == sequence and path.name == f"{sequence:05}.json",
                     f"{case} wallet receipt sequence differs")
@@ -250,6 +293,7 @@ def _check_case_rows(evidence, case, summary, market):
     else:
         require(dict(reverted) == dict.fromkeys(LEAF_REVERTS[case], 1), f"{case} wallet revert partition differs")
         _check_launch(case, launches, summary, market["core"])
+    _check_case_views(evidence, case, summary, market["core"], known_blocks)
 
 
 def _check_launch(case, launches, summary, diamond):
@@ -342,7 +386,9 @@ def _check_wallet_cases(run, candidate, fixture):
     balances = evidence.read("assets/balances.json")
     require(balances["initial"]["basketSupply"] == balances["final"]["basketSupply"] > 0,
             "wallet asset case lost backing share supply")
-    funding = evidence.read("assets/funding.json")
+    funding_row = evidence.read("assets/funding.json")
+    _check_mined(funding_row)
+    funding = funding_row["receipt"]
     require(funding["status"] == "0x1" and _address(funding["to"]) == market["quote"]
             and _block(baseline) < _block(_receipt_block(funding)) < _block(reports["assets"]["endBlock"]),
             "wallet asset case lacks mined quote funding")

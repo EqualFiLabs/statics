@@ -7,7 +7,7 @@ from pathlib import Path
 
 import execution
 
-from .local import impersonated
+from .local import ViewRecorder, impersonated, mined_evidence
 
 UNIT = 10**18
 ZERO_ADDRESS = "0x" + "00" * 20
@@ -85,9 +85,10 @@ class PayoutCases:
         self.wallets = [*self.holders, self.new_holder, self.caller]
         self.transactions = set()
         self.reverted = 0
+        self.views = ViewRecorder(output, core, self.rpc)
 
     def read(self, target, signature, *args):
-        return execution.read(self.url, target, signature, *args)
+        return int(self.views.call(target, execution.calldata(signature, *args)), 16)
 
     def rpc(self, method, params):
         return execution.rpc(self.url, method, params)
@@ -105,8 +106,8 @@ class PayoutCases:
         self.rpc("evm_setNextBlockTimestamp", [timestamp])
         tx_hash = self.rpc("eth_sendTransaction", [request])
         receipt = execution.wait_receipt(self.url, tx_hash)
-        transaction = self.rpc("eth_getTransactionByHash", [tx_hash])
-        block = self.rpc("eth_getBlockByNumber", [receipt["blockNumber"], False])
+        mined = mined_evidence(self.rpc, tx_hash, request, receipt)
+        transaction, block = mined["transaction"], mined["block"]
 
         assert tx_hash not in self.transactions, case
         self.transactions.add(tx_hash)
@@ -114,12 +115,8 @@ class PayoutCases:
         row = {
             "case": case,
             "number": len(self.transactions),
-            "receipt": receipt,
-            "transaction": transaction,
-            "block": {key: block[key] for key in ("hash", "number", "timestamp")},
+            **mined,
         }
-        if status != 1 or revert is not None:
-            row["trace"] = self.rpc("debug_traceTransaction", [tx_hash, {"tracer": "callTracer"}])
         self.write_evidence(row)
 
         assert receipt["transactionHash"] == transaction["hash"] == tx_hash, case

@@ -20,6 +20,23 @@ def header(number):
     return {"number": hex(number), "hash": f"0x{number:064x}"}
 
 
+def mined(number, target, failed=False):
+    block = header(number + 1)
+    tx_hash = f"0x{number:064x}"
+    sender, payload = address(4), "0x12345678"
+    identity = dict(blockHash=block["hash"], blockNumber=block["number"], transactionIndex="0x0",
+                    to=target, **{"from": sender})
+    receipt = dict(identity, transactionHash=tx_hash, status="0x0" if failed else "0x1", logs=[],
+                   contractAddress=address(5) if target is None else None)
+    trace = {"from": sender, "to": target or receipt["contractAddress"], "input": payload,
+             "type": "CREATE" if target is None else "CALL"}
+    if failed:
+        trace.update(error="execution reverted", output="0x12345678")
+    return {"receipt": receipt, "tx": {"from": sender, "to": target, "data": payload}, "trace": trace,
+            "transaction": dict(identity, hash=tx_hash, input=payload, value="0x0"),
+            "block": dict(block, transactions=[tx_hash])}
+
+
 class WalletEvidenceTests(TestCase):
     def setUp(self):
         self.temp = TemporaryDirectory()
@@ -72,28 +89,24 @@ class WalletEvidenceTests(TestCase):
         kinds = ["router-buy", "router-sell", "zap-buy", "zap-sell", "router-buy"]
         for seq, kind in enumerate(kinds, 1):
             to = market[kind.split("-")[0]]
-            block = header(seq + 1)
             failed = seq == len(kinds)
-            receipt = {
-                "transactionHash": f"0x{seq:064x}",
-                "blockNumber": block["number"],
-                "blockHash": block["hash"],
-                "status": "0x0" if failed else "0x1",
-                "from": address(4),
-                "to": to,
-                "logs": [],
-            }
             row = {
                 "sequence": seq,
                 "kind": kind,
-                "receipt": receipt,
-                "tx": {"from": receipt["from"], "to": to},
+                **mined(seq, to, failed),
                 "expected": "ConversionExpired()" if failed else None,
                 "actual": "0x12345678" if failed else "",
             }
-            if failed:
-                row["trace"] = {"error": "execution reverted", "output": row["actual"]}
             (directory / f"{seq:05}.json").write_text(json.dumps(row))
+        block = header(2)
+        self.view = dict(scenario="edges", status="0x1", to=self.core, selector="0x12345678", result="0x00",
+                         request={"to": self.core, "data": "0x12345678"}, blockHash=block["hash"],
+                         blockNumber=block["number"], blockFile=f"view-blocks/{block['hash']}.json")
+        self.view_path = directory / "observed-views.jsonl"
+        self.view_block_path = directory / self.view["blockFile"]
+        self.view_block_path.parent.mkdir()
+        self.view_block_path.write_text(json.dumps(block))
+        self.view_path.write_text(json.dumps(self.view) + "\n")
         return market, {
             "startBlock": header(1),
             "endBlock": header(6),
@@ -113,8 +126,8 @@ class WalletEvidenceTests(TestCase):
         original = json.loads(last.read_text())
         for key, value, message in (
             ("transactionHash", "0x" + "0" * 63 + "1", "duplicate"),
-            ("status", "0x1", "expected revert"),
-            ("blockHash", "0x" + "4" * 64, "end block"),
+            ("status", "0x1", "trace status"),
+            ("blockHash", "0x" + "4" * 64, "block mismatch"),
         ):
             with self.subTest(key=key):
                 row = copy.deepcopy(original)
@@ -127,6 +140,62 @@ class WalletEvidenceTests(TestCase):
         self.assertNotEqual(wallet.digest(), digest)
         with self.assertRaisesRegex(ValueError, "candidate conversion role"):
             evidence._check_case_rows(wallet, "edges", report, market | {"router": address(8)})
+
+    def test_success_trace_binds_calldata_target_status_and_transaction(self):
+        row = mined(1, self.core)
+        evidence._check_mined(row)
+        edits = (
+            ("trace", "input", "0x00", "calldata"),
+            ("trace", "to", address(8), "call target"),
+            ("trace", "error", "execution reverted", "trace status"),
+            ("transaction", "hash", header(9)["hash"], "transaction hash"),
+            ("block", "transactions", [], "absent from block"),
+        )
+        for artifact, key, value, message in edits:
+            with self.subTest(artifact=artifact, key=key):
+                changed = copy.deepcopy(row)
+                changed[artifact][key] = value
+                with self.assertRaisesRegex(ValueError, message):
+                    evidence._check_mined(changed)
+
+    def test_creation_trace_binds_deployed_contract(self):
+        row = mined(1, None)
+        evidence._check_mined(row)
+        row["trace"]["to"] = address(8)
+        with self.assertRaisesRegex(ValueError, "creation target"):
+            evidence._check_mined(row)
+
+    def test_view_result_and_header_contribute_to_digest(self):
+        market, report = self._write_edges()
+        wallet = evidence._Evidence(self.root)
+        evidence._check_case_rows(wallet, "edges", report, market)
+        first = wallet.digest()
+        self.view_path.write_text(json.dumps(self.view | {"result": "0x01"}) + "\n")
+        evidence._check_case_rows(wallet, "edges", report, market)
+        second = wallet.digest()
+        self.assertNotEqual(first, second)
+        self.view_block_path.write_text(self.view_block_path.read_text() + "\n")
+        evidence._check_case_rows(wallet, "edges", report, market)
+        self.assertNotEqual(second, wallet.digest())
+
+    def test_rejects_views_on_other_targets_or_blocks_and_duplicate_selectors(self):
+        market, report = self._write_edges()
+        wallet = evidence._Evidence(self.root)
+        for changes, message in (
+            ({"status": "0x0"}, "successful"),
+            ({"to": address(9)}, "Diamond"),
+            ({"blockHash": header(9)["hash"]}, "block differs"),
+            ({"blockNumber": "0x0"}, "block differs"),
+            ({"request": {"to": self.core, "data": "0x98765432"}}, "calldata mismatch"),
+            ({"result": "0x?"}, "view result"),
+        ):
+            with self.subTest(changes=changes):
+                self.view_path.write_text(json.dumps(self.view | changes) + "\n")
+                with self.assertRaisesRegex(ValueError, message):
+                    evidence._check_case_rows(wallet, "edges", report, market)
+        self.view_path.write_text((json.dumps(self.view) + "\n") * 2)
+        with self.assertRaisesRegex(ValueError, "duplicate wallet view selector"):
+            evidence._check_case_rows(wallet, "edges", report, market)
 
     def test_rejects_missing_receipt_and_inconsistent_action_partition(self):
         market, report = self._write_edges()

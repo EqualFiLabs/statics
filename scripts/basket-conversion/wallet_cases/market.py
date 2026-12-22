@@ -9,6 +9,8 @@ from chain_gas_policy import transaction_limit
 from execution_evidence import require, save
 from phase_two_runtime import BASKET, KEY, LAUNCH, Q96, ZERO, abi, command, data, event_words
 
+from .local import mined_evidence
+
 USDG = "0x5fc5360d0400a0fd4f2af552add042d716f1d168"
 # An externally owned USDG holder at both release pins and the original wallet pin.
 USDG_HOLDER = "0xf70da97812cb96acdf810712aa562db8dfa3dbef"
@@ -40,12 +42,12 @@ def balance(run, token, account):
     return int(run.rpc("eth_call", [request, "latest"]), 16)
 
 
-def fund_quote(run, wallet, amount):
+def fund_quote(run, wallet, amount, *, capture_evidence=False):
     """Fund a test wallet with a real USDG transfer on the guarded loopback fork."""
-    return transfer_from_holder(run, USDG, USDG_HOLDER, wallet, amount)
+    return transfer_from_holder(run, USDG, USDG_HOLDER, wallet, amount, capture_evidence=capture_evidence)
 
 
-def transfer_from_holder(run, token, holder, wallet, amount):
+def transfer_from_holder(run, token, holder, wallet, amount, *, capture_evidence=False):
     require(amount > 0 and wallet.lower() != holder, "invalid fork funding request")
     require(run.rpc("eth_getCode", [holder, "latest"]) == "0x", "fork funding source has code")
     before = balance(run, token, wallet)
@@ -55,8 +57,8 @@ def transfer_from_holder(run, token, holder, wallet, amount):
     run.rpc("anvil_impersonateAccount", [holder])
     try:
         transfer = data("transfer(address,uint256)", wallet, amount)
-        tx_hash = run.rpc("eth_sendTransaction", [dict(
-            to=token, data=transfer, gas=hex(transaction_limit(run.root, run.rpc)), **{"from": holder})])
+        request = {"from": holder, "to": token, "data": transfer, "gas": hex(transaction_limit(run.root, run.rpc))}
+        tx_hash = run.rpc("eth_sendTransaction", [request])
         for _ in range(120):
             receipt = run.rpc("eth_getTransactionReceipt", [tx_hash])
             if receipt is not None:
@@ -66,6 +68,8 @@ def transfer_from_holder(run, token, holder, wallet, amount):
         require(receipt["status"] == "0x1", f"fork funding transaction reverted: {tx_hash}")
         require(balance(run, token, wallet) == before + amount
                 and balance(run, token, holder) == available - amount, "fork funding balances did not reconcile")
+        if capture_evidence:
+            return mined_evidence(run.rpc, tx_hash, request, receipt)
         return receipt
     finally:
         run.rpc("anvil_stopImpersonatingAccount", [holder])
