@@ -93,18 +93,19 @@ abstract contract BasketConversionForkBase is BasketConversionTestBase {
     }
 
     function _verifyForkHeaders(string memory endpoint) private returns (uint256 latestHeight) {
-        string memory routeManifest = vm.readFile(ROUTE_MANIFEST);
-        string memory pin = vm.parseJsonString(routeManifest, ".fork.number");
-        string memory pinned = vm.rpcJson(endpoint, "eth_getBlockByNumber", string.concat('["', pin, '", false]'));
-        assertEq(
-            vm.parseJsonBytes32(pinned, ".hash"),
-            vm.parseJsonBytes32(routeManifest, ".fork.hash"),
-            "underlying route fork hash changed"
-        );
+        uint256 forkBlock = vm.envUint("STATICS_REHEARSAL_FORK_BLOCK");
+        bytes32 forkHash = vm.envBytes32("STATICS_REHEARSAL_FORK_HASH");
+        assertNotEq(forkHash, bytes32(0), "missing rehearsal fork hash");
+        string memory pinned =
+            vm.rpcJson(endpoint, "eth_getBlockByHash", string.concat('["', vm.toString(forkHash), '", false]'));
+        string memory number = vm.parseJsonString(pinned, ".number");
+        assertEq(vm.parseUint(number), forkBlock, "unexpected rehearsal fork block");
+        string memory canonical = vm.rpcJson(endpoint, "eth_getBlockByNumber", string.concat('["', number, '", false]'));
+        assertEq(vm.parseJsonBytes32(canonical, ".hash"), forkHash, "unexpected rehearsal fork hash");
         string memory latest = vm.rpcJson(endpoint, "eth_getBlockByNumber", '["latest", false]');
         assertEq(vm.parseJsonBytes32(latest, ".hash"), postCutBlockHash, "unexpected Anvil tip");
         latestHeight = vm.parseUint(vm.parseJsonString(latest, ".number"));
-        assertGt(latestHeight, vm.parseUint(pin), "fork state predates Safe cut");
+        assertGt(latestHeight, forkBlock, "fork state predates Safe cut");
     }
 
     function _requireLoopback(string memory endpoint) private pure {
@@ -238,7 +239,7 @@ abstract contract BasketConversionForkBase is BasketConversionTestBase {
                 assertEq(
                     PoolId.unwrap(f.routes[i].pools[0].toId()),
                     vm.parseJsonBytes32(config, string.concat(route, ".poolId")),
-                    "underlying PoolKey differs from pinned manifest"
+                    "underlying PoolKey differs from route manifest"
                 );
                 assertGt(PM.getLiquidity(f.routes[i].pools[0].toId()), 0, "missing real underlying liquidity");
             }

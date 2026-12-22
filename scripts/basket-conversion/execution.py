@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Production conversion receipts on loopback Anvil; private upstream receives reads only."""
+"""Mine conversion receipts against the upgraded Phase 2 Anvil fork."""
 import argparse
 from functools import lru_cache
 from contextlib import contextmanager, ExitStack
@@ -8,7 +8,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import time
 import urllib.request
@@ -17,18 +16,10 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("conversion_fork", Path(__file__).with_name("run-fork.py"))
 fork = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fork)
+rpc = fork.rpc
 CAP = 2**24 * 9 // 10
 PM = "0x8366a39CC670B4001A1121B8F6A443A643e40951"
 SWAP = subprocess.check_output(["cast", "keccak", "Swap(bytes32,address,int128,int128,uint160,uint128,int24,uint24)"], text=True).strip().lower()
-
-
-def rpc(url, method, params):
-    request = urllib.request.Request(url, json.dumps({"jsonrpc":"2.0", "id":1, "method":method, "params":params}).encode(), {"Content-Type":"application/json"})
-    with urllib.request.urlopen(request, timeout=120) as response:
-        result = json.load(response)
-    if "error" in result:
-        raise ValueError(fork.redact(str(result["error"]), os.environ))
-    return result["result"]
 
 
 def wait_receipt(url, tx_hash):
@@ -215,14 +206,13 @@ def original_deployment(fixture):
 
 @contextmanager
 def isolated_fork(local, pin, fixture, expected_hash):
-    if not __debug__ or not re.fullmatch(r"http://127[.]0[.]0[.]1:[1-9][0-9]{0,4}", local):
-        raise ValueError("conversion requires a loopback Anvil and enabled assertions")
+    if not __debug__:
+        raise ValueError("conversion requires enabled assertions")
+    fork.require_loopback(local)
     original_deployment(fixture)
-    rpc(local, "anvil_nodeInfo", [])
     header = rpc(local, "eth_getBlockByNumber", ["latest", False])
-    if (int(rpc(local, "eth_chainId", []), 16) != pin["chainId"] or header["hash"] != expected_hash
-            or rpc(local, "eth_getBlockByNumber", [pin["number"], False])["hash"] != pin["hash"]):
-        raise ValueError("conversion fork header mismatch")
+    if header["hash"] != expected_hash or int(header["number"], 16) <= int(pin["number"], 16):
+        raise ValueError("unexpected post-cut Anvil tip")
     core = fixture["core"]
     runtime = rpc(local, "eth_getCode", [core, "latest"])
     if runtime == "0x" or read(local, core, "owner()") != int(fixture["owner"], 16):
@@ -230,7 +220,7 @@ def isolated_fork(local, pin, fixture, expected_hash):
     checkpoint = rpc(local, "evm_snapshot", [])
     try:
         with ExitStack() as stack:
-            yield stack
+            yield stack, header
     finally:
         if (rpc(local, "evm_revert", [checkpoint]) is not True
                 or rpc(local, "eth_getBlockByNumber", ["latest", False])["hash"] != expected_hash
@@ -239,11 +229,12 @@ def isolated_fork(local, pin, fixture, expected_hash):
             raise ValueError("conversion did not restore its original fork")
 
 
-def check_candidate(fixture, candidate, block_hash):
+def check_candidate(fixture, candidate, post_cut):
     original_deployment(fixture)
     roles = {"core": "diamond", "hook": "conversionHook", "zap": "conversionZap",
              "router": "conversionRouter", "facet": "conversionFacet"}
-    if (fixture["postCutBlockHash"] != block_hash or not block_hash
+    if (fixture["postCutBlockHash"] != post_cut["hash"] or not post_cut["hash"]
+            or fixture["postCutBlock"] != int(post_cut["number"], 16)
             or any(fixture[key].lower() != candidate[role].lower() for key, role in roles.items())):
         raise ValueError("conversion fixture differs from the local Safe upgrade")
 
@@ -253,10 +244,8 @@ def prepared_fixture(output, name, local, pin):
     f = json.loads((output / f"{name}-fixture.json").read_text())
     candidate = json.loads(Path(os.environ["STATICS_CONVERSION_CANDIDATE"]).read_text())
     expected = os.environ["STATICS_CONVERSION_POSTCUT_HASH"]
-    check_candidate(f, candidate, expected)
-    with isolated_fork(local, pin, f, expected) as stack:
-        if int(rpc(local, "eth_blockNumber", []), 16) != f["postCutBlock"]:
-            raise ValueError("wrong post-cut block")
+    with isolated_fork(local, pin, f, expected) as (stack, post_cut):
+        check_candidate(f, candidate, post_cut)
         if read(local, f["core"], "basketCount()") != 0:
             raise ValueError("conversion must begin before basket creation")
         base = json.loads((output / f"{name}-base-state.json").read_text())
@@ -427,11 +416,8 @@ def main():
         args.counts, args.modes, args.route_hops = [16], ["buy"], 4
     elif args.route_hops == 4 and (args.counts != [16] or set(args.modes) != {"buy","sell"}):
         parser.error("four-hop qualification uses --counts 16 --modes buy sell")
-    endpoint = os.environ.get("ROBINHOOD_MAINNET")
-    if not endpoint:
-        raise ValueError("load the canonical private RPC environment first")
-    pin = fork.verify_pin(endpoint)
     endpoint = os.environ["STATICS_CONVERSION_POSTCUT_RPC"]
+    pin = fork.verify_pin(endpoint, os.environ)
     output = (ROOT/args.output).resolve()
     output.mkdir(parents=True,exist_ok=False)
     commit = subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()

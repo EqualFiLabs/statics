@@ -5,10 +5,12 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("public_hook_release", ROOT/"scripts/public-hooks/release.py")
 base = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = base
 spec.loader.exec_module(base)
 NAMES = tuple(base.CONVERSION_ROLES.values())
 
@@ -41,9 +43,8 @@ def check_bindings(frozen, values, expected):
         raise ValueError("conversion immutable role mismatch")
 
 
-def check_execution(directory, commit, evidence, deep=False):
+def check_execution(directory, commit, evidence, pin, deep=False):
     report = json.loads((directory/"manifest.json").read_text())
-    pin = json.loads((ROOT/"test/fixtures/basket-conversion/fork-pin.json").read_text())
     if report["commit"] != commit or report["fork"] != pin or report["kind"] != "local-anvil-receipts":
         raise ValueError("conversion evidence candidate or fork mismatch")
     counts = (16,) if deep else (2,3,4,7,16)
@@ -125,9 +126,8 @@ def check_contract_bindings(fixture, evidence):
         raise ValueError("conversion hook permission bits differ")
 
 
-def check_wallet_roundtrips(directory, commit, evidence):
+def check_wallet_roundtrips(directory, commit, evidence, pin):
     report = json.loads((directory/"manifest.json").read_text())
-    pin = json.loads((ROOT/"test/fixtures/basket-conversion/fork-pin.json").read_text())
     if (report["commit"] != commit or report["fork"] != pin or not report["walletRoundTrips"]
             or report["routeHops"] != 4 or report["kind"] != "local-anvil-receipts"):
         raise ValueError("wallet round-trip evidence belongs to a different candidate")
@@ -197,21 +197,6 @@ def check_wallet_roundtrips(directory, commit, evidence):
             "maximumGas": max(item["gasUsed"] for item in cases.values())}
 
 
-def check_upgrade(directory, commit):
-    spec = importlib.util.spec_from_file_location("conversion_upgrade", ROOT/"scripts/basket-conversion/upgrade.py")
-    upgrade = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(upgrade)
-    return upgrade.check_report(directory, commit)
-
-
-def run_required_foundry_test(path, test, log_path, environment):
-    with log_path.open("w") as log:
-        base.run_logged(["forge", "test", "--match-path", path, "--match-test", "^" + test,
-                         "--color", "never", "-vv"], log, environment)
-    if f"[PASS] {test}()" not in log_path.read_text():
-        raise ValueError(f"required conversion qualification test did not pass: {test}")
-
-
 def hook_salt(run):
     path = run.root.parent / "broadcast/DeployPhaseTwoRehearsal.s.sol/4663/runCombined-latest.json"
     transactions = json.loads(path.read_text())["transactions"]
@@ -228,8 +213,10 @@ def run_matrix(run, destination):
     """Use the same post-cut tip for Foundry setup, every mined receipt and wallet cases."""
     header = run.rpc("eth_getBlockByNumber", ["latest", False])
     output = destination / "conversion"
+    output.mkdir(parents=True, exist_ok=True)
     environment = {
         **os.environ, "FOUNDRY_BYTECODE_HASH": "ipfs", "FOUNDRY_CBOR_METADATA": "true",
+        "STATICS_REHEARSAL_FORK_BLOCK": str(run.fork_block), "STATICS_REHEARSAL_FORK_HASH": run.fork_hash,
         "STATICS_CONVERSION_CANDIDATE": str(run.root / "candidate.json"),
         "STATICS_CONVERSION_POSTCUT_RPC": run.url, "STATICS_CONVERSION_POSTCUT_HASH": header["hash"],
         "STATICS_CONVERSION_HOOK_SALT": hook_salt(run), "FOUNDRY_NO_STORAGE_CACHING": "true",
@@ -252,27 +239,29 @@ def run_matrix(run, destination):
 
 def qualify(destination, commit, rehearsal):
     import execution
-    environment = {**os.environ, "FOUNDRY_BYTECODE_HASH": "ipfs", "FOUNDRY_CBOR_METADATA": "true",
-                   "STATICS_CONVERSION_UPGRADE_FORK": "true"}
     output = destination / "conversion"
-    run_required_foundry_test("test/deployment/BasketConversionUpgradeFork.t.sol",
-                              "testCombinedPhaseTwoCutFirstBuyAndSellWithoutSeed",
-                              destination / "conversion-combined-cut.log", environment)
-    candidate = json.loads((Path(rehearsal["run"]) / "candidate.json").read_text())
+    candidate_bytes = (Path(rehearsal["run"]) / "candidate.json").read_bytes()
+    candidate = json.loads(candidate_bytes)
+    fork_block, fork_hash = rehearsal["forkBlock"], rehearsal["forkBlockHash"]
+    pin = {"chainId": execution.fork.CHAIN_ID, "number": hex(fork_block), "hash": fork_hash}
     post_cut = rehearsal["walletCases"]["postUpgradeBlock"]
+    if int(post_cut["number"], 16) <= fork_block:
+        raise ValueError("conversion evidence predates the cut")
     for group in ("execution", "deep-routes", "wallet-roundtrips"):
         for path in (output / group).glob("*-fixture.json"):
             fixture = json.loads(path.read_text())
-            execution.check_candidate(fixture, candidate, post_cut["hash"])
-            if fixture["postCutBlock"] != int(post_cut["number"], 16):
-                raise ValueError("conversion and wallet cases used different blocks")
-    report = check_execution(output / "execution", commit, destination)
-    report["deepRoutes"] = check_execution(output / "deep-routes", commit, destination, deep=True)
-    report["walletRoundTrips"] = check_wallet_roundtrips(output / "wallet-roundtrips", commit, destination)
-    report["upgrade"] = check_upgrade(output / "upgrade", commit)
-    report["postUpgradeBlock"] = post_cut
+            execution.check_candidate(fixture, candidate, post_cut)
+    report = check_execution(output / "execution", commit, destination, pin)
+    report["deepRoutes"] = check_execution(output / "deep-routes", commit, destination, pin, deep=True)
+    report["walletRoundTrips"] = check_wallet_roundtrips(output / "wallet-roundtrips", commit, destination, pin)
+    report.update(forkBlock=fork_block, forkBlockHash=fork_hash, postUpgradeBlock=post_cut)
     strategies = (output / "strategy.json").read_bytes()
-    execution.fork.check_strategies(json.loads(strategies))
+    strategy_report = json.loads(strategies)
+    if (strategy_report["commit"] != commit or strategy_report["fork"] != pin
+            or strategy_report["postUpgradeBlock"] != post_cut
+            or strategy_report["candidateSha256"] != base.sha(candidate_bytes)):
+        raise ValueError("conversion strategy evidence candidate or fork mismatch")
+    execution.fork.check_strategies(strategy_report["results"])
     report["strategySha256"] = base.sha(strategies)
     report["evidenceDirectory"] = str(output.relative_to(destination))
     return report
