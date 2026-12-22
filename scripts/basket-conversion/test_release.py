@@ -173,12 +173,13 @@ class ConversionEvidenceGateTest(unittest.TestCase):
         self.assertNotIn("private-", json.dumps(report))
 
     def test_conversion_trace_matches_transaction_and_receipt(self):
-        transaction = {"from": "0x12AB", "to": "0x34CD", "input": "0xabcdef01"}
-        receipt = {"from": "0x12ab", "to": "0x34cd", "status": "0x1"}
-        trace = {"type": "CALL", **transaction, "calls": [{"error": "execution reverted"}]}
+        transaction = {"from": "0x12AB", "to": "0x34CD", "input": "0xabcdef01", "value": "0xa"}
+        receipt = {"from": "0x12ab", "to": "0x34cd", "status": "0x1", "gasUsed": "0xabcd"}
+        trace = {"type": "CALL", **transaction, "value": "0x000A", "gasUsed": "0x00ABCD",
+                 "calls": [{"error": "execution reverted"}]}
         execution.check_trace_binding(trace, transaction, receipt)
         for changed in ({"type": "DELEGATECALL"}, {"from": "0x1"}, {"to": "0x2"}, {"input": "0x3"},
-                        {"error": "execution reverted"}):
+                        {"error": "execution reverted"}, {"gasUsed": "0xabce"}, {"value": "0xb"}):
             with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "trace is not bound"):
                 execution.check_trace_binding(trace | changed, transaction, receipt)
         for changed in ({"from": "0x1"}, {"to": "0x2"}, {"status": "0x0"}):
@@ -186,6 +187,9 @@ class ConversionEvidenceGateTest(unittest.TestCase):
                 execution.check_trace_binding(trace, transaction, receipt | changed)
         with self.assertRaisesRegex(ValueError, "trace is not bound"):
             execution.check_trace_binding(None, transaction, receipt)
+        for key in ("gasUsed", "value"):
+            with self.subTest(missing=key), self.assertRaisesRegex(ValueError, "trace is not bound"):
+                execution.check_trace_binding({k: v for k, v in trace.items() if k != key}, transaction, receipt)
 
     def test_matrix_retains_one_trace_per_receipt_and_keeps_summaries_small(self):
         fixture = dict(buyer="0x12ab", router="0x34cd", zap="0x56ef", core="0x8901",
@@ -196,12 +200,13 @@ class ConversionEvidenceGateTest(unittest.TestCase):
             if method == "eth_sendTransaction":
                 sent = params[0]
                 tx_hash = hex(len(observed))
-                observed[tx_hash] = {"from": sent["from"], "to": sent["to"], "input": sent["data"]}
+                observed[tx_hash] = {"from": sent["from"], "to": sent["to"], "input": sent["data"], "value": "0x0"}
                 return tx_hash
             if method == "eth_getTransactionByHash":
                 return observed[params[0]]
             if method == "debug_traceTransaction":
-                return {"type": "CALL", **observed[params[0]], "calls": [{"to": fixture["core"], "output": "0x01"}]}
+                return {"type": "CALL", **observed[params[0]], "gasUsed": "0x1234",
+                        "calls": [{"to": fixture["core"], "output": "0x01"}]}
             return True
 
         def receipt(_url, tx_hash):
@@ -225,9 +230,9 @@ class ConversionEvidenceGateTest(unittest.TestCase):
                          list(observed))
 
     def test_wallet_round_trip_retains_one_unflattened_trace_per_receipt(self):
-        transaction = {"from": "0x12ab", "to": "0x34cd", "input": "0xabcdef01"}
+        transaction = {"from": "0x12ab", "to": "0x34cd", "input": "0xabcdef01", "value": "0x0"}
         receipt = {"from": "0x12ab", "to": "0x34cd", "status": "0x1", "gasUsed": "0x1234"}
-        trace = {"type": "CALL", **transaction, "calls": [
+        trace = {"type": "CALL", **transaction, "gasUsed": "0x1234", "calls": [
             {"type": "DELEGATECALL", "to": "0x5678", "input": transaction["input"],
              "calls": [{"type": "CALL", "error": "execution reverted", "output": "0xabcd"}]},
         ]}

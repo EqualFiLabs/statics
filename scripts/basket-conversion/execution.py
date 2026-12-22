@@ -166,6 +166,8 @@ def check_trace_binding(trace, transaction, receipt):
             or receipt["status"] not in ("0x0", "0x1")
             or bool(trace.get("error")) != (receipt["status"] == "0x0")
             or trace.get("input", "").lower() != transaction["input"].lower()
+            or "gasUsed" not in trace or int(trace["gasUsed"], 16) != int(receipt["gasUsed"], 16)
+            or "value" not in trace or int(trace["value"], 16) != int(transaction["value"], 16)
             or any(trace.get(key, "").lower() != transaction[key].lower()
                    or trace.get(key, "").lower() != receipt[key].lower() for key in ("from", "to"))):
         raise ValueError("conversion trace is not bound to its transaction and receipt")
