@@ -109,7 +109,7 @@ depth or gauge-boundary density does not have a universal gas guarantee.
 
 Run `scripts/phase-two-rehearsal/run-all.sh` for the complete release gate.
 The conversion strategy suite consumes the post-upgrade block of the local
-Robinhood fork at the reviewed conversion pin. It requires the deployed
+Robinhood mainnet fork shared with the wallet and pool cases. It requires the deployed
 Diamond, Safe, PoolManager and conversion addresses from the combined cut.
 The receipt driver exports scenario setup from that block, applies the setup
 inside an isolated snapshot and mines trades on the same local Anvil. Its
@@ -129,19 +129,13 @@ history. Each constituent route uses one pinned real hop followed by three
 locally funded ERC-20 bridge hops with distinct bridge tokens. This is a bounded
 maximum-depth execution fixture, not evidence of four-hop live-market liquidity.
 
-`scripts/basket-conversion/upgrade.py` starts from the original Phase 1 Diamond
-fixture upgraded to Phase 2 on the same pin. It mines the conversion batch through
-the actual Safe with ordinary owner hash approvals and delegatecall batching,
-then creates a conversion market and exercises zap buying, router buying,
-wallet-prefunded selling and conversion/AMM arbitrage. Late spend, sell-output
-and profit-bound failures require exact errors, mined receipts and call traces,
-unchanged custody, backing, allowances, rewards and pool state, then successful
-retries. One underlying route uses a V2 General pool. Funding its fees
-must preserve the generation-time reward index.
+The release checks the combined upgrade once through the deployed Safe. A
+separate opt-in historical regression covers the older staged conversion
+installation order at block 91,275,907. It is outside release qualification.
 
 A single gate requires bytecode reproduction, combined wallet and pool
-lifecycles, conversion upgrade, strategies and receipt evidence. The conversion extension
-has 51 facets and 359 selectors (50/353 before extension). Every qualified user
+lifecycles, conversion strategies and receipt evidence. The combined upgrade
+installs 51 facets and 359 selectors. Every qualified user
 transaction must consume less than 90% of 16,777,216 gas. The gate checks actual
 receipt status, gas, transaction and call-trace binding; exact shared hook identity;
 constructor/immutable values and CREATE2 permission bits; metadata and reproduced

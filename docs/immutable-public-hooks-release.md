@@ -66,9 +66,6 @@ analysis, remote formal gates, independent security review, or live qualificatio
 Commit the entire reviewed candidate, then run:
 
 ```sh
-set -a
-. /home/hooftly/.openclaw/workspace/.rpc
-set +a
 scripts/phase-two-rehearsal/run-all.sh .tooling/basket-conversion/REVIEWED_COMMIT
 ```
 
@@ -82,32 +79,24 @@ runtime fits EIP-170, deployment initcode fits EIP-3860 including constructor
 arguments, and the token factory embeds the exact IPFS-bearing restricted-token
 creation code.
 
-The release first runs the original pinned Forge regression against all six
-legacy V1 pools. It preserves the standalone 50-facet, 353-selector simulation,
-including historical WETH funding, interleaved V1 and V2 swaps, reward and POL
-settlement, and managed LP exits. The release retains its exact deployments,
-constructor arguments, initcode, runtime bytes, and simulated Safe transaction
-in `dry-run.json` and `simulated-contracts.json`.
+The release captures the latest Robinhood mainnet block on chain 4663 and
+records its number and hash in `fork.json`. An explicit replay must supply
+both `STATICS_REHEARSAL_FORK_BLOCK` and `STATICS_REHEARSAL_FORK_HASH`.
+A mismatched or partial pair fails before starting Anvil. Historical tests
+that require their own pre-upgrade setup stay opt-in.
 
-The combined cut runs on three isolated Robinhood mainnet snapshots on
-chain 4663. The original pin is block 88,780,151, the conversion pin is
-91,275,907 and the recent pin is 142,633,219. Each pin requires the same
-General-version, reward-source and six wallet cases on the original Diamond.
-The conversion pin also runs the staged upgrade replay and the full conversion
-matrix. The matrix and wallet tests must agree on the hash of the block
-following the combined upgrade and its initial fee configuration.
-
-The persistent rehearsal uses real Safe approvals and `execTransaction` to
-execute the same combined cut at each pin. Before retrying a late-reverting
-batch, it checks that the Diamond, all six legacy registrations, and V1, V2 and
+One local fork uses real Safe approvals and `execTransaction` to upgrade
+the deployed Diamond. Before retrying a late-reverting batch, it checks that the Diamond, all six legacy registrations, and V1, V2 and
 Basket fee policies, PoolManager claim balances and unfunded liabilities match
 their pre-cut state. The clean retry must install 51 facets and 359 selectors and
 preserve the V1 registrations and accounting. The release compares deployed
-runtimes, immutable bindings and selector destinations with the frozen build on
-all three forks. The historical, conversion and recent selector inventories
-must match before production preflight can proceed.
+runtimes, immutable bindings and selector destinations with the frozen build.
+Deployment transactions and the mined basket preparation trace bind hook,
+factory, token and ledger constructors to the installed contracts. The conversion
+matrix and all six wallet cases share the same post-upgrade block. Production
+preflight checks one selector inventory against the final release manifest.
 
-Each Anvil fork opens a stake and LP leg before the cut, then creates a V2
+The rehearsal opens a stake and LP leg before the cut, then creates a V2
 market with a V1 market's currencies, LP fee and tick spacing and checks that the
 two PoolIds retain their original hook bindings. It also exercises two further
 V2 markets, prepared restricted baskets, an independent basket/basket market,
@@ -159,13 +148,13 @@ release leaves these selectors absent and the distributor registry empty until
 configured explicitly.
 
 The [combined runner](../scripts/phase-two-rehearsal/README.md) checks
-upstream and local block hashes and writes ignored evidence for each snapshot.
-A passing release requires the complete set of pins, verified wallet receipts
-and independently reproduced IPFS-bearing bytecode.
+the upstream and local block hashes and writes ignored evidence for the run.
+A passing release requires all mandatory cases, verified wallet and conversion
+receipts and independently reproduced IPFS-bearing bytecode.
 
 The new deployment roots pin Solidity 0.8.33, Cancun, optimizer 200 and IPFS
 metadata, without IR. The isolated release build explicitly uses IPFS for all
-release artifacts, matching the typed dry run's importer profile. For previously
+release artifacts. For previously
 deployed contracts, use the exact release commit and frozen Standard JSON input
 recorded in the release evidence. Rebuilt source can produce
 a different embedded IPFS hash after even an ABI naming or interface-only edit.
@@ -250,9 +239,9 @@ preparation ID, staged token, finalized basket and pool, and nonzero mint
 through the mandatory lifecycle order. Self-declared substitute targets or selectors
 cannot qualify the lifecycle.
 
-This current-head run does not replace the pinned historical qualification. The
-pinned run makes the release reproducible; the current-head run detects production
-state changes and mistakes in the exact deployment, Safe, and launch inputs. Do not
+The release manifest records the block used for qualification. The production
+preflight checks for subsequent state changes and mistakes in the exact
+deployment, Safe and launch inputs. Do not
 submit the Safe transaction unless both have passing evidence. Regenerate the Safe
 and rerun the current-head preflight whenever the candidate deployment or production
 smoke input changes.
