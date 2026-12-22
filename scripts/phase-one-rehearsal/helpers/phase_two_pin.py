@@ -42,6 +42,17 @@ def historical_pin():
     return fixture["block"], fixture["blockHash"]
 
 
+def conversion_pin():
+    fixture = json.loads((ROOT / "test/fixtures/basket-conversion/fork-pin.json").read_text())
+    if fixture["chainId"] != CHAIN_ID:
+        raise ValueError("conversion fork chain mismatch")
+    return int(fixture["number"], 16), fixture["hash"]
+
+
+def release_pins():
+    return {"historical": historical_pin(), "recent": RECENT_PIN, "conversion": conversion_pin()}
+
+
 def fork_pin(environment):
     block = environment.get(BLOCK_ENV)
     block_hash = environment.get(HASH_ENV)

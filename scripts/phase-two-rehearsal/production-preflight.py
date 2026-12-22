@@ -14,7 +14,8 @@ HELPERS = ROOT / "scripts/phase-one-rehearsal/helpers"
 sys.path.insert(0, str(HELPERS))
 from chain_gas_policy import transaction_limit
 from execution_evidence import append, capture, local_rpc, require, save  # noqa: E402
-from phase_two_pin import CANDIDATE_ROLES as ROLES, CONVERSION_SIGNATURES, FACET_COUNT, SELECTOR_COUNT, RECENT_PIN, historical_pin
+from phase_two_pin import CANDIDATE_ROLES as ROLES, CONVERSION_SIGNATURES, FACET_COUNT, SELECTOR_COUNT, historical_pin, release_pins
+from wallet_evidence import validate_wallet_summary
 from phase_two_runtime import ZERO, abi, command, data, decoded, keccak, selector  # noqa: E402
 
 FORMAT = "statics-phase-two-production-candidate-v4"
@@ -275,12 +276,17 @@ def validate_release_manifest(release, simulated, profile="historical"):
     evidence = release.get("rehearsal", {}).get(profile, {})
     require(digest(simulated) == evidence.get("checkedSha256"), "frozen combined selector inventory digest drift")
     foundry = release.get("combinedFoundry", {}).get(profile, {})
-    pin = historical_pin() if profile == "historical" else RECENT_PIN
+    pin = release_pins()[profile]
     require((simulated.get("forkBlock"), simulated.get("forkBlockHash")) == pin
             and (evidence.get("forkBlock"), evidence.get("forkBlockHash")) == pin
             and (foundry.get("forkBlock"), foundry.get("forkBlockHash")) == pin
             and simulated.get("sourceCommit") == evidence.get("sourceCommit") == release.get("commit"),
             "frozen combined qualification pin or source drift")
+    original = json.loads((ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
+    validate_wallet_summary(evidence.get("walletCases", {}), original["diamond"])
+    if profile == "conversion":
+        require(release.get("conversion", {}).get("postUpgradeBlock") == evidence["walletCases"]["postUpgradeBlock"],
+                "conversion and wallets must use the same post-upgrade fork")
     for artifact in ROLES.values():
         require(artifact in release.get("contracts", {})
                 and simulated.get("contracts", {}).get(artifact, {}).get("artifact") == artifact,
@@ -438,11 +444,12 @@ class Preflight:
         c = self.candidate
         historical, _ = load_json(self.release_dir / "combined-contracts-historical.json",
                                   "frozen historical combined selector inventory")
-        recent, _ = load_json(self.release_dir / "combined-contracts-recent.json",
-                              "frozen recent combined selector inventory")
         self.expected_selector_artifacts = validate_release_manifest(self.release, historical)
-        require(self.expected_selector_artifacts == validate_release_manifest(self.release, recent, "recent"),
-                "frozen combined selector routing differs between the two fork pins")
+        for profile in ("recent", "conversion"):
+            inventory, _ = load_json(self.release_dir / f"combined-contracts-{profile}.json",
+                                     f"frozen {profile} combined selector inventory")
+            require(self.expected_selector_artifacts == validate_release_manifest(self.release, inventory, profile),
+                    "frozen combined selector routing differs across fork pins")
         conversion = self.release.get("conversion", {})
         require(conversion.get("facetCount") == FACET_COUNT and conversion.get("selectorCount") == SELECTOR_COUNT,
                 "release evidence does not cover the full conversion receipt matrix")

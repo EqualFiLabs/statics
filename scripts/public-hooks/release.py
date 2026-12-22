@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Pre-deployment gate: freeze and independently reproduce exact release bytecode."""
-import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -16,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HELPERS = ROOT / "scripts/phase-one-rehearsal/helpers"
 sys.path.insert(0, str(HELPERS))
 from phase_two_pin import (BLOCK_ENV, HASH_ENV, CANDIDATE_ROLES, CONVERSION_ROLES, CONVERSION_SIGNATURES,
-                           FACET_COUNT, SELECTOR_COUNT, RECENT_PIN, historical_pin, verify_private_pin)
+                           FACET_COUNT, SELECTOR_COUNT, release_pins, verify_private_pin)
 
 COMBINED_FORK_SUITES = {
     "test/deployment/GeneralVersionsFork.t.sol:GeneralVersionsForkTest": {
@@ -292,7 +291,7 @@ def _check_wallet_reward_deployments(frozen, checked, diamond):
 def simulate(destination, artifacts, commit):
     if not os.environ.get("ROBINHOOD_MAINNET"):
         raise ValueError("load the canonical private RPC environment before running the gate")
-    report_path = ROOT / "artifacts/public-hook-release" / f"{commit}-{os.getpid()}.json"
+    report_path = destination / "fork-regression.json"
     report_path.parent.mkdir(parents=True, exist_ok=True)
     if report_path.exists():
         raise ValueError("dry-run report already exists")
@@ -350,7 +349,7 @@ def check_combined_test_results(results, suite, expected):
 def check_combined_foundry(destination):
     results = {}
     build = destination / "build"
-    for profile, pin in (("historical", historical_pin()), ("recent", RECENT_PIN)):
+    for profile, pin in release_pins().items():
         environment = fork_environment(pin)
         verify_private_pin(pin, environment.get("ROBINHOOD_MAINNET"))
         suites = {}
@@ -648,7 +647,7 @@ def check_rehearsal_run(destination, commit, profile, pin, env, artifact_root):
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     env = {**env, **{BLOCK_ENV: str(pin[0]), HASH_ENV: pin[1]}, "STATICS_REHEARSAL_QUALIFICATION": "true",
-           "STATICS_REHEARSAL_ARTIFACT_ROOT": str(artifact_root)}
+           "STATICS_REHEARSAL_ARTIFACT_ROOT": str(artifact_root), "STATICS_REHEARSAL_RELEASE_DIR": str(destination)}
     rpc_url = env["STATICS_REHEARSAL_RPC_URL"]
     current = artifact_root / "current.env"
     try:
@@ -687,6 +686,9 @@ def check_rehearsal_run(destination, commit, profile, pin, env, artifact_root):
         legacy_weth = local_rpc(rpc_url, "eth_call", [{"to": candidate["generalHook"], "data": selector("weth()")}, "latest"])
         require(len(legacy_weth) == 66, "legacy WETH binding missing")
         candidate["weth"] = "0x" + legacy_weth[-40:]
+        from wallet_evidence import check_wallet_cases
+        wallets = check_wallet_cases(run, candidate, fixture)
+        require(wallets == summary["walletCases"], "wallet evidence changed after execution")
         upgrade = check_upgrade_evidence(run, cases, candidate, fixture)
         conversion = check_conversion_round_trip(run, cases, candidate)
         funding = validate_reward_funding(read_inside(run, "multi-pool-funding.json"),
@@ -703,7 +705,7 @@ def check_rehearsal_run(destination, commit, profile, pin, env, artifact_root):
                     facetCount=FACET_COUNT, selectorCount=SELECTOR_COUNT, checkedSha256=sha(canonical(checked)),
                     phaseTwoCases=summary["mandatoryCases"], laterMorphoCases=morpho["mandatoryCases"],
                     maximumBasketGas=gas, upgradeStateSha256=upgrade, conversionRoundTripSha256=conversion,
-                    rewardFunding=funding, forkBlock=pin[0], forkBlockHash=pin[1],
+                    rewardFunding=funding, walletCases=wallets, forkBlock=pin[0], forkBlockHash=pin[1],
                     phaseTwoSummarySha256=sha(canonical(summary)), laterMorphoSummarySha256=sha(canonical(morpho)))
     finally:
         if current.is_file():
@@ -715,17 +717,19 @@ def check_rehearsal_run(destination, commit, profile, pin, env, artifact_root):
 
 
 def check_rehearsal(destination, commit):
-    """Require the historical and recent combined rehearsals on isolated Anvil forks."""
+    """One combined rehearsal, one isolated Anvil listener for each reviewed state."""
     root = Path(os.environ.get("STATICS_REHEARSAL_ARTIFACT_ROOT", ROOT / "artifacts/phase-two-rehearsal")).resolve()
-    historical_url = os.environ.get("STATICS_REHEARSAL_RPC_URL", "http://127.0.0.1:18545")
-    recent_url = os.environ.get("STATICS_REHEARSAL_SECONDARY_RPC_URL", "http://127.0.0.1:18547")
-    if historical_url == recent_url:
+    listeners = {
+        "historical": os.environ.get("STATICS_REHEARSAL_RPC_URL", "http://127.0.0.1:18545"),
+        "recent": os.environ.get("STATICS_REHEARSAL_SECONDARY_RPC_URL", "http://127.0.0.1:18547"),
+        "conversion": os.environ.get("STATICS_REHEARSAL_CONVERSION_RPC_URL", "http://127.0.0.1:18549"),
+    }
+    if len(set(listeners.values())) != len(listeners):
         raise ValueError("combined rehearsal Anvil listeners must be distinct")
-    profiles = {"historical": (historical_pin(), historical_url), "recent": (RECENT_PIN, recent_url)}
-    # Each child owns its local port, retained evidence, compiler and broadcast directories.
-    with ThreadPoolExecutor(max_workers=2) as workers:
+    with ThreadPoolExecutor(max_workers=len(listeners)) as workers:
         futures = {}
-        for profile, (pin, url) in profiles.items():
+        for profile, pin in release_pins().items():
+            url = listeners[profile]
             artifact_root = root / f"{destination.name}-{commit[:12]}" / profile
             artifact_root.mkdir(parents=True, exist_ok=False)
             environment = {**os.environ, "STATICS_REHEARSAL_RPC_URL": url,
@@ -736,13 +740,13 @@ def check_rehearsal(destination, commit):
     def routes(profile):
         contracts = json.loads((destination / f"combined-contracts-{profile}.json").read_text())["contracts"]
         return {name: entry["selectors"] for name, entry in contracts.items() if name.startswith("facet-")}
-    if routes("historical") != routes("recent"):
-        raise ValueError("combined selectors route to different artifacts at the two fork pins")
+    if any(routes(profile) != routes("historical") for profile in ("recent", "conversion")):
+        raise ValueError("combined selectors route to different artifacts across fork pins")
     save(destination / "phase-two-rehearsal.json", results)
     return results
 
 
-def freeze(destination, qualification=None):
+def freeze(destination, qualification):
     names = (*IPFS_NAMES, *CONVERSION_ROLES.values())
     status = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, text=True).splitlines()
     if any(not row[3:].startswith(".solidity-auditor/") for row in status):
@@ -864,7 +868,7 @@ def freeze(destination, qualification=None):
     dry_run = simulate(destination, artifacts, commit)
     foundry_suites = check_combined_foundry(destination)
     rehearsal = check_rehearsal(destination, commit)
-    extra_evidence = qualification(destination, commit) if qualification else None
+    extra_evidence = qualification(destination, commit, rehearsal["conversion"])
     if (any(not row[3:].startswith(".solidity-auditor/") for row in
             subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, text=True).splitlines())
             or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip() != commit):
@@ -874,8 +878,7 @@ def freeze(destination, qualification=None):
                 "foundry": subprocess.check_output(["forge", "--version"], text=True).strip(),
                 "dependencies": subprocess.check_output(["git", "submodule", "status", "--recursive"], cwd=ROOT, text=True).splitlines(),
                 "contracts": artifacts, "deployment": "TO_FILL_AFTER_DEPLOYMENT"}
-    if extra_evidence is not None:
-        manifest["conversion"] = extra_evidence
+    manifest["conversion"] = extra_evidence
     manifest["releaseId"] = sha(canonical(manifest))
     save(destination / "manifest.json", manifest)
     print(json.dumps({"releaseId": manifest["releaseId"], "contracts": len(artifacts), "bundle": str(destination)}))
@@ -888,17 +891,3 @@ def enforce_reproduction(artifact, compiled):
             or artifact["deployedBytecode"].get("immutableReferences", {}) != compiled["evm"]["deployedBytecode"].get("immutableReferences", {})
             or artifact["rawMetadata"] != compiled["metadata"]):
         raise ValueError("frozen source does not reproduce exact deployment bytecode/metadata")
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("destination", help="new isolated release directory; requires a clean committed candidate")
-    args = parser.parse_args()
-    try:
-        freeze(args.destination)
-    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
-        parser.exit(1, f"Pre-deployment gate failed: {exc}\n")
-
-
-if __name__ == "__main__":
-    main()

@@ -443,13 +443,26 @@ class ProductionPreflightInputTest(unittest.TestCase):
                          })
         for index, selected in enumerate(selectors):
             simulated["contracts"][f"facet-{index % 50}"]["selectors"].append(selected)
-        historical = dict(checkedSha256=p.digest(simulated), sourceCommit="candidate",
+        original = json.loads((p.ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
+        wallets = dict(core=original["diamond"].lower(), sha256="a" * 64,
+                       postUpgradeBlock=dict(number=hex(block + 99), hash="0x" + "b" * 64),
+                       cases={case: dict(receipts=count, reverted=errors)
+                              for case, count, errors in (("assets", 40, 2), ("payouts", 72, 7),
+                                                          ("edges", 62, 18), ("rounding", 85, 24),
+                                                          ("walk-11480", 806, 85), ("walk-27738", 806, 85))})
+        historical = dict(checkedSha256=p.digest(simulated), sourceCommit="candidate", walletCases=wallets,
                           forkBlock=block, forkBlockHash=block_hash)
         release = dict(format=1, commit="candidate", rehearsal={"historical": historical},
                        combinedFoundry={"historical": {"forkBlock": block, "forkBlockHash": block_hash}},
                        contracts={name: {} for name in p.ROLES.values()})
         release["releaseId"] = p.digest(release)
         self.assertEqual(p.validate_release_manifest(release, simulated), selectors | conversion)
+        no_wallets = json.loads(json.dumps(release))
+        del no_wallets["rehearsal"]["historical"]["walletCases"]
+        del no_wallets["releaseId"]
+        no_wallets["releaseId"] = p.digest(no_wallets)
+        with self.assertRaises(ValueError):
+            p.validate_release_manifest(no_wallets, simulated)
 
         missing = {key: value for key, value in release.items() if key != "releaseId"}
         missing["contracts"] = {}
