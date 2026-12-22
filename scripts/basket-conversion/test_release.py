@@ -94,7 +94,7 @@ class ConversionEvidenceGateTest(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 execution.check_candidate(fixture | {field: "changed"}, candidate, POST_CUT)
         with patch.object(execution, "rpc") as rpc, self.assertRaises(ValueError):
-            with execution.isolated_fork("https://example.invalid", PIN, fixture, POST_CUT["hash"]):
+            with execution.isolated_fork("https://example.invalid", fixture, POST_CUT):
                 self.fail("fork accepted a non-loopback endpoint")
         rpc.assert_not_called()
 

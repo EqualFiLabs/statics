@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mine the conversion Safe batch and adverse lifecycles on the original Diamond fork."""
+"""Replay the opt-in staged conversion regression on the historical Diamond fork."""
 import argparse
 import hashlib
 import importlib.util
@@ -12,6 +12,7 @@ spec = importlib.util.spec_from_file_location("conversion_execution", Path(__fil
 e = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(e)
 ROOT = e.ROOT
+HISTORICAL_PIN = ROOT / "test/fixtures/basket-conversion/fork-pin.json"
 REQUIRED = (
     "conversion-cut", "prepare-basket", "finalize-basket", "approve-basket-zap",
     "seed-basket-backing", "create-ordinary-market", "seed-ordinary-liquidity",
@@ -140,7 +141,7 @@ def check_case(item):
 
 def check_report(directory, commit):
     report = json.loads((directory / "upgrade-report.json").read_text())
-    pin = json.loads(e.fork.PIN.read_text())
+    pin = json.loads(HISTORICAL_PIN.read_text())
     if report["commit"] != commit or report["fork"] != pin:
         raise ValueError("conversion upgrade candidate or pin mismatch")
     labels = []
@@ -179,7 +180,8 @@ def check_report(directory, commit):
     return {"cases": len(REQUIRED), "rejections": len(REJECTED), "receipts": len(actions)}
 
 
-def run(directory, commit, pin):
+def run(directory, commit):
+    pin = json.loads(HISTORICAL_PIN.read_text())
     fixture = json.loads((directory / "upgrade-fixture.json").read_text())
     if fixture["commit"] != commit:
         raise ValueError("stale conversion upgrade export")
@@ -187,7 +189,7 @@ def run(directory, commit, pin):
     check_hook_roles(fixture, original)
     actions = fixture["actions"]
     url = os.environ["RPC_URL"]
-    with e.isolated_fork(url, pin, fixture, pin["hash"]) as stack:
+    with e.isolated_fork(url, fixture, pin) as stack:
         e.install(url, json.loads((directory / "upgrade-state.json").read_text()))
         assert_general_integration(url, fixture, original)
         if e.rpc(url, "eth_getCode", [fixture["safeBatch"], "latest"]) != fixture["safeBatchRuntime"]:
@@ -224,10 +226,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", default=".tooling/basket-conversion/upgrade")
     args = parser.parse_args()
-    endpoint = os.environ.get("ROBINHOOD_MAINNET")
-    if not endpoint:
+    if not os.environ.get("ROBINHOOD_MAINNET"):
         raise ValueError("load the canonical private RPC environment first")
-    pin = e.fork.verify_pin(endpoint)
+    pin = json.loads(HISTORICAL_PIN.read_text())
+    local = os.environ["RPC_URL"]
+    selected = e.fork.verify_pin(local, {"STATICS_REHEARSAL_FORK_BLOCK": str(int(pin["number"], 16)),
+                                         "STATICS_REHEARSAL_FORK_HASH": pin["hash"]})
+    if selected["chainId"] != pin["chainId"]:
+        raise ValueError("historical conversion chain mismatch")
+    e.require_tip(local, pin)
     directory = (ROOT / args.output).resolve()
     directory.mkdir(parents=True, exist_ok=False)
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
@@ -235,6 +242,7 @@ def main():
            "STATICS_CONVERSION_CANDIDATE": commit}
     with (directory / "upgrade-forge.log").open("w") as log:
         process = subprocess.Popen(["forge", "test", "--match-path", "test/deployment/BasketConversionUpgradeFork.t.sol",
+            "--match-test", r"^testPinnedOriginalDiamondConversionUpgrade\(\)$",
             "--threads", "1", "--rpc-timeout", "120", "-vv"], cwd=ROOT, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         for line in process.stdout:
@@ -242,7 +250,7 @@ def main():
             log.flush()
         if process.wait():
             raise ValueError("conversion upgrade Forge rehearsal failed")
-    print(run(directory, commit, pin))
+    print(run(directory, commit))
 
 
 if __name__ == "__main__":

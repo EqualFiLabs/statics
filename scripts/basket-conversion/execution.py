@@ -204,15 +204,19 @@ def original_deployment(fixture):
         raise ValueError("conversion requires the deployed Diamond, Safe and PoolManager")
 
 
+def require_tip(local, expected):
+    fork.require_loopback(local)
+    header = rpc(local, "eth_getBlockByNumber", ["latest", False])
+    if not header or any(header[key] != expected[key] for key in ("number", "hash")):
+        raise ValueError("unexpected Anvil tip")
+
+
 @contextmanager
-def isolated_fork(local, pin, fixture, expected_hash):
+def isolated_fork(local, fixture, expected):
     if not __debug__:
         raise ValueError("conversion requires enabled assertions")
-    fork.require_loopback(local)
     original_deployment(fixture)
-    header = rpc(local, "eth_getBlockByNumber", ["latest", False])
-    if header["hash"] != expected_hash or int(header["number"], 16) <= int(pin["number"], 16):
-        raise ValueError("unexpected post-cut Anvil tip")
+    require_tip(local, expected)
     core = fixture["core"]
     runtime = rpc(local, "eth_getCode", [core, "latest"])
     if runtime == "0x" or read(local, core, "owner()") != int(fixture["owner"], 16):
@@ -220,13 +224,13 @@ def isolated_fork(local, pin, fixture, expected_hash):
     checkpoint = rpc(local, "evm_snapshot", [])
     try:
         with ExitStack() as stack:
-            yield stack, header
+            yield stack
     finally:
         if (rpc(local, "evm_revert", [checkpoint]) is not True
-                or rpc(local, "eth_getBlockByNumber", ["latest", False])["hash"] != expected_hash
                 or rpc(local, "eth_getCode", [core, "latest"]) != runtime
                 or read(local, core, "owner()") != int(fixture["owner"], 16)):
             raise ValueError("conversion did not restore its original fork")
+        require_tip(local, expected)
 
 
 def check_candidate(fixture, candidate, post_cut):
@@ -243,9 +247,11 @@ def check_candidate(fixture, candidate, post_cut):
 def prepared_fixture(output, name, local, pin):
     f = json.loads((output / f"{name}-fixture.json").read_text())
     candidate = json.loads(Path(os.environ["STATICS_CONVERSION_CANDIDATE"]).read_text())
-    expected = os.environ["STATICS_CONVERSION_POSTCUT_HASH"]
-    with isolated_fork(local, pin, f, expected) as (stack, post_cut):
-        check_candidate(f, candidate, post_cut)
+    post_cut = {"number": hex(f["postCutBlock"]), "hash": os.environ["STATICS_CONVERSION_POSTCUT_HASH"]}
+    if f["postCutBlock"] <= int(pin["number"], 16):
+        raise ValueError("conversion fixture predates the cut")
+    check_candidate(f, candidate, post_cut)
+    with isolated_fork(local, f, post_cut) as stack:
         if read(local, f["core"], "basketCount()") != 0:
             raise ValueError("conversion must begin before basket creation")
         base = json.loads((output / f"{name}-base-state.json").read_text())

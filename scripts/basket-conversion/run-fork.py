@@ -7,11 +7,13 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-CHAIN_ID = 4663
+sys.path.insert(0, str(ROOT / "scripts/phase-one-rehearsal/helpers"))
+from phase_two_pin import CHAIN_ID, fork_pin
 
 
 def redact(text, environment):
@@ -41,17 +43,14 @@ def require_loopback(endpoint):
 
 def verify_pin(endpoint, environment):
     require_loopback(endpoint)
-    number = environment.get("STATICS_REHEARSAL_FORK_BLOCK", "")
-    block_hash = environment.get("STATICS_REHEARSAL_FORK_HASH", "")
-    if not re.fullmatch(r"[1-9][0-9]*", number) or not re.fullmatch(r"0x[0-9a-fA-F]{64}", block_hash):
-        raise ValueError("conversion requires a decimal fork block and its 32-byte hash")
-    number = hex(int(number))
+    block, block_hash = fork_pin(environment)
+    number = hex(block)
     rpc(endpoint, "anvil_nodeInfo", [])
     chain_id = int(rpc(endpoint, "eth_chainId", []), 16)
     if chain_id != CHAIN_ID:
         raise ValueError("wrong chain")
     header = rpc(endpoint, "eth_getBlockByNumber", [number, False])
-    if not header or header["hash"] != block_hash.lower() or header["number"] != number:
+    if not header or header["hash"] != block_hash or header["number"] != number:
         raise ValueError("conversion fork header mismatch")
     return {"chainId": chain_id, "number": header["number"], "hash": header["hash"]}
 
