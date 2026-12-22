@@ -35,6 +35,16 @@ def word(value):
     return f"{int(value, 16) if isinstance(value, str) else value:064x}"
 
 
+def check_backing_custody(state, existing):
+    for key, backing in (("probe", E18), ("usdg", E6)):
+        book, opening = state[key], existing[key]
+        assert book["backing"] == backing, (key, "basket backing", book)
+        assert book["earned"] == book["rewardReserve"] == 0, (key, "reward balance", book)
+        assert opening["physical"] >= opening["globalReserved"] >= 0, (key, "existing custody", opening)
+        for field in ("physical", "globalReserved"):
+            assert book[field] == opening[field] + backing, (key, field, book[field], opening[field], backing)
+
+
 class Rehearsal:
     def __init__(self, run, output, quote):
         self.local, self.output = run.url, output
@@ -85,6 +95,12 @@ class Rehearsal:
     def balance(self, asset, account):
         return self.at(asset, "balanceOf(address)", account)
 
+    def custody(self, asset):
+        return {
+            "physical": self.balance(asset, self.core),
+            "globalReserved": self.at(self.core, "globalReservedByToken(address)", asset),
+        }
+
     def logs(self, receipt, address, signature):
         signature = keccak(signature)
         return [
@@ -110,6 +126,10 @@ class Rehearsal:
         probe_code = bytes.fromhex(rpc(self.local, "eth_getCode", [self.probe, "latest"])[2:])
         metadata_size = int.from_bytes(probe_code[-2:], "big")
         assert bytes.fromhex("64697066735822") in probe_code[-metadata_size - 2 : -2]
+        # The existing Diamond may already hold USDG. Record its custody and
+        # reservations before this basket creates any backing or reward liabilities.
+        self.existing_custody = {"probe": self.custody(self.probe), "usdg": self.custody(self.quote)}
+        assert self.existing_custody["probe"] == {"physical": 0, "globalReserved": 0}
 
         params = f"(Compatibility,COMP,[{self.probe},{self.quote}],[{E18},{E6}],[(0,0)],[(0,0)],5,100,25,9500,500,2592000)"
         pools = f"[(3000,10,{2**96},0,false),(3000,10,{2**96 // 10**6},0,false)]"
@@ -175,12 +195,11 @@ class Rehearsal:
     def state(self):
         def asset_book(asset):
             return {
-                "physical": self.balance(asset, self.core),
+                **self.custody(asset),
                 "wallet": self.balance(asset, self.wallet),
                 "funder": self.balance(asset, FUNDER),
                 "submitter": self.balance(asset, SUBMITTER),
                 "supply": self.at(asset, "totalSupply()"),
-                "globalReserved": self.at(self.core, "globalReservedByToken(address)", asset),
                 "backing": self.at(self.core, "vaultBalance(uint256,address)", self.id, asset),
                 "rewardReserve": self.at(
                     self.core, "basketHolderRewardReserve(uint256,address)", self.id, asset
@@ -270,7 +289,7 @@ class Rehearsal:
 
     def exercise(self):
         initial = self.state()
-        assert (initial["probe"]["backing"], initial["usdg"]["backing"]) == (E18, E6)
+        check_backing_custody(initial, self.existing_custody)
         self.callback("configure-funding-callback", FUNDER, self.core)
         receipt, pre_fund, post_fund = self.fund("fund-through-callback", "probe", 3 * E18, 3 * E18)
         self.check_callback(receipt)
@@ -330,18 +349,12 @@ class Rehearsal:
         assert self.state()["probe"] == healthy["probe"]
         restored = self.claim_once("claim-after-backing-restoration", "probe", direct=True)
         final = self.state()
-        for key in ("probe", "usdg"):
-            assert (
-                final[key]["physical"]
-                == final[key]["globalReserved"]
-                == final[key]["backing"]
-                == initial[key]["backing"]
-            )
-            assert final[key]["earned"] == final[key]["rewardReserve"] == 0
+        check_backing_custody(final, self.existing_custody)
         assert final["probe"]["wallet"] - initial["probe"]["wallet"] == 103 * E18
         assert final["usdg"]["wallet"] - initial["usdg"]["wallet"] == 3 * E6
         assert final["shares"] == final["basketSupply"] == E18
         return {
+            "existingCustody": self.existing_custody,
             "initial": initial,
             "callbackFunding": {"before": pre_fund, "after": post_fund},
             "callbackClaim": callbacks,
