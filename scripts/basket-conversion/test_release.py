@@ -4,11 +4,19 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+
+from unittest.mock import Mock, call, patch
+
+import execution
 
 spec = importlib.util.spec_from_file_location("conversion_release", Path(__file__).with_name("release.py"))
 r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
+
+FORK_BLOCK = 153_000_000
+FORK_HASH = "0x" + "a" * 64
+PIN = {"chainId": 4663, "number": hex(FORK_BLOCK), "hash": FORK_HASH}
+POST_CUT = {"number": hex(FORK_BLOCK + 8), "hash": "0x" + "b" * 64}
 
 
 class ConversionEvidenceGateTest(unittest.TestCase):
@@ -52,11 +60,11 @@ class ConversionEvidenceGateTest(unittest.TestCase):
             directory = Path(temporary)
             (directory / "manifest.json").write_text(json.dumps(report))
             with self.assertRaisesRegex(ValueError, "route depth"):
-                r.check_execution(directory, "candidate", directory, deep=True)
+                r.check_execution(directory, "candidate", directory, PIN, deep=True)
             report["routeHops"] = 4
             (directory / "manifest.json").write_text(json.dumps(report))
             with self.assertRaisesRegex(ValueError, "incomplete"):
-                r.check_execution(directory, "candidate", directory, deep=True)
+                r.check_execution(directory, "candidate", directory, PIN, deep=True)
 
     def report(self):
         rows = []
@@ -67,45 +75,128 @@ class ConversionEvidenceGateTest(unittest.TestCase):
                         for repeat in (False, True):
                             rows.append(dict(case=f"{count}-{mode}-{path}-{idle}-{repeat}", count=count, mode=mode,
                                              path=path, idleSeconds=idle, repeat=repeat, routeHops=1, gasUsed=1_000_000))
-        return dict(commit="candidate", fork=json.loads((r.ROOT / "test/fixtures/basket-conversion/fork-pin.json").read_text()),
-                    kind="local-anvil-receipts", routeHops=1, results=rows, sourceSha256={}, evidenceSha256={})
+        return dict(commit="candidate", fork=PIN.copy(), kind="local-anvil-receipts", routeHops=1,
+                    results=rows, sourceSha256={}, evidenceSha256={})
 
     def check(self, report, directory):
         (directory / "manifest.json").write_text(json.dumps(report))
-        return r.check_execution(directory, "candidate", directory)
+        return r.check_execution(directory, "candidate", directory, PIN)
 
-    def test_failed_qualification_can_retry_same_commit_in_a_new_release(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            first, second = root / "first", root / "second"
+    def test_fork_cannot_be_replaced_by_another_diamond_or_snapshot(self):
+        original = json.loads((execution.ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
+        fixture = dict(core=original["diamond"], owner=original["owner"], poolManager=execution.PM,
+                       postCutBlockHash=POST_CUT["hash"], postCutBlock=int(POST_CUT["number"], 16),
+                       hook="a", router="b", zap="c", facet="d")
+        candidate = dict(diamond=fixture["core"], conversionHook="a", conversionRouter="b",
+                         conversionZap="c", conversionFacet="d")
+        execution.check_candidate(fixture, candidate, POST_CUT)
+        for field in ("core", "owner", "poolManager", "hook", "router", "zap", "facet", "postCutBlockHash", "postCutBlock"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                execution.check_candidate(fixture | {field: "changed"}, candidate, POST_CUT)
+        with patch.object(execution, "rpc") as rpc, self.assertRaises(ValueError):
+            with execution.isolated_fork("https://example.invalid", fixture, POST_CUT):
+                self.fail("fork accepted a non-loopback endpoint")
+        rpc.assert_not_called()
+
+    def test_pin_is_verified_only_on_selected_local_anvil(self):
+        endpoint = "http://127.0.0.1:18549"
+        environment = {"STATICS_REHEARSAL_FORK_BLOCK": str(FORK_BLOCK), "STATICS_REHEARSAL_FORK_HASH": FORK_HASH}
+        header = {"number": PIN["number"], "hash": FORK_HASH}
+        with patch.object(execution.fork, "rpc", side_effect=[{}, hex(PIN["chainId"]), header]) as rpc:
+            self.assertEqual(execution.fork.verify_pin(endpoint, environment), PIN)
+        self.assertEqual(rpc.call_args_list, [call(endpoint, "anvil_nodeInfo", []), call(endpoint, "eth_chainId", []),
+                                             call(endpoint, "eth_getBlockByNumber", [PIN["number"], False])])
+        for wrong_header in (header | {"number": hex(FORK_BLOCK - 1)}, header | {"hash": POST_CUT["hash"]}, None):
+            with patch.object(execution.fork, "rpc", side_effect=[{}, hex(PIN["chainId"]), wrong_header]):
+                with self.assertRaisesRegex(ValueError, "header mismatch"):
+                    execution.fork.verify_pin(endpoint, environment)
+        with patch.object(execution.fork, "rpc", side_effect=[{}, "0x1"]), self.assertRaisesRegex(ValueError, "wrong chain"):
+            execution.fork.verify_pin(endpoint, environment)
+        with patch.object(execution.fork, "rpc") as rpc:
+            with self.assertRaisesRegex(ValueError, "decimal fork block"):
+                execution.fork.verify_pin(endpoint, environment | {"STATICS_REHEARSAL_FORK_BLOCK": hex(FORK_BLOCK)})
+            with self.assertRaisesRegex(ValueError, "loopback Anvil"):
+                execution.fork.verify_pin("https://example.invalid", environment)
+            rpc.assert_not_called()
+
+    def test_existing_code_is_never_replaced_by_fixture_state(self):
+        account = {"balance": "0x0", "nonce": "0x1", "code": "0xdead"}
+        with patch.object(execution, "batch", return_value=iter(["0xbeef"])) as rpc:
+            with self.assertRaisesRegex(ValueError, "deployed contract"):
+                execution.install("loopback", {"0x1": account})
+        self.assertEqual(rpc.call_count, 1)
+        with patch.object(execution, "batch", side_effect=[iter(["0xdead"]), iter([]), iter([])]) as rpc:
+            execution.install("loopback", {"0x1": account})
+        self.assertEqual(rpc.call_args.args[1], [])
+
+    def test_strategy_suite_rejects_missing_or_skipped_cases(self):
+        cases = {str(i): {"status": "Success"} for i in range(18)}
+        report = {"suite": {"test_results": cases}}
+        execution.fork.check_strategies(report)
+        cases["0"]["status"] = "Skipped"
+        with self.assertRaises(ValueError):
+            execution.fork.check_strategies(report)
+        del cases["0"]
+        with self.assertRaises(ValueError):
+            execution.fork.check_strategies(report)
+
+    def test_only_post_cut_candidate_can_run_matrix_and_retry(self):
+        run = Mock()
+        run.url = "http://127.0.0.1:18549"
+        run.fork_block, run.fork_hash = FORK_BLOCK, FORK_HASH
+        run.rpc.return_value = POST_CUT
+        with tempfile.TemporaryDirectory() as temporary, patch.object(r, "hook_salt", return_value="salt"):
+            run.root = Path(temporary)
+            first, second = run.root / "first", run.root / "second"
             first.mkdir()
             second.mkdir()
-            with patch.object(r, "ROOT", root), patch.object(r, "check_execution", return_value={}) as check:
-                with patch.object(r.base, "run_logged", side_effect=RuntimeError("interrupted")):
-                    with self.assertRaisesRegex(RuntimeError, "interrupted"):
-                        r.qualify(first, "candidate")
-                self.assertTrue((first / "conversion").is_dir())
-                def passing_log(command, log, _environment):
-                    if command[0] == "forge":
-                        test = command[command.index("--match-test") + 1].removeprefix("^")
-                        log.write(f"[PASS] {test}()\n")
+            with patch.object(r.base, "run_logged", side_effect=RuntimeError("interrupted")):
+                with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                    r.run_matrix(run, first)
+            with patch.object(r.base, "run_logged") as child:
+                r.run_matrix(run, second)
+            self.assertEqual(child.call_count, 4)
+            self.assertEqual(run.verify_conversion_bindings.call_count, 4)
+            for call in child.call_args_list:
+                args, _, env = call.args
+                self.assertEqual(env["STATICS_CONVERSION_POSTCUT_RPC"], run.url)
+                self.assertEqual(env["STATICS_CONVERSION_POSTCUT_HASH"], run.rpc.return_value["hash"])
+                self.assertEqual(env["STATICS_REHEARSAL_FORK_BLOCK"], str(FORK_BLOCK))
+                self.assertEqual(env["STATICS_REHEARSAL_FORK_HASH"], FORK_HASH)
+                self.assertEqual(env["STATICS_CONVERSION_CANDIDATE"], str(run.root / "candidate.json"))
+                self.assertTrue(Path(args[-1]).is_relative_to(second))
+            run.rpc.side_effect = [{"hash": "a"}, {"hash": "b"}]
+            with patch.object(r.base, "run_logged"), self.assertRaisesRegex(ValueError, "restore"):
+                r.run_matrix(run, first)
 
-                with (patch.object(r.base, "run_logged", side_effect=passing_log) as run,
-                      patch.object(r, "check_upgrade", return_value={}),
-                      patch.object(r, "check_wallet_roundtrips", return_value={"receipts": 12})):
-                    report = r.qualify(second, "candidate")
-                self.assertEqual(run.call_count, 7)
-                self.assertEqual(report["walletRoundTrips"]["receipts"], 12)
-                self.assertIn("^testFreshStagedPhaseTwoInstallsConversionAndBasketFactory", run.call_args_list[0].args[0])
-                self.assertIn("^testCombinedPhaseTwoCutFirstBuyAndSellWithoutSeed", run.call_args_list[1].args[0])
-                self.assertEqual(report["evidenceDirectory"], "conversion")
-                self.assertEqual(check.call_count, 2)
-                self.assertTrue((first / "conversion").is_dir())
-
-    def test_required_foundry_test_fails_on_no_match(self):
-        with tempfile.TemporaryDirectory() as temporary, patch.object(r.base, "run_logged"):
-            with self.assertRaisesRegex(ValueError, "did not pass"):
-                r.run_required_foundry_test("Test.t.sol", "testRequired", Path(temporary)/"log", {})
+    def test_qualification_binds_every_report_to_one_candidate_and_runs_no_child(self):
+        with (tempfile.TemporaryDirectory() as temporary,
+              patch.object(r, "check_execution", side_effect=lambda *args, **kwargs: {}) as check_execution,
+              patch.object(r, "check_wallet_roundtrips", return_value={"receipts": 12}) as check_wallet,
+              patch.object(r.base, "run_logged", side_effect=AssertionError("qualification started a child"))):
+            directory = Path(temporary)
+            candidate = b"{}"
+            (directory / "candidate.json").write_bytes(candidate)
+            output = directory / "conversion"
+            output.mkdir()
+            strategy_file = output / "strategy.json"
+            strategy = dict(commit="candidate", fork=PIN, postUpgradeBlock=POST_CUT,
+                            candidateSha256=hashlib.sha256(candidate).hexdigest(),
+                            results={"suite": {"test_results": {str(i): {"status": "Success"} for i in range(18)}}})
+            strategy_file.write_text(json.dumps(strategy))
+            rehearsal = dict(run=str(directory), forkBlock=FORK_BLOCK, forkBlockHash=FORK_HASH,
+                             walletCases={"postUpgradeBlock": POST_CUT})
+            result = r.qualify(directory, "candidate", rehearsal)
+            self.assertEqual(result["forkBlock"], FORK_BLOCK)
+            self.assertEqual(result["forkBlockHash"], FORK_HASH)
+            self.assertEqual(result["postUpgradeBlock"], POST_CUT)
+            self.assertEqual(check_execution.call_args_list, [call(output / "execution", "candidate", directory, PIN),
+                             call(output / "deep-routes", "candidate", directory, PIN, deep=True)])
+            check_wallet.assert_called_once_with(output / "wallet-roundtrips", "candidate", directory, PIN)
+            for mismatch in ({"fork": PIN | {"hash": POST_CUT["hash"]}}, {"postUpgradeBlock": PIN}, {"candidateSha256": "wrong"}):
+                strategy_file.write_text(json.dumps(strategy | mismatch))
+                with self.assertRaisesRegex(ValueError, "strategy evidence candidate or fork mismatch"):
+                    r.qualify(directory, "candidate", rehearsal)
 
     def test_missing_or_duplicate_execution_case_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -130,7 +221,11 @@ class ConversionEvidenceGateTest(unittest.TestCase):
                                    for path in ("hook", "zap") for direction in ("buy", "sell", "claim")])
             (directory / "manifest.json").write_text(json.dumps(report))
             with self.assertRaisesRegex(ValueError, "matrix is incomplete"):
-                r.check_wallet_roundtrips(directory, "candidate", directory)
+                r.check_wallet_roundtrips(directory, "candidate", directory, PIN)
+            report["fork"]["number"] = hex(FORK_BLOCK - 1)
+            (directory / "manifest.json").write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "different candidate"):
+                r.check_wallet_roundtrips(directory, "candidate", directory, PIN)
 
     def test_wrong_candidate_and_fork_are_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
