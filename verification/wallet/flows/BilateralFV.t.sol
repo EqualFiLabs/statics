@@ -212,11 +212,16 @@ contract BilateralFV is CanonicalPoolTestBase {
 
     function _matrix(uint256 start) internal {
         uint256 id = vm.snapshotState();
+        uint256 executed;
         for (uint256 i = start; i < start + 8; ++i) {
             uint256 seed = (i & 31) | ((i >> 5) << 8) | (((i < 64) ? 0 : 2000) << 16);
             testFuzz_bilateralSettlement(seed);
             assertTrue(vm.revertToState(id));
+            uint256 bit = uint256(1) << i;
+            assert(bit != 0 && (executed & bit) == 0);
+            executed |= bit;
         }
+        emit log_named_bytes32("matrix coverage", bytes32(executed));
     }
 
     function testFuzz_bilateralSettlement(uint256 seed) public {
