@@ -1,5 +1,9 @@
 # ADR: Standalone market hooks and baskets
 
+> **Current Basket reward terminology.** The Basket-staker allocation discussed
+> below is now the wallet-holder allocation. See the [current protocol pool
+> guide](../integration.md#protocol-pools-and-managed-pol).
+
 - Status: Accepted for implementation; deployment remains separately authorized
 - Date: 2026-10-14
 - Base: `03c6d23cd8207c6f69b6b9a53b56f103c30ee52c`

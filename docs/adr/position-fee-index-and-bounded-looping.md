@@ -1,5 +1,10 @@
 # ADR: Unified Statics Protocol, Position Fee Index, and Bounded Recursive Lending
 
+> **Wallet basket accounting supersedes the PositionNFT basket design.** Basket
+> shares, reward claims, credit locks, and loans now belong to wallets. The
+> PositionNFT still carries global STATICS staking. See the [current wallet
+> integration flows](../integration.md#basket-holder-rewards).
+
 > **Amended (2026-07-26).** Statics retains global Statics-token staking for
 > primary and protocol fees, and also indexes the canonical hook's dedicated
 > basket-staker share over deposited BasketTokens. Borrowed collateral remains

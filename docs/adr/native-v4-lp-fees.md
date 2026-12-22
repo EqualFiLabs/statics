@@ -1,5 +1,10 @@
 # ADR: Native Uniswap v4 LP compensation
 
+> **Current Basket hook routing.** The historical basket-staking allocation and
+> its POL fallback below are superseded by wallet holder rewards. Unavailable
+> holder allocations go to treasury and are excluded from maintenance tips. See
+> the [current protocol pool guide](../integration.md#protocol-pools-and-managed-pol).
+
 - Status: Partially superseded by `creator-led-pool-configuration.md` and
   `managed-protocol-owned-liquidity.md`
 - Date: 2026-09-13

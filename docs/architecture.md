@@ -41,10 +41,12 @@ StaticsDollarCoreDiamond
 └── authority for Statics Dollar Risk Shares ERC-1155
 
 StaticsBasketToken (one address per basket)
-└── transferable ERC-20 Permit representation of one static bundle
+├── ERC-20 Permit representation of one static bundle with restricted settlement
+├── wallet balances and credit locks
+└── one wallet reward ledger for eligibility and per-asset indexes
 
-StaticsSwapFeeHook
-├── bilateral canonical-pool swap fees
+StaticsBasketHook / StaticsSwapFeeHook
+├── bilateral swap fees for Basket / General pools respectively
 ├── claim-backed managed-POL inventory
 └── swap-time STATICS-staker reward classification
 
@@ -110,7 +112,8 @@ separately namespaced:
 - Statics Dollar consumable Risk liquidity, pairing proceeds, migration, and
   insurance ingress;
 - pegged-profile fee ingress;
-- per-basket backing and collateral;
+- per-basket backing and holder-reward reserves, with collateral locked on the
+  BasketToken in each borrower's wallet;
 - canonical-pool registration, lifecycle, and decommission state;
 - direct Genesis STATICS/WETH indexes, prior-owner credits, registration, and
   an isolated Genesis reward reservation;
@@ -120,7 +123,8 @@ separately namespaced:
   reward assets under a 64-asset hard ceiling, and independent hourly
   24-to-25-hour eligibility rings for an unlimited set of global asset indexes;
   and
-- per-position, per-basket reward indexes, loan tranches, principal, and
+- per-basket and per-asset holder reward indexes with wallet-level eligibility
+  and accrued claims, plus wallet-owned loan tranches, principal, and
   proportional recovery state.
 
 Statics Dollar Core collateral never enters shared periphery custody. Basket
@@ -159,9 +163,9 @@ not a reason for a protocol registry.
 ## Canonical v4 liquidity boundaries
 
 Every configured basket constituent has one canonical BasketToken/constituent
-pool key with the immutable Statics hook and creator-selected static native LP
-fee and tick spacing. Basket creation deploys the BasketToken and initializes every
-constituent pool. POL starts disabled per pool. The creator may opt in at launch
+pool key with the immutable `StaticsBasketHook` and creator-selected static
+native LP fee and tick spacing. Basket creation deploys the BasketToken and
+initializes every constituent pool. POL starts disabled per pool. The creator may opt in at launch
 or later through `activateProtocolPoolPol`, paying the same governed activation
 fee as General pools. Activation is permanent and affects future fees only.
 
@@ -184,20 +188,20 @@ Each initialized pool can accept ordinary liquidity; swaps require funded liquid
 borrow-to-liquidity path. Callers bound execution with token amount caps and
 deadlines.
 
-The three physical locations keep independent books:
+The Diamond, both public hooks, and the liquidity manager keep independent books:
 
 ```text
 StaticsDiamond
 ├── basket backing and outstanding debt
-├── per-basket BasketToken and constituent reward indexes
+├── per-basket BasketToken and constituent reward custody
 ├── global per-asset staking reward reserves
 ├── global per-asset treasury reserves
 └── custody for the configured staking token
 
-StaticsSwapFeeHook
+StaticsBasketHook / StaticsSwapFeeHook
 ├── per-pool/per-currency pending POL
 ├── PoolManager claim backing
-└── bilateral fee classification
+└── bilateral fee classification by pool class
 
 StaticsLiquidityManager
 ├── normalized protocol-pool validation by PoolId
@@ -209,23 +213,21 @@ Raw balances at any location are not shared liquidity. The hook charges both
 realized swap legs, rounded up, separately from each pool's creator-selected
 native LP fee. The global hook-fee default is 5 basis points on input and 5
 basis points on output. Basket pools inherit the live default. A general-pool
-creator may select higher initial rates when each leg is at least the live
-default and their sum does not exceed 200 BPS. Selecting the exact default
-continues inheritance; selecting a higher rate stores both legs as a PoolId
-override. An administrator may replace or clear an override after creation,
-while creators have no post-creation setter. Fee **allocation** is governed separately by two global
-profiles. The creator share is permanently fixed at 500 BPS; governance
+creator may select initial rates of at least 10 pips per leg and at most
+20,000 pips (200 BPS) combined. Selecting the exact General default retains
+inheritance. A different selection stores both legs as a PoolId override.
+Governance can replace or clear overrides after creation and controls fee
+**allocation** through two global profiles. The creator share is permanently fixed at 500 BPS; governance
 configures the remaining 9,500 BPS through independent basket and general
-allocation profiles. The initial basket-pool split is 15% to POL, 30% to
-deposited BasketToken positions, 30% to global Statics stakers, 5% to the fixed
-creator share, and 20% to treasury. The initial general-pool split is 40% to
-POL, 35% to global Statics stakers, 5% to the fixed creator share, and 20% to
-treasury; general pools have no basket-staker share. An unavailable basket-staker
-allocation redirects to PoolId-local POL only while its effective POL share is active
-and nonzero; otherwise it goes to Treasury. Inactive POL allocation also goes to
-Treasury. An unavailable global
-Statics-staker allocation redirects to treasury. The fixed creator allocation
-never falls back and always credits the current creator.
+allocation profiles. The initial Basket pool split is 15% to activated POL,
+30% to eligible BasketToken holders, 30% to eligible global STATICS stakers,
+5% to the fixed creator share, and 20% to treasury. The initial General pool
+split is 40% to activated POL, 35% to eligible global STATICS stakers, 5% to
+the fixed creator share, and 20% to treasury. The unavailable Basket holder
+share, inactive POL share, and unavailable global STATICS-staker share all go
+to treasury. The Basket hook tracks the holder fallback within treasury and
+excludes it from the maintenance tip base. The fixed creator allocation
+credits the recorded pool creator.
 
 Basket-specific entrypoints resolve a canonical pool by `basketId` and
 constituent, while protocol-pool entrypoints address either pool class directly
@@ -270,13 +272,12 @@ stops swaps and the gauge, then requires positions to be closed in explicit
 bounded calls before final inventory can move to Treasury. User-owned v4
 positions remain outside this protocol-principal lifecycle.
 
-`borrowAndProvideLiquidity` is an optional typed Diamond action. It originates
-the ordinary position-owned loan, burns the ordinary origination fee, uses
+`borrowAndProvideLiquidity` originates a wallet-owned basket loan and locks the
+collateral in the borrowing wallet. It burns the ordinary origination fee, uses
 retained principal for an ordinary-fee basket mint, and creates one v4 NFT per
 constituent directly for the selected recipient. Unused transaction-scoped
-principal and PositionManager refunds go to that recipient. The manager keeps
-no user inventory, and the v4 NFTs remain independent of the PositionNFT and
-its loan lifecycle.
+principal and PositionManager refunds go to that recipient. The loan and
+its collateral retain the ordinary wallet lending lifecycle.
 
 Quarantine and liquidity pause block new combined borrowing. Exit-only baskets
 can permissionlessly finalize each canonical pool only after its managed POL

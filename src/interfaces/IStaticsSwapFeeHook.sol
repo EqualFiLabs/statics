@@ -76,7 +76,7 @@ interface IStaticsSwapFeeHook {
         uint256 treasuryAmount
     );
     event PendingFeeDistributionReallocated(
-        PoolId indexed poolId, Currency indexed currency, uint256 basketStakerToPol, uint256 staticsStakerToTreasury
+        PoolId indexed poolId, Currency indexed currency, uint256 basketStakerToPol, uint256 basketStakerToTreasury
     );
     event ProtocolPolSettled(
         PoolId indexed poolId, Currency indexed currency, address indexed receiver, uint256 amount

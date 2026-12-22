@@ -135,8 +135,10 @@ metadata, and historical artifacts are preserved.
 
 The new deployment roots pin Solidity 0.8.33, Cancun, optimizer 200 and IPFS
 metadata, without IR. The isolated release build explicitly uses IPFS for all
-release artifacts, matching the typed dry run's importer profile. The repository's
-historical default profile and old artifacts remain intact.
+release artifacts, matching the typed dry run's importer profile. For previously
+deployed contracts, use the exact release commit and frozen Standard JSON input
+recorded in the release evidence. Rebuilt source can produce
+a different embedded IPFS hash after even an ABI naming or interface-only edit.
 The release gate compares the restricted-token creation code embedded in the
 factory runtime against the independently reproduced token artifact. Select artifacts by metadata and
 compilation target; a historical flat `out/<name>.sol` file can be stale when
