@@ -252,6 +252,41 @@ contract BasketRewardLedgerTest is Test {
         assertEq(ledger.takeTreasuryDust(ASSET), 0);
     }
 
+    function testMaturityAndMatureDebitFlushBothAssetsBeforeFinalExit() public {
+        uint256 oldShares = 3e27;
+        uint256 newShares = oldShares + 1;
+        _move(address(0), ALICE, oldShares, 0, 0);
+        vm.warp(124 hours);
+        ledger.accrueReserved(ASSET, 4);
+        ledger.accrueReserved(SECOND_ASSET, 8);
+        _move(address(0), BOB, newShares, 0, 0);
+
+        vm.warp(148 hours);
+        _expectDust(ASSET, 1);
+        _expectDust(SECOND_ASSET, 2);
+        _move(ALICE, MANAGER, oldShares, oldShares, 0);
+        assertEq(ledger.effectiveEligibleShares(), newShares);
+        assertEq(ledger.earned(BOB, ASSET), 0);
+        assertEq(ledger.earned(BOB, SECOND_ASSET), 0);
+
+        ledger.accrueReserved(ASSET, 5);
+        ledger.accrueReserved(SECOND_ASSET, 8);
+        // Both asset remainders flush before the last exit reconciles the period.
+        _expectDust(ASSET, 1);
+        _expectDust(SECOND_ASSET, 1);
+        _expectDust(ASSET, 1);
+        _expectDust(SECOND_ASSET, 1);
+        _move(BOB, MANAGER, newShares, newShares, oldShares);
+
+        assertEq(ledger.effectiveEligibleShares(), 0);
+        assertEq(ledger.takeReward(ALICE, ASSET), 3);
+        assertEq(ledger.takeReward(ALICE, SECOND_ASSET), 6);
+        assertEq(ledger.takeReward(BOB, ASSET), 3);
+        assertEq(ledger.takeReward(BOB, SECOND_ASSET), 6);
+        assertEq(ledger.takeTreasuryDust(ASSET), 3);
+        assertEq(ledger.takeTreasuryDust(SECOND_ASSET), 4);
+    }
+
     function testFuzzIndependentAssetConservationAfterFullExit(uint256 a, uint256 b, uint256 x, uint256 y) public {
         a = bound(a, 1, 1e30);
         b = bound(b, 1, 1e30);
@@ -288,6 +323,11 @@ contract BasketRewardLedgerTest is Test {
         assertEq(actualPending, pending);
         assertEq(actualStart, start);
         assertEq(actualMaturity, maturity);
+    }
+
+    function _expectDust(address asset, uint256 amount) private {
+        vm.expectEmit(true, false, false, true, address(ledger));
+        emit StaticsBasketRewardLedger.TreasuryDustAssigned(asset, amount);
     }
 
     function _move(address from, address to, uint256 value, uint256 fromBalance, uint256 toBalance) internal {

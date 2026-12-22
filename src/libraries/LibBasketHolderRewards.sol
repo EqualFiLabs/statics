@@ -34,17 +34,12 @@ library LibBasketHolderRewards {
         return impaired & (uint256(1) << LibBasket.assetIndex(configured, basketId, asset)) != 0;
     }
 
-    function canFundAsset(IStaticsBasketRewardLedger ledger, uint256 basketId, address asset)
-        internal
-        view
-        returns (bool)
-    {
-        return !LibRewardPolicy.isRestricted(asset) && ledger.isRewardAsset(asset) && !isImpaired(basketId, asset);
+    function canFundSupportedAsset(uint256 basketId, address asset) internal view returns (bool) {
+        return !LibRewardPolicy.isRestricted(asset) && !isImpaired(basketId, asset);
     }
 
     function canAllocate(uint256 basketId, address asset, uint256 amount) internal view returns (bool) {
-        IStaticsBasketRewardLedger ledger = ledgerFor(basketId);
-        return canFundAsset(ledger, basketId, asset) && ledger.canAccrueReserved(asset, amount);
+        return _canAllocate(ledgerFor(basketId), basketId, asset, amount);
     }
 
     function allocatePrimaryFee(uint256 basketId, uint256 assetIndex, uint256 grossFee) internal {
@@ -52,7 +47,7 @@ library LibBasketHolderRewards {
         address asset = LibBasket.basketStorage().baskets[basketId].assets[assetIndex];
         bytes32 sourceAccount = LibCustody.basketAccount(basketId);
         uint256 holderAmount =
-            LibBasketRewardTerms.eligibleFeeShare(grossFee, LibBasket.mintRedemptionStakerShareBps(basketId), true);
+            LibBasketRewardTerms.eligibleFeeShare(grossFee, LibBasket.mintRedemptionStakerShareBps(basketId));
         if (!_tryAllocatePrimaryFee(basketId, sourceAccount, asset, assetIndex, holderAmount)) holderAmount = 0;
 
         uint256 treasuryAmount = grossFee - holderAmount;
@@ -85,10 +80,18 @@ library LibBasketHolderRewards {
     {
         if (amount == 0) return false;
         IStaticsBasketRewardLedger ledger = ledgerFor(basketId);
-        if (!canFundAsset(ledger, basketId, asset) || !ledger.canAccrueReserved(asset, amount)) return false;
+        if (!_canAllocate(ledger, basketId, asset, amount)) return false;
 
         _accrueReserved(basketId, sourceAccount, asset, amount, ledger);
         return true;
+    }
+
+    function _canAllocate(IStaticsBasketRewardLedger ledger, uint256 basketId, address asset, uint256 amount)
+        private
+        view
+        returns (bool)
+    {
+        return ledger.canAccrueReserved(asset, amount) && canFundSupportedAsset(basketId, asset);
     }
 
     function _accrueReserved(

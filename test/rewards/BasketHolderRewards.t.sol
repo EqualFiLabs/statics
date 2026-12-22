@@ -56,6 +56,17 @@ contract BasketHolderRewardsTest is StaticsTestBase {
         assertEq(taxed.balanceOf(address(diamond)), balance);
     }
 
+    function testFundingChecksAssetMembershipOnce() public {
+        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
+        _mintTo(basketId, alice, 1 ether);
+        vm.warp(block.timestamp + 25 hours);
+
+        IStaticsBasketRewardLedger ledger = IStaticsBasketToken(token).rewardLedger();
+        vm.expectCall(address(ledger), abi.encodeCall(IStaticsBasketRewardLedger.isRewardAsset, (address(assetA))), 1);
+        assertEq(_fund(basketId, assetA, 1 ether), 1 ether);
+        assertEq(ledger.earned(alice, address(assetA)), 1 ether);
+    }
+
     function testRewardTokenCallbacksCannotReenterCustodyOrPayTwice() public {
         MockReentrantERC20 token = new MockReentrantERC20();
         uint256 basketId = _basketWithConstituent(token);

@@ -31,9 +31,9 @@ contract MathFV {
     }
 
     function check_feeRemainder(uint64 gross) public pure {
-        uint256 part = Terms.eligibleFeeShare(gross, 7500, true);
-        assert(part == uint256(gross) * 3 / 4 && part <= gross);
-        assert(Terms.eligibleFeeShare(gross, 7500, false) == 0);
+        uint256 part = Terms.eligibleFeeShare(gross, 7500);
+        assert(part == uint256(gross) * 3 / 4);
+        assert(uint256(gross) - part == (uint256(gross) + 3) / 4);
     }
 
     function check_backingRoundTrip(uint64 s, uint64 d) public pure {

@@ -1,12 +1,15 @@
-rule allocation(env e,uint128 gross,uint16 bps,bool ok) {
+rule allocation(env e,uint128 gross,uint16 bps) {
  require e.msg.value == 0;
  require bps <= 10000;
- mathint part = fee@withrevert(e,gross,bps,ok);
+ mathint part = fee@withrevert(e,gross,bps);
  assert !lastReverted;
  assert part <= gross;
- assert !ok => part == 0;
- assert ok => (part*10000 <= to_mathint(gross)*bps && (part+1)*10000 > to_mathint(gross)*bps);
- satisfy ok && part > 0 && part < gross;
+ mathint scaled = to_mathint(gross)*bps;
+ assert part*10000 <= scaled && (part+1)*10000 > scaled;
+ mathint remainder = to_mathint(gross)-part;
+ mathint scaledTreasury = to_mathint(gross)*10000-scaled;
+ assert (remainder-1)*10000 < scaledTreasury && remainder*10000 >= scaledTreasury;
+ satisfy part > 0 && part < gross && part*10000 < scaled;
 }
 rule alignedMaturity(env e,uint32 t) {
  require e.msg.value == 0;
