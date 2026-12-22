@@ -26,10 +26,13 @@ library LibBasketMint {
 
     struct MintSettlement {
         uint256 basketId;
-        uint256 shares;
-        uint256 supply;
         address payer;
         bytes32 custodyAccount;
+    }
+
+    struct MintQuote {
+        uint256[] amountsIn;
+        uint256[] backing;
     }
 
     function mintFromPayer(
@@ -62,89 +65,94 @@ library LibBasketMint {
         }
         if (shares == 0) revert InvalidShares();
         if (receiver == address(0)) revert InvalidReceiver();
-        LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
         LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         if (!launch || configured.status != IStaticsBasket.BasketStatus.Pending) {
             LibBasket.enforceActive(configured, basketId);
         }
         uint256 length = configured.assets.length;
         if (maxAmountsIn.length != length) revert InvalidAmountsLength();
-        uint256 supply = IERC20(configured.token).totalSupply();
-        amountsIn = quote(configured, shares, supply);
-        MintSettlement memory settlement =
-            MintSettlement(basketId, shares, supply, payer, LibCustody.basketAccount(basketId));
+        MintQuote memory quoted = quote(configured, shares, IERC20(configured.token).totalSupply(), true);
+        MintSettlement memory settlement = MintSettlement(basketId, payer, LibCustody.basketAccount(basketId));
 
         for (uint256 i; i < length; ++i) {
-            _pullAsset(bs, configured, settlement, maxAmountsIn, amountsIn, i);
+            _pullAsset(configured, settlement, quoted, maxAmountsIn[i], i);
         }
         StaticsBasketToken(configured.token).mint(receiver, shares);
         emit IStaticsBasket.BasketMinted(basketId, payer, receiver, shares);
+        return quoted.amountsIn;
     }
 
     function _pullAsset(
-        LibBasket.BasketStorage storage bs,
         LibBasket.Basket storage configured,
         MintSettlement memory settlement,
-        uint256[] memory maxAmountsIn,
-        uint256[] memory amountsIn,
+        MintQuote memory quoted,
+        uint256 maximum,
         uint256 index
     ) private {
         address asset = configured.assets[index];
-        uint256 required = amountsIn[index];
-        if (required > maxAmountsIn[index]) revert MaximumInputExceeded(asset, required, maxAmountsIn[index]);
-        uint256 baseIn =
-            LibBasket.backingIncrease(configured.bundleAmounts[index], settlement.supply, settlement.shares);
+        uint256 required = quoted.amountsIn[index];
+        if (required > maximum) revert MaximumInputExceeded(asset, required, maximum);
+        uint256 baseIn = quoted.backing[index];
         uint256 payerBefore = IERC20(asset).balanceOf(settlement.payer);
         uint256 received = LibCustody.pullAndReserve(settlement.custodyAccount, asset, settlement.payer, required);
         uint256 payerAfter = IERC20(asset).balanceOf(settlement.payer);
         uint256 debit = payerBefore > payerAfter ? payerBefore - payerAfter : 0;
-        if (debit > maxAmountsIn[index]) {
-            revert InputDebitExceedsMaximum(asset, debit, maxAmountsIn[index]);
-        }
+        if (debit > maximum) revert InputDebitExceedsMaximum(asset, debit, maximum);
         if (received < baseIn) revert InsufficientTransferReceived(asset, baseIn, received);
-        amountsIn[index] = received;
-        bs.vaultBalances[settlement.basketId][asset] += baseIn;
-        LibBasketHolderRewards.allocatePrimaryFee(settlement.basketId, asset, received - baseIn);
+        quoted.amountsIn[index] = received;
+        LibBasket.basketStorage().vaultBalances[settlement.basketId][asset] += baseIn;
+        LibBasketHolderRewards.allocatePrimaryFee(settlement.basketId, index, received - baseIn);
     }
 
-    function mintFromRetainedPrincipal(uint256 basketId, uint256 shares, address payer, address receiver)
+    function validateRetainedMint(uint256 basketId, uint256 shares, address receiver)
         internal
-        returns (uint256[] memory amountsIn)
+        view
+        returns (LibBasket.Basket storage configured)
     {
         if (LibGovernance.governanceStorage().pausedActions & LibGovernance.PAUSE_MINT != 0) {
             revert ActionPaused(LibGovernance.PAUSE_MINT);
         }
         if (shares == 0) revert InvalidShares();
         if (receiver == address(0)) revert InvalidReceiver();
-        LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
-        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
+        configured = LibBasket.requireBasket(basketId);
         LibBasket.enforceActive(configured, basketId);
-        uint256 supply = IERC20(configured.token).totalSupply();
-        amountsIn = quote(configured, shares, supply);
+    }
+
+    /// @dev Consume a same-state internal quote after validating the mint and covering every input.
+    function mintFromRetainedPrincipal(
+        LibBasket.Basket storage configured,
+        uint256 basketId,
+        uint256 shares,
+        address payer,
+        address receiver,
+        MintQuote memory quoted
+    ) internal {
+        LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
         uint256 length = configured.assets.length;
         for (uint256 i; i < length; ++i) {
-            address asset = configured.assets[i];
-            uint256 baseIn = LibBasket.backingIncrease(configured.bundleAmounts[i], supply, shares);
-            bs.vaultBalances[basketId][asset] += baseIn;
-            LibBasketHolderRewards.allocatePrimaryFee(basketId, asset, amountsIn[i] - baseIn);
+            uint256 baseIn = quoted.backing[i];
+            bs.vaultBalances[basketId][configured.assets[i]] += baseIn;
+            LibBasketHolderRewards.allocatePrimaryFee(basketId, i, quoted.amountsIn[i] - baseIn);
         }
         StaticsBasketToken(configured.token).mint(receiver, shares);
         emit IStaticsBasket.BasketMinted(basketId, payer, receiver, shares);
     }
 
-    function quote(LibBasket.Basket storage configured, uint256 shares, uint256 supply)
+    function quote(LibBasket.Basket storage configured, uint256 shares, uint256 supply, bool retainBacking)
         internal
         view
-        returns (uint256[] memory amountsIn)
+        returns (MintQuote memory quoted)
     {
         if (shares == 0) revert InvalidShares();
         uint256 length = configured.assets.length;
         uint256 feeShares = LibBasket.selectFeeShares(configured.mintFeeTiers, shares);
-        amountsIn = new uint256[](length);
+        quoted.amountsIn = new uint256[](length);
+        if (retainBacking) quoted.backing = new uint256[](length);
         for (uint256 i; i < length; ++i) {
             uint256 bundleAmount = configured.bundleAmounts[i];
-            amountsIn[i] = LibBasket.backingIncrease(bundleAmount, supply, shares)
-                + LibBasket.convertFeeShares(bundleAmount, feeShares);
+            uint256 baseIn = LibBasket.backingIncrease(bundleAmount, supply, shares);
+            quoted.amountsIn[i] = baseIn + LibBasket.convertFeeShares(bundleAmount, feeShares);
+            if (retainBacking) quoted.backing[i] = baseIn;
         }
     }
 }

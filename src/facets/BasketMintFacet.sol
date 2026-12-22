@@ -44,6 +44,6 @@ contract BasketMintFacet is ReentrancyGuard {
 
     function quoteMint(uint256 basketId, uint256 shares) external view returns (uint256[] memory amountsIn) {
         LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
-        amountsIn = LibBasketMint.quote(configured, shares, IERC20(configured.token).totalSupply());
+        amountsIn = LibBasketMint.quote(configured, shares, IERC20(configured.token).totalSupply(), false).amountsIn;
     }
 }

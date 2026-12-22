@@ -106,7 +106,7 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
 
         PreparedBorrow memory prepared = _preparePools(ls, configured, request.basketId, pools);
         uint256[] memory principals;
-        uint256[] memory mintInputs;
+        LibBasketMint.MintQuote memory mintQuote;
         {
             LibLoanOrigination.OriginationRequest memory origination = LibLoanOrigination.OriginationRequest({
                 basketId: request.basketId,
@@ -116,14 +116,23 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
                 principalReceiver: address(0)
             });
             (loanId, principals) = LibLoanOrigination.originate(origination);
-            mintInputs = LibBasketMint.quote(configured, prepared.basketShares, IERC20(configured.token).totalSupply());
-            _verifyPrincipalCoverage(configured, principals, mintInputs, prepared.assetAmounts);
+            mintQuote =
+                LibBasketMint.quote(configured, prepared.basketShares, IERC20(configured.token).totalSupply(), true);
+            _verifyPrincipalCoverage(configured, principals, mintQuote.amountsIn, prepared.assetAmounts);
         }
-        LibBasketMint.mintFromRetainedPrincipal(request.basketId, prepared.basketShares, msg.sender, address(this));
+        configured = LibBasketMint.validateRetainedMint(request.basketId, prepared.basketShares, address(this));
+        LibBasketMint.mintFromRetainedPrincipal(
+            configured, request.basketId, prepared.basketShares, msg.sender, address(this), mintQuote
+        );
 
         v4TokenIds = _provideLiquidity(_provisionContext(ls, configured, loanId, request), prepared.pools);
         _refundPrincipals(
-            configured, request.basketId, principals, mintInputs, prepared.assetAmounts, request.refundRecipient
+            configured,
+            request.basketId,
+            principals,
+            mintQuote.amountsIn,
+            prepared.assetAmounts,
+            request.refundRecipient
         );
         emit BorrowedLiquidityProvided(
             loanId,
@@ -177,13 +186,14 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
         uint256 length = pools.length;
         result.pools = new PreparedPool[](length);
         result.assetAmounts = new uint256[](length);
-        bool[] memory seen = new bool[](length);
+        uint256 seen = 0;
 
         for (uint256 i; i < length; ++i) {
             LiquidityParams calldata supplied = pools[i];
             uint256 assetIndex = LibBasket.assetIndex(configured, basketId, supplied.asset);
-            if (seen[assetIndex]) revert DuplicatePoolAsset(supplied.asset);
-            seen[assetIndex] = true;
+            uint256 assetBit = uint256(1) << assetIndex;
+            if (seen & assetBit != 0) revert DuplicatePoolAsset(supplied.asset);
+            seen |= assetBit;
             result.pools[i] = _preparePool(ls, configured, basketId, supplied);
             result.assetAmounts[assetIndex] = result.pools[i].assetAmount;
             result.basketShares += result.pools[i].basketAmount;
