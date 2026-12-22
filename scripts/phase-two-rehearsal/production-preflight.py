@@ -16,6 +16,7 @@ from chain_gas_policy import transaction_limit
 from execution_evidence import append, capture, local_rpc, require, save  # noqa: E402
 from phase_two_pin import CANDIDATE_ROLES as ROLES, CONVERSION_SIGNATURES, FACET_COUNT, SELECTOR_COUNT, BLOCK_ENV, HASH_ENV, CHAIN_ID, fork_pin
 from wallet_evidence import validate_wallet_summary
+from selector_evidence import totals as selector_totals
 from phase_two_runtime import ZERO, abi, command, data, decoded, keccak, selector  # noqa: E402
 
 FORMAT = "statics-phase-two-production-candidate-v4"
@@ -269,12 +270,12 @@ def selector_inventory(simulated):
     return result
 
 
-def validate_release_manifest(release, simulated):
+def validate_release_manifest(release, simulated, coverage):
     without_id = dict(release)
     release_id = without_id.pop("releaseId", None)
     require(release_id == digest(without_id), "release manifest digest drift")
     evidence = release.get("rehearsal", {})
-    require(release.get("format") == 2 and evidence.get("chainId") == CHAIN_ID,
+    require(release.get("format") == 3 and evidence.get("chainId") == CHAIN_ID,
             "expected one Robinhood rehearsal")
     require(digest(simulated) == evidence.get("checkedSha256"), "frozen combined selector inventory digest drift")
     pin = fork_pin({BLOCK_ENV: str(evidence.get("forkBlock")), HASH_ENV: evidence.get("forkBlockHash")})
@@ -292,7 +293,19 @@ def validate_release_manifest(release, simulated):
         require(artifact in release.get("contracts", {})
                 and simulated.get("contracts", {}).get(artifact, {}).get("artifact") == artifact,
                 "frozen release lacks qualified deployment: " + artifact)
-    return selector_inventory(simulated)
+    routes = selector_inventory(simulated)
+    expected = evidence.get("selectorCoverage", {})
+    require(digest(coverage) == expected.get("sha256"), "selector coverage digest drift")
+    require(all(coverage.get(key) == evidence[key] for key in ("sourceCommit", "forkBlock", "forkBlockHash"))
+            and coverage.get("diamond") == original["diamond"].lower()
+            and coverage.get("postUpgradeBlock") == anchor
+            and coverage.get("cutTransactionHash") == expected["cutTransactionHash"],
+            "selector coverage release drift")
+    rows = coverage["selectors"]
+    require({selected: item["facet"] for selected, item in rows.items()} == routes,
+            "selector coverage inventory drift")
+    require(selector_totals(rows) == coverage["counts"] == expected.get("counts"), "selector coverage counts drift")
+    return routes
 
 
 def validate_safe(candidate, safe, expected_selectors):
@@ -444,7 +457,8 @@ class Preflight:
     def _validate_inputs(self):
         c = self.candidate
         inventory, _ = load_json(self.release_dir / "combined-contracts.json", "frozen combined selector inventory")
-        self.expected_selector_artifacts = validate_release_manifest(self.release, inventory)
+        coverage, _ = load_json(self.release_dir / "selector-coverage.json", "frozen selector coverage")
+        self.expected_selector_artifacts = validate_release_manifest(self.release, inventory, coverage)
         conversion = self.release.get("conversion", {})
         require(conversion.get("facetCount") == FACET_COUNT and conversion.get("selectorCount") == SELECTOR_COUNT,
                 "release evidence does not cover the full conversion receipt matrix")

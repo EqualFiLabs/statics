@@ -116,6 +116,38 @@ tests. The gate compares the selector inventory against the frozen compiler
 artifacts and binds wallet evidence to the cut transaction, the last
 setup block and the original Diamond. The wallet cases have no standalone runner.
 
+### Selector coverage
+
+The format 3 release manifest binds `selector-coverage.json` to the commit,
+fork block and hash, original Diamond, successful cut and wallet checkpoint.
+Production preflight checks the digest, totals and installed selector map.
+The report includes every installed signature with its facet, address, ABI
+mutability and whether it existed before the cut. Coverage is a measurement.
+Unobserved methods remain visible while lifecycle coverage is being extended.
+
+Each selector keeps one example per source and outcome. For a transaction,
+follow the file, block hash, transaction hash and call path. For a standalone
+read, follow the journal line and block hash. Conversion paths are relative
+to the release directory. Other paths are relative to the rehearsal run.
+Wallet cases retain the first successful Diamond read per selector per case
+and the full mined transaction traces before restoring their snapshots.
+
+- `primarySuccessful` covers main lifecycle and wallet calls after the cut.
+- `successful` also includes the supplementary conversion receipt matrix and
+  the temporary Morpho branch. Only selectors in the Phase 2 inventory qualify.
+- A mined external call must dispatch to the installed facet. A nested call
+  counts once. The delegatecall is evidence of dispatch. A child rolled back
+  by a parent cannot count as a success or as an independent rejection.
+- `reverted` counts selectors with observed EVM errors. Mandatory rejection
+  cases separately require their expected error and rollback checks.
+- `revertOnly`, `successful` and `unobserved` partition the inventory.
+  Installation activity stays separate. Only view and pure methods receive
+  coverage from standalone calls.
+
+Foundry strategy results retain a representative execution trace per passing
+test, including one representative trace for the fuzz test. These simulations
+do not contribute to mined coverage.
+
 Run the real-PoolManager stateful settlement hammer separately:
 
 ```sh
