@@ -1,12 +1,13 @@
-"""Wallet batch payout regressions using mined transactions on a prepared loopback fork."""
+"""Wallet batch payout regressions using mined transactions on the post-upgrade Phase Two fork."""
 
 import json
 import subprocess
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import execution
+
+from .local import impersonated
 
 UNIT = 10**18
 ZERO_ADDRESS = "0x" + "00" * 20
@@ -45,7 +46,7 @@ def local_wallet(index):
     return "0x" + keccak(f"Statics wallet batch payout regression {index}")[-40:]
 
 
-def run(fixtures: Path, output: Path, endpoint, pin, bytecode: str) -> dict[str, int]:
+def run(run, output: Path, bytecode: str):
     if not output.is_dir() or any(output.iterdir()):
         raise ValueError("wallet payout output must be an empty directory")
     if not bytecode.startswith("0x"):
@@ -58,17 +59,20 @@ def run(fixtures: Path, output: Path, endpoint, pin, bytecode: str) -> dict[str,
     if b"\x64ipfs\x58\x22\x12\x20" not in trailer:
         raise ValueError("wallet payout token is missing an IPFS metadata commitment")
 
-    with execution.prepared_fixture(fixtures, "16-buy", endpoint, pin) as (url, fixture):
-        parsed = urlsplit(url)
-        if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not parsed.port:
-            raise ValueError("wallet payouts require a loopback Anvil fork")
-        assert int(execution.rpc(url, "eth_chainId", []), 16) == pin["chainId"]
-        cases = PayoutCases(url, fixture["core"].lower(), output)
+    cases = PayoutCases(run.url, run.diamond.lower(), output)
+    with impersonated(run, (run.owner.lower(), cases.funder, *cases.wallets)):
         cases.launch(bytecode)
         cases.check_batch_payouts()
         cases.check_exit_and_dust()
         cases.check_new_period()
-        return {"receipts": len(cases.transactions), "reverted": cases.reverted}
+    return {
+        "core": cases.core,
+        "basketId": cases.basket,
+        "share": cases.token,
+        "ledger": cases.ledger,
+        "receipts": len(cases.transactions),
+        "reverted": cases.reverted,
+    }
 
 
 class PayoutCases:
@@ -148,7 +152,6 @@ class PayoutCases:
     def launch(self, bytecode):
         owner = f"0x{self.read(self.core, 'owner()'):040x}"
         for account in [owner, self.funder, *self.wallets]:
-            self.rpc("anvil_impersonateAccount", [account])
             self.rpc("anvil_setBalance", [account, hex(20 * UNIT)])
 
         deployed = self.send("deploy-payout-token", self.funder, None, bytecode)

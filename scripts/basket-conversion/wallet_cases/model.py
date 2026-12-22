@@ -65,7 +65,7 @@ def wait_local(url, h):
 
 class WalletModel:
     def fx(self, name):
-        return json.loads((self.fixtures / ("16-" + name + "-fixture.json")).read_text())
+        return self.fixture["variants"][name]
 
     def rpc(self, m, *params):
         return e.rpc(self.url, m, list(params))
@@ -102,10 +102,9 @@ class WalletModel:
         assert len(out) == len(rows)
         return out
 
-    def __init__(self, local, fixture, directory, destination, connection):
+    def __init__(self, local, fixture, destination, connection):
         self.url = local
         self.fixture = fixture
-        self.fixtures = directory
         self.output = destination
         self.http = connection
         assert self.url.startswith("http://127.0.0.1:") and self.rpc("eth_chainId") == hex(4663)
@@ -366,17 +365,14 @@ class WalletModel:
         self.seq += 1
         ok = int(r["status"], 16)
         reason = ""
+        trace = None
         if not ok or err:
             trace = self.rpc("debug_traceTransaction", h, {"tracer": "callTracer"})
             reason = trace.get("output", "")[:10]
-            assert err and (not ok) and (reason == selector(err)), (
-                self.seq,
-                op,
-                err,
-                reason,
-                trace.get("output", "")[:200],
-                ok,
-            )
+            if not (err and not ok and reason == selector(err)):
+                failure = {"kind": op, "tx": tx, "receipt": r, "trace": trace, "expected": err}
+                (self.output / "failure.json").write_text(json.dumps(failure, indent=2) + "\n")
+                raise AssertionError((self.seq, op, err, reason, trace.get("output", "")[:200], ok))
             assert not r["logs"]
             self.errors[op] += 1
         else:
@@ -418,6 +414,8 @@ class WalletModel:
             "after": digest(self.state),
             "openLoans": len(self.loans),
         }
+        if trace is not None:
+            item["trace"] = trace
         (self.output / f"{self.seq:05}.json").write_text(json.dumps(item, separators=(",", ":")))
         return r
 
@@ -540,14 +538,9 @@ class WalletModel:
 
     def swap(self, u, sell, n):
         zero = (self.pool_key[0] == self.share) == sell
-        sig = "swap(" + B + ",(bool,int256,uint160))"
-        args = encode(
-            [B, "(bool,int256,uint160)"],
-            [
-                self.pool_key,
-                (zero, -n, 4295128740 if zero else 1461446703485210103287273052203988822378723970341),
-            ],
-        )
+        sig = "run(" + B + ",uint256,int256,bool,uint160)"
+        price_limit = 4295128740 if zero else 1461446703485210103287273052203988822378723970341
+        args = encode([B, "uint256", "int256", "bool", "uint160"], [self.pool_key, 0, -n, zero, price_limit])
         operation = "swap-out" if sell else "swap-in"
         prev = self.state
         self.send(operation, u, self.market_router, selector(sig) + args.hex())

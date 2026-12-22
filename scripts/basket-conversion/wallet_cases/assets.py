@@ -5,6 +5,8 @@ import subprocess
 
 import execution as conversion
 
+from .local import impersonated
+
 E18 = 10**18
 E6 = 10**6
 ZERO = "0x" + "00" * 20
@@ -34,9 +36,10 @@ def word(value):
 
 
 class Rehearsal:
-    def __init__(self, local, output, config):
-        self.local, self.output = local, output
-        self.core, self.wallet, self.quote = [config[k].lower() for k in ("core", "holder", "quote")]
+    def __init__(self, run, output, quote):
+        self.local, self.output = run.url, output
+        self.core, self.wallet, self.quote = run.diamond.lower(), run.alice.lower(), quote.lower()
+        self.creator = run.owner.lower() if self.at(self.core, "creationFee()") == 0 else self.wallet
         self.receipts = []
 
     def send(self, name, sender, target, data, *, expected_error=None, value=0):
@@ -96,8 +99,6 @@ class Rehearsal:
         assert int(event["data"], 16) == amount
 
     def init(self, creation):
-        for actor in (self.wallet, FUNDER, SUBMITTER):
-            rpc(self.local, "anvil_impersonateAccount", [actor])
         for actor in (FUNDER, SUBMITTER):
             rpc(self.local, "anvil_setBalance", [actor, hex(10 * E18)])
         assert self.balance(self.quote, self.wallet) >= 10 * E6
@@ -115,7 +116,7 @@ class Rehearsal:
         now = int(rpc(self.local, "eth_getBlockByNumber", ["latest", False])["timestamp"], 16)
         launch = self.typed(
             "launch-on-pinned-pool-manager",
-            self.wallet,
+            self.creator,
             self.core,
             LAUNCH,
             params,
@@ -126,7 +127,7 @@ class Rehearsal:
         )
         (event,) = self.logs(launch, self.core, "BasketLaunched(uint256,address,address,uint256,uint256)")
         self.id, self.token = int(event["topics"][1], 16), "0x" + event["topics"][2][-40:]
-        assert event["topics"][3] == "0x" + word(self.wallet) and self.id == 0
+        assert event["topics"][3] == "0x" + word(self.creator) and self.id == 0
         init = "Initialize(bytes32,address,address,uint24,int24,address,uint160,int24)"
         assert len(self.logs(launch, conversion.PM, init)) == 2
         assert self.at(self.core, "basketStatus(uint256)", self.id) == 0
@@ -356,24 +357,30 @@ class Rehearsal:
         }
 
 
-def run(fixtures, output, endpoint, pin, bytecode):
-    config = json.loads((fixtures / "2-buy-fixture.json").read_text())
-    # Start before the exported basket launches, preserving the pinned USDG and PoolManager.
-    base = fixtures / "2-buy-base-state.json"
-    with conversion.anvil_fork(endpoint, pin) as local:
-        assert local.startswith("http://127.0.0.1:")
-        upstream_pm = rpc(local, "eth_getCode", [conversion.PM, "latest"])
-        assert keccak(upstream_pm) == "0xbd3881180b547f5fe817545743cfb4343e96b1bc6640dcd70c106b0066e95626"
-        upstream_quote = rpc(local, "eth_getCode", [config["quote"], "latest"])
-        assert upstream_quote != "0x"
-        conversion.install(local, json.loads(base.read_text()))
-        assert rpc(local, "eth_getCode", [conversion.PM, "latest"]) == upstream_pm
-        assert rpc(local, "eth_getCode", [config["quote"], "latest"]) == upstream_quote
-        replay = Rehearsal(local, output, config)
+def run(run, output, bytecode):
+    from .market import USDG, fund_quote
+
+    local = run.url
+    assert run.pool_manager.lower() == conversion.PM.lower()
+    upstream_pm = rpc(local, "eth_getCode", [conversion.PM, "latest"])
+    assert keccak(upstream_pm) == "0xbd3881180b547f5fe817545743cfb4343e96b1bc6640dcd70c106b0066e95626"
+    upstream_quote = rpc(local, "eth_getCode", [USDG, "latest"])
+    assert upstream_quote != "0x"
+
+    replay = Rehearsal(run, output, USDG)
+    funding = fund_quote(run, replay.wallet, 10 * E6)
+    (output / "funding.json").write_text(json.dumps(funding, indent=2) + "\n")
+    with impersonated(run, (replay.creator, replay.wallet, FUNDER, SUBMITTER)):
         replay.init(bytecode)
         states = replay.exercise()
-        (output / "balances.json").write_text(json.dumps(states, indent=2))
-        return {
-            "receipts": len(replay.receipts),
-            "reverted": sum(row["status"] == 0 for row in replay.receipts),
-        }
+    assert rpc(local, "eth_getCode", [conversion.PM, "latest"]) == upstream_pm
+    assert rpc(local, "eth_getCode", [USDG, "latest"]) == upstream_quote
+    (output / "balances.json").write_text(json.dumps(states, indent=2) + "\n")
+    return {
+        "core": replay.core,
+        "basketId": replay.id,
+        "share": replay.token,
+        "ledger": replay.ledger,
+        "receipts": len(replay.receipts),
+        "reverted": sum(row["status"] == 0 for row in replay.receipts),
+    }
