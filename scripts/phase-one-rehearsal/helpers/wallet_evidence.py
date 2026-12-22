@@ -62,7 +62,7 @@ def _hash(value):
 
 
 def _number(value):
-    return int(_hex(value, r"0x(?:0|[1-9a-f][0-9a-f]*)", "wallet evidence block number"), 16)
+    return int(_hex(value, r"0x(?:0|[1-9a-f][0-9a-f]*)", "wallet evidence quantity"), 16)
 
 
 def _block(value):
@@ -173,7 +173,9 @@ def _check_mined(row):
             == _address(trace["from"]), "wallet sender mismatch")
     calldata = _hex(request["data"], r"0x(?:[a-fA-F0-9]{2})*", "wallet calldata").lower()
     require(calldata == tx["input"].lower() == trace["input"].lower(), "wallet calldata mismatch")
-    require(_number(tx["value"]) == _number(request.get("value", "0x0")), "wallet value mismatch")
+    require(_number(trace["value"]) == _number(tx["value"]) == _number(request.get("value", "0x0")),
+            "wallet value mismatch")
+    require(_number(trace["gasUsed"]) == _number(receipt["gasUsed"]), "wallet gas used mismatch")
     if receipt["to"] is None:
         require(request.get("to") is None and tx["to"] is None and trace["type"] == "CREATE"
                 and _address(trace["to"]) == _address(receipt["contractAddress"]), "wallet creation target mismatch")
@@ -247,6 +249,16 @@ def _check_case_rows(evidence, case, summary, market):
     succeeded, reverted, hashes, launches = Counter(), Counter(), set(), []
     latest = summary["startBlock"]
     known_blocks = {start: latest["hash"]}
+    if case == "assets":
+        funding_row = evidence.read("assets/funding.json")
+        _check_mined(funding_row)
+        funding = funding_row["receipt"]
+        latest = _receipt_block(funding)
+        height = _block(latest)
+        require(funding["status"] == "0x1" and _address(funding["to"]) == market["quote"] and start < height,
+                "wallet asset case lacks mined quote funding after its opening block")
+        hashes.add(funding["transactionHash"])
+        known_blocks[height] = latest["hash"]
     for sequence, path in enumerate(files, 1):
         row = evidence.read(f"{case}/{path.name}")
         receipt = row["receipt"]
@@ -386,12 +398,6 @@ def _check_wallet_cases(run, candidate, fixture):
     balances = evidence.read("assets/balances.json")
     require(balances["initial"]["basketSupply"] == balances["final"]["basketSupply"] > 0,
             "wallet asset case lost backing share supply")
-    funding_row = evidence.read("assets/funding.json")
-    _check_mined(funding_row)
-    funding = funding_row["receipt"]
-    require(funding["status"] == "0x1" and _address(funding["to"]) == market["quote"]
-            and _block(baseline) < _block(_receipt_block(funding)) < _block(reports["assets"]["endBlock"]),
-            "wallet asset case lacks mined quote funding")
     summary["sha256"] = evidence.digest()
     return summary
 

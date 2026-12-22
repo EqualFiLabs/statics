@@ -26,10 +26,10 @@ def mined(number, target, failed=False):
     sender, payload = address(4), "0x12345678"
     identity = dict(blockHash=block["hash"], blockNumber=block["number"], transactionIndex="0x0",
                     to=target, **{"from": sender})
-    receipt = dict(identity, transactionHash=tx_hash, status="0x0" if failed else "0x1", logs=[],
+    receipt = dict(identity, transactionHash=tx_hash, status="0x0" if failed else "0x1", logs=[], gasUsed="0x5208",
                    contractAddress=address(5) if target is None else None)
     trace = {"from": sender, "to": target or receipt["contractAddress"], "input": payload,
-             "type": "CREATE" if target is None else "CALL"}
+             "type": "CREATE" if target is None else "CALL", "gasUsed": "0x5208", "value": "0x0"}
     if failed:
         trace.update(error="execution reverted", output="0x12345678")
     return {"receipt": receipt, "tx": {"from": sender, "to": target, "data": payload}, "trace": trace,
@@ -98,15 +98,7 @@ class WalletEvidenceTests(TestCase):
                 "actual": "0x12345678" if failed else "",
             }
             (directory / f"{seq:05}.json").write_text(json.dumps(row))
-        block = header(2)
-        self.view = dict(scenario="edges", status="0x1", to=self.core, selector="0x12345678", result="0x00",
-                         request={"to": self.core, "data": "0x12345678"}, blockHash=block["hash"],
-                         blockNumber=block["number"], blockFile=f"view-blocks/{block['hash']}.json")
-        self.view_path = directory / "observed-views.jsonl"
-        self.view_block_path = directory / self.view["blockFile"]
-        self.view_block_path.parent.mkdir()
-        self.view_block_path.write_text(json.dumps(block))
-        self.view_path.write_text(json.dumps(self.view) + "\n")
+        self._write_view(directory, header(2))
         return market, {
             "startBlock": header(1),
             "endBlock": header(6),
@@ -115,6 +107,43 @@ class WalletEvidenceTests(TestCase):
             "checks": 6,
             "actions": dict.fromkeys(kinds, 1),
             "expectedErrors": {"router-buy": 1},
+        }
+
+    def _write_view(self, directory, block):
+        self.view = dict(scenario=directory.name, status="0x1", to=self.core, selector="0x12345678", result="0x00",
+                         request={"to": self.core, "data": "0x12345678"}, blockHash=block["hash"],
+                         blockNumber=block["number"], blockFile=f"view-blocks/{block['hash']}.json")
+        self.view_path = directory / "observed-views.jsonl"
+        self.view_block_path = directory / self.view["blockFile"]
+        self.view_block_path.parent.mkdir(exist_ok=True)
+        self.view_block_path.write_text(json.dumps(block))
+        self.view_path.write_text(json.dumps(self.view) + "\n")
+
+    def _write_assets(self):
+        market = {"core": self.core, "quote": address(2)}
+        directory = self.root / "assets"
+        directory.mkdir()
+        funding_path = directory / "funding.json"
+        funding_path.write_text(json.dumps(mined(1, market["quote"])))
+        launch, topic = evidence.LEAF_CASES["assets"]
+        share = address(5)
+        row = mined(2, self.core)
+        row["receipt"]["logs"] = [{
+            "address": self.core, "topics": [topic, "0x" + "00" * 32, "0x" + "00" * 12 + share[2:]],
+        }]
+        (directory / f"01-{launch}.json").write_text(json.dumps(row | {"name": launch}))
+        for sequence, (name, error) in enumerate(evidence.LEAF_REVERTS["assets"].items(), 2):
+            row = mined(sequence + 1, self.core, failed=True)
+            row["trace"]["output"] = error
+            (directory / f"{sequence:02}-{name}.json").write_text(json.dumps(row | {"name": name}))
+        self._write_view(directory, header(2))
+        return market, funding_path, {
+            "startBlock": header(1),
+            "endBlock": header(5),
+            "receipts": 3,
+            "reverted": 2,
+            "basketId": 0,
+            "share": share,
         }
 
     def test_rejects_tampered_receipts_and_candidate_route(self):
@@ -148,6 +177,8 @@ class WalletEvidenceTests(TestCase):
             ("trace", "input", "0x00", "calldata"),
             ("trace", "to", address(8), "call target"),
             ("trace", "error", "execution reverted", "trace status"),
+            ("trace", "value", "0x1", "value mismatch"),
+            ("trace", "gasUsed", "0x5209", "gas used mismatch"),
             ("transaction", "hash", header(9)["hash"], "transaction hash"),
             ("block", "transactions", [], "absent from block"),
         )
@@ -206,3 +237,20 @@ class WalletEvidenceTests(TestCase):
         (self.root / "edges/00001.json").unlink()
         with self.assertRaisesRegex(ValueError, "count differs"):
             evidence._check_case_rows(wallet, "edges", report, market)
+
+    def test_asset_view_cannot_conflict_with_funding_block(self):
+        market, funding_path, report = self._write_assets()
+        wallet = evidence._Evidence(self.root)
+        evidence._check_case_rows(wallet, "assets", report, market)
+        self._write_view(funding_path.parent, header(2) | {"hash": header(20)["hash"]})
+        with self.assertRaisesRegex(ValueError, "wallet view block differs from its branch"):
+            evidence._check_case_rows(wallet, "assets", report, market)
+
+    def test_asset_funding_must_follow_opening_and_precede_numbered_receipts(self):
+        market, funding_path, report = self._write_assets()
+        wallet = evidence._Evidence(self.root)
+        for number, error in ((0, "funding after its opening block"), (3, "duplicate or unordered receipt")):
+            with self.subTest(number=number):
+                funding_path.write_text(json.dumps(mined(number, market["quote"])))
+                with self.assertRaisesRegex(ValueError, error):
+                    evidence._check_case_rows(wallet, "assets", report, market)
