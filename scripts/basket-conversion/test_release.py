@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import hashlib
 import importlib.util
 import json
@@ -17,6 +18,14 @@ FORK_BLOCK = 153_000_000
 FORK_HASH = "0x" + "a" * 64
 PIN = {"chainId": 4663, "number": hex(FORK_BLOCK), "hash": FORK_HASH}
 POST_CUT = {"number": hex(FORK_BLOCK + 8), "hash": "0x" + "b" * 64}
+
+
+def strategy_results():
+    return {"suite": {"test_results": {
+        str(i): {"status": "Success", "traces": [
+            ["Execution", {"arena": [{"parent": None, "trace": {"address": "0x01", "kind": "CALL", "success": True}}]}],
+        ]} for i in range(18)
+    }}}
 
 
 class ConversionEvidenceGateTest(unittest.TestCase):
@@ -130,15 +139,113 @@ class ConversionEvidenceGateTest(unittest.TestCase):
         self.assertEqual(rpc.call_args.args[1], [])
 
     def test_strategy_suite_rejects_missing_or_skipped_cases(self):
-        cases = {str(i): {"status": "Success"} for i in range(18)}
-        report = {"suite": {"test_results": cases}}
+        report = strategy_results()
+        cases = report["suite"]["test_results"]
         execution.fork.check_strategies(report)
+        with patch.dict(cases["0"], traces=[]), self.assertRaisesRegex(ValueError, "trace missing"):
+            execution.fork.check_strategies(report)
+        root = cases["0"]["traces"][0][1]["arena"][0]["trace"]
+        with patch.dict(root, success=False), self.assertRaisesRegex(ValueError, "invalid root"):
+            execution.fork.check_strategies(report)
         cases["0"]["status"] = "Skipped"
         with self.assertRaises(ValueError):
             execution.fork.check_strategies(report)
         del cases["0"]
         with self.assertRaises(ValueError):
             execution.fork.check_strategies(report)
+
+    def test_strategy_execution_traces_exclude_setup_and_cheatcode_arguments(self):
+        report = strategy_results()
+        traces = report["suite"]["test_results"]["0"]["traces"]
+        traces.insert(0, ["Setup", {"arena": [{"trace": {"data": "private-setup"}}]}])
+        direct_call = {"trace": {"address": "0x02", "success": False, "data": "0xabcdef01", "output": "0x1234"}}
+        cheatcode = {"trace": {"address": execution.fork.CHEATCODE, "success": True,
+                              "data": "0xabcdef020123", "output": "0x6789", "decoded": "private-arguments"}}
+        traces[1][1]["arena"].extend([direct_call, cheatcode])
+        execution.fork.retain_execution_traces(report)
+        execution.fork.check_strategies(report)
+        [trace] = report["suite"]["test_results"]["0"]["traces"]
+        self.assertEqual(trace[0], "Execution")
+        self.assertEqual(trace[1]["arena"][1]["trace"]["output"], "0x1234")
+        self.assertEqual(cheatcode["trace"]["data"], "0xabcdef02")
+        self.assertEqual(cheatcode["trace"]["output"], "0x")
+        self.assertIsNone(cheatcode["trace"]["decoded"])
+        self.assertNotIn("private-", json.dumps(report))
+
+    def test_conversion_trace_matches_transaction_and_receipt(self):
+        transaction = {"from": "0x12AB", "to": "0x34CD", "input": "0xabcdef01"}
+        receipt = {"from": "0x12ab", "to": "0x34cd", "status": "0x1"}
+        trace = {"type": "CALL", **transaction, "calls": [{"error": "execution reverted"}]}
+        execution.check_trace_binding(trace, transaction, receipt)
+        for changed in ({"type": "DELEGATECALL"}, {"from": "0x1"}, {"to": "0x2"}, {"input": "0x3"},
+                        {"error": "execution reverted"}):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "trace is not bound"):
+                execution.check_trace_binding(trace | changed, transaction, receipt)
+        for changed in ({"from": "0x1"}, {"to": "0x2"}, {"status": "0x0"}):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "trace is not bound"):
+                execution.check_trace_binding(trace, transaction, receipt | changed)
+        with self.assertRaisesRegex(ValueError, "trace is not bound"):
+            execution.check_trace_binding(None, transaction, receipt)
+
+    def test_matrix_retains_one_trace_per_receipt_and_keeps_summaries_small(self):
+        fixture = dict(buyer="0x12ab", router="0x34cd", zap="0x56ef", core="0x8901",
+                       hookData="0xaaaabbbb", zapData="0xccccdddd", blockTimestamp=0)
+        observed = {}
+
+        def respond(_url, method, params):
+            if method == "eth_sendTransaction":
+                sent = params[0]
+                tx_hash = hex(len(observed))
+                observed[tx_hash] = {"from": sent["from"], "to": sent["to"], "input": sent["data"]}
+                return tx_hash
+            if method == "eth_getTransactionByHash":
+                return observed[params[0]]
+            if method == "debug_traceTransaction":
+                return {"type": "CALL", **observed[params[0]], "calls": [{"to": fixture["core"], "output": "0x01"}]}
+            return True
+
+        def receipt(_url, tx_hash):
+            return {key: observed[tx_hash][key] for key in ("to", "from")} | {"status": "0x1", "gasUsed": "0x1234"}
+
+        with (tempfile.TemporaryDirectory() as temporary,
+              patch.object(execution, "prepared_fixture", return_value=nullcontext(("loopback", fixture))),
+              patch.object(execution, "snapshot_books", return_value={}),
+              patch.object(execution, "qualify", return_value=(-5, 4)),
+              patch.object(execution, "wait_receipt", side_effect=receipt),
+              patch.object(execution, "rpc", side_effect=respond) as rpc):
+            directory = Path(temporary)
+            rows = execution.run(directory, 16, "buy", "loopback", PIN, hops=4)
+            self.assertEqual(len(rows), 4)
+            for row in rows:
+                saved = json.loads((directory / (row["case"] + ".json")).read_text())
+                self.assertEqual(saved["trace"]["calls"], [{"to": fixture["core"], "output": "0x01"}])
+                self.assertNotIn("trace", row)
+                self.assertNotIn("calls", saved)
+        self.assertEqual([item.args[2][0] for item in rpc.call_args_list if item.args[1] == "debug_traceTransaction"],
+                         list(observed))
+
+    def test_wallet_round_trip_retains_one_unflattened_trace_per_receipt(self):
+        transaction = {"from": "0x12ab", "to": "0x34cd", "input": "0xabcdef01"}
+        receipt = {"from": "0x12ab", "to": "0x34cd", "status": "0x1", "gasUsed": "0x1234"}
+        trace = {"type": "CALL", **transaction, "calls": [
+            {"type": "DELEGATECALL", "to": "0x5678", "input": transaction["input"],
+             "calls": [{"type": "CALL", "error": "execution reverted", "output": "0xabcd"}]},
+        ]}
+        fixture = {"buyer": transaction["from"], "assets": ["0x7890"], "shares": "10"}
+        with (tempfile.TemporaryDirectory() as temporary,
+              patch.object(execution, "snapshot_books", side_effect=[{"before": True}, {"after": True}]),
+              patch.object(execution, "qualify", return_value=(-5, 4)),
+              patch.object(execution, "wait_receipt", return_value=receipt),
+              patch.object(execution, "rpc", side_effect=[True, "0xhash", trace, transaction]) as rpc):
+            directory = Path(temporary)
+            result = execution.wallet_receipt("loopback", directory, fixture, "fresh", "zap", "buy",
+                                              transaction["to"], transaction["input"], 17)
+            saved = json.loads((directory / "wallet-fresh-zap-buy.json").read_text())
+        self.assertEqual(saved, result)
+        self.assertEqual(saved["trace"], trace)
+        self.assertNotIn("calls", saved)
+        self.assertEqual([item for item in rpc.call_args_list if item.args[1] == "debug_traceTransaction"],
+                         [call("loopback", "debug_traceTransaction", ["0xhash", {"tracer": "callTracer"}])])
 
     def test_only_post_cut_candidate_can_run_matrix_and_retry(self):
         run = Mock()
@@ -180,9 +287,9 @@ class ConversionEvidenceGateTest(unittest.TestCase):
             output = directory / "conversion"
             output.mkdir()
             strategy_file = output / "strategy.json"
-            strategy = dict(commit="candidate", fork=PIN, postUpgradeBlock=POST_CUT,
+            strategy = dict(kind=execution.fork.STRATEGY_EVIDENCE_KIND, commit="candidate", fork=PIN, postUpgradeBlock=POST_CUT,
                             candidateSha256=hashlib.sha256(candidate).hexdigest(),
-                            results={"suite": {"test_results": {str(i): {"status": "Success"} for i in range(18)}}})
+                            results=strategy_results())
             strategy_file.write_text(json.dumps(strategy))
             rehearsal = dict(run=str(directory), forkBlock=FORK_BLOCK, forkBlockHash=FORK_HASH,
                              walletCases={"postUpgradeBlock": POST_CUT})
@@ -193,7 +300,8 @@ class ConversionEvidenceGateTest(unittest.TestCase):
             self.assertEqual(check_execution.call_args_list, [call(output / "execution", "candidate", directory, PIN),
                              call(output / "deep-routes", "candidate", directory, PIN, deep=True)])
             check_wallet.assert_called_once_with(output / "wallet-roundtrips", "candidate", directory, PIN)
-            for mismatch in ({"fork": PIN | {"hash": POST_CUT["hash"]}}, {"postUpgradeBlock": PIN}, {"candidateSha256": "wrong"}):
+            for mismatch in ({"fork": PIN | {"hash": POST_CUT["hash"]}}, {"postUpgradeBlock": PIN},
+                             {"candidateSha256": "wrong"}, {"kind": "local-anvil-receipts"}):
                 strategy_file.write_text(json.dumps(strategy | mismatch))
                 with self.assertRaisesRegex(ValueError, "strategy evidence candidate or fork mismatch"):
                     r.qualify(directory, "candidate", rehearsal)

@@ -161,6 +161,16 @@ def trace_calls(trace):
     return calls
 
 
+def check_trace_binding(trace, transaction, receipt):
+    if (not isinstance(trace, dict) or trace.get("type") != "CALL"
+            or receipt["status"] not in ("0x0", "0x1")
+            or bool(trace.get("error")) != (receipt["status"] == "0x0")
+            or trace.get("input", "").lower() != transaction["input"].lower()
+            or any(trace.get(key, "").lower() != transaction[key].lower()
+                   or trace.get(key, "").lower() != receipt[key].lower() for key in ("from", "to"))):
+        raise ValueError("conversion trace is not bound to its transaction and receipt")
+
+
 def qualify(before, after, fixture, receipt, path):
     mode = fixture["mode"]
     shares = int(fixture["shares"])
@@ -297,15 +307,16 @@ def run(output, count, mode, endpoint, pin, hops=1):
                     gas = int(receipt["gasUsed"],16)
                     assert gas < CAP, "Ethereum transaction headroom"
                     transaction = rpc(local,"eth_getTransactionByHash",[h])
-                    assert transaction["from"].lower() == f["buyer"].lower() and transaction["input"] == tx["data"], "transaction binding"
-                    calls = trace_calls(rpc(local,"debug_traceTransaction",[h,{"tracer":"callTracer"}]))
-                    assert calls[0]["to"].lower() == tx["to"].lower() and calls[0]["input"] == tx["data"], "trace binding"
-                    assert any(call.get("to","").lower() == f["core"].lower() for call in calls), "missing Diamond call"
+                    assert (transaction["from"].lower() == tx["from"].lower() and transaction["to"].lower() == tx["to"].lower()
+                            and transaction["input"] == tx["data"]), "transaction binding"
+                    trace = rpc(local,"debug_traceTransaction",[h,{"tracer":"callTracer"}])
+                    check_trace_binding(trace, transaction, receipt)
+                    assert any(call.get("to","").lower() == f["core"].lower() for call in trace_calls(trace)), "missing Diamond call"
                     result = {"case":case, "count":count, "mode":mode, "routeHops":hops, "path":path, "idleSeconds":idle,
                         "repeat":repeat, "gasUsed":gas, "quoteDelta":quote, "underlyingSwaps":underlying,
-                        "before":before, "after":after, "receipt":receipt, "transaction":transaction, "calls":calls}
+                        "before":before, "after":after, "receipt":receipt, "transaction":transaction, "trace":trace}
                     (output/f"{case}.json").write_text(json.dumps(result,indent=2)+"\n")
-                    rows.append({k:v for k,v in result.items() if k not in ("before","after","receipt","transaction","calls")})
+                    rows.append({k:v for k,v in result.items() if k not in ("before","after","receipt","transaction","trace")})
                     print(f"{case}: {gas:,} gas",flush=True)
         if mode in ("buy", "sell"):
             for idle in ((26,) if hops == 4 else (0,1,26)):
@@ -352,7 +363,7 @@ def run_wallet_round_trip(directory, profile, endpoint, pin):
             assert bool(claim["paid"]) == (profile == "established")
             for item in (purchase, liquidation, claim):
                 rows.append({key: value for key, value in item.items()
-                             if key not in ("before", "after", "receipt", "transaction", "calls")})
+                             if key not in ("before", "after", "receipt", "transaction", "trace")})
     return rows
 
 
@@ -370,14 +381,14 @@ def wallet_receipt(url, directory, fixture, profile, path, direction, target, pa
         (directory/f"{name}-failure.json").write_text(json.dumps(trace, indent=2)+"\n")
         raise ValueError(f"{name} reverted: " + trace.get("output", ""))
     transaction = rpc(url, "eth_getTransactionByHash", [tx_hash])
-    calls = trace_calls(trace)
     assert (transaction["from"].lower() == fixture["buyer"].lower() and transaction["to"].lower() == target.lower()
-            and transaction["input"] == payload and calls[0]["input"] == payload), "wallet transaction binding"
+            and transaction["input"] == payload), "wallet transaction binding"
+    check_trace_binding(trace, transaction, receipt)
     after = snapshot_books(url, fixture)
     gas = int(receipt["gasUsed"], 16)
     assert gas < CAP, "wallet receipt exceeds execution budget"
     row = dict(case=name, profile=profile, path=path, direction=direction, gasUsed=gas,
-               before=before, after=after, receipt=receipt, transaction=transaction, calls=calls)
+               before=before, after=after, receipt=receipt, transaction=transaction, trace=trace)
     if direction == "claim":
         earned = before["assets"][0]["basketRewards"]["buyerEarned"]
         payout = read(url, claim_asset, "balanceOf(address)", fixture["buyer"]) - old_balance
