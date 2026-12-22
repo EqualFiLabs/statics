@@ -434,7 +434,7 @@ class ProductionPreflightInputTest(unittest.TestCase):
     def test_release_manifest_and_artifact_digests_are_recomputed(self):
         selectors = {f"0x{index:08x}": "Facet" for index in range(353)}
         conversion = {p.selector(signature): "BasketConversionFacet" for signature in p.CONVERSION_SIGNATURES}
-        block, block_hash = p.historical_pin()
+        block, block_hash = 150_000_000, "0x" + "c" * 64
         simulated = dict(facetCount=51, selectorCount=359, sourceCommit="candidate", forkBlock=block,
                          forkBlockHash=block_hash, contracts={
                              **{f"facet-{index}": {"artifact": "Facet", "selectors": []} for index in range(50)},
@@ -450,15 +450,16 @@ class ProductionPreflightInputTest(unittest.TestCase):
                               for case, count, errors in (("assets", 40, 2), ("payouts", 72, 7),
                                                           ("edges", 62, 18), ("rounding", 85, 24),
                                                           ("walk-11480", 806, 85), ("walk-27738", 806, 85))})
-        historical = dict(checkedSha256=p.digest(simulated), sourceCommit="candidate", walletCases=wallets,
-                          forkBlock=block, forkBlockHash=block_hash)
-        release = dict(format=1, commit="candidate", rehearsal={"historical": historical},
-                       combinedFoundry={"historical": {"forkBlock": block, "forkBlockHash": block_hash}},
+        evidence = dict(chainId=4663, checkedSha256=p.digest(simulated), sourceCommit="candidate",
+                        walletCases=wallets, forkBlock=block, forkBlockHash=block_hash)
+        release = dict(format=2, commit="candidate", rehearsal=evidence,
+                       conversion=dict(forkBlock=block, forkBlockHash=block_hash,
+                                       postUpgradeBlock=wallets["postUpgradeBlock"]),
                        contracts={name: {} for name in p.ROLES.values()})
         release["releaseId"] = p.digest(release)
         self.assertEqual(p.validate_release_manifest(release, simulated), selectors | conversion)
         no_wallets = json.loads(json.dumps(release))
-        del no_wallets["rehearsal"]["historical"]["walletCases"]
+        del no_wallets["rehearsal"]["walletCases"]
         del no_wallets["releaseId"]
         no_wallets["releaseId"] = p.digest(no_wallets)
         with self.assertRaises(ValueError):
@@ -470,11 +471,19 @@ class ProductionPreflightInputTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "qualified deployment"):
             p.validate_release_manifest(missing, simulated)
         changed = json.loads(json.dumps(release))
-        changed["format"] = 2
+        changed["format"] = 1
         with self.assertRaisesRegex(ValueError, "manifest digest"):
             p.validate_release_manifest(changed, simulated)
         with self.assertRaisesRegex(ValueError, "inventory digest"):
-            p.validate_release_manifest(release, simulated, "recent")
+            p.validate_release_manifest(release, simulated | {"forkBlock": block + 1})
+        for field, value in [("forkBlock", block + 1), ("forkBlockHash", "0x" + "a" * 64),
+                             ("postUpgradeBlock", {})]:
+            changed = json.loads(json.dumps(release))
+            changed["conversion"][field] = value
+            del changed["releaseId"]
+            changed["releaseId"] = p.digest(changed)
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                p.validate_release_manifest(changed, simulated)
 
         misrouted = json.loads(json.dumps(simulated))
         misrouted["contracts"]["facet-BasketConversionFacet"]["selectors"][0], misrouted["contracts"]["facet-0"]["selectors"][0] = (

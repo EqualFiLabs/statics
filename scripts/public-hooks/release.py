@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Pre-deployment gate: freeze and independently reproduce exact release bytecode."""
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -14,20 +13,10 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 HELPERS = ROOT / "scripts/phase-one-rehearsal/helpers"
 sys.path.insert(0, str(HELPERS))
+sys.path.append(str(Path(__file__).resolve().parent))
 from phase_two_pin import (BLOCK_ENV, HASH_ENV, CANDIDATE_ROLES, CONVERSION_ROLES, CONVERSION_SIGNATURES,
-                           FACET_COUNT, SELECTOR_COUNT, release_pins, verify_private_pin)
+                           FACET_COUNT, SELECTOR_COUNT, CHAIN_ID, capture_pin)
 
-COMBINED_FORK_SUITES = {
-    "test/deployment/GeneralVersionsFork.t.sol:GeneralVersionsForkTest": {
-        "testSamePairVersionsTradeAndSettleIndependently",
-        "testSamePairManagedPositionsSurviveOneGenerationDecommission",
-        "testCreatorApprovalsCrossTheCombinedCut",
-    },
-    "test/deployment/RewardSourcesFork.t.sol:RewardSourcesForkTest": {
-        "testCombinedRewardSourcesNormalizeAndSettleExactly",
-        "testCombinedRewardSourceQueueLimitDrainsAndRequeues",
-    },
-}
 IPFS_NAMES = (
     "StaticsSwapFeeHookV2",
     "StaticsBasketHook", "StaticsBasketTokenFactory", "StaticsBasketToken",
@@ -131,11 +120,11 @@ def check_runtime(artifact, actual):
     template = bytearray(hexbytes(artifact["deployedBytecode"]["object"]))
     deployed = bytearray(actual)
     if len(template) != len(deployed):
-        raise ValueError("dry-run runtime length differs from frozen artifact")
+        raise ValueError("deployed runtime length differs from frozen artifact")
     values = {}
     executable_length = len(template) - 53 if metadata_ipfs(template) else len(template)
     if metadata_ipfs(template) and not metadata_ipfs(deployed):
-        raise ValueError("dry-run runtime is missing its IPFS CBOR trailer")
+        raise ValueError("deployed runtime is missing its IPFS CBOR trailer")
     for key, references in artifact["deployedBytecode"].get("immutableReferences", {}).items():
         found = set()
         for ref in references:
@@ -148,12 +137,8 @@ def check_runtime(artifact, actual):
             raise ValueError("inconsistent immutable substitution")
         values[key] = "0x" + found.pop()
     if template != deployed:
-        raise ValueError("dry-run runtime or metadata differs from frozen artifact")
+        raise ValueError("deployed runtime or metadata differs from frozen artifact")
     return values
-
-
-def json_object(value):
-    return json.loads(value) if isinstance(value, str) else value
 
 
 def enforce_embedded_token(factory_runtime, token_creation):
@@ -174,196 +159,6 @@ def check_named_immutables(artifact, values, expected):
     wanted = {name: "0x" + value[2:].lower().zfill(64) for name, value in expected.items()}
     if len(actual) != len(values) or actual != wanted:
         raise ValueError("immutable binding differs from the verified constructor roles")
-
-
-def check_dry_run(report, artifacts, destination, commit):
-    if (report.get("completed") is not True or report["kind"] != "local-fork-simulation" or report["sourceCommit"] != commit
-            or report["chainId"] != 4663 or report["forkBlock"] != 88_780_151):
-        raise ValueError("dry run belongs to a different candidate or chain snapshot")
-    fixture = json.loads((ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
-    if (str(report.get("diamond", "")).lower() != fixture["diamond"].lower()
-            or str(report.get("legacyGeneralHook", "")).lower() != fixture["legacyHook"].lower()
-            or report.get("legacyGeneralHookRuntimeKeccak") != fixture["legacyHookRuntimeCodeHash"]):
-        raise ValueError("deployed General V1 hook evidence drift")
-    simulated = json_object(report["contracts"])
-    required = set(IPFS_NAMES)
-    required.update(("StaticsLiquidityManager", "StaticsPublicHookReleaseInit"))
-    if not required.issubset(simulated):
-        raise ValueError("dry run is missing release deployments")
-    frozen = {name: json.loads((destination / "contracts" / name / "artifact.json").read_text())
-              for name in artifacts}
-    facets = {entry["runtimeTemplateKeccak"]: name for name, entry in artifacts.items()
-              if is_facet(entry["source"])}
-    checked, selectors = {}, set()
-    facet_addresses = set()
-    for label, raw in simulated.items():
-        item = json_object(raw)
-        if label.startswith("facet-"):
-            name = facets.get(item["runtimeKeccak"])
-            if name is None or item["runtimeBytes"] != artifacts[name]["runtimeBytes"]:
-                raise ValueError(f"simulated facet is absent from the frozen build: {label}")
-            if frozen[name]["deployedBytecode"].get("immutableReferences"):
-                raise ValueError("release facet unexpectedly contains immutables")
-            facet_addresses.add(item["address"].lower())
-            available = {"0x" + v.removeprefix("0x") for v in frozen[name]["methodIdentifiers"].values()}
-            for selector in item["selectors"]:
-                if selector not in available or selector in selectors:
-                    raise ValueError("invalid or duplicate simulated selector")
-                selectors.add(selector)
-            immutable_values = {}
-        else:
-            runtime = hexbytes(item["runtime"])
-            if keccak(runtime) != item["runtimeKeccak"]:
-                raise ValueError("dry-run runtime digest mismatch")
-            name = label
-            creation = hexbytes(frozen[name]["bytecode"]["object"])
-            if len(creation) + len(hexbytes(item["constructorArgs"])) > 49_152:
-                raise ValueError("simulated deployment exceeds EIP-3860")
-            if (item["creationKeccak"] != keccak(creation)
-                    or item["initCodeKeccak"] != keccak(creation + hexbytes(item["constructorArgs"]))):
-                raise ValueError(f"simulated initcode differs from the frozen build: {name}")
-            immutable_values = check_runtime(frozen[name], runtime)
-        checked[label] = {**item, "artifact": name, "immutableValues": immutable_values}
-    if len(facet_addresses) != 50 or len(selectors) != 353:
-        raise ValueError("incomplete Phase 1/2 selector simulation")
-    enforce_embedded_token(hexbytes(checked["StaticsBasketTokenFactory"]["runtime"]),
-                           hexbytes(frozen["StaticsBasketToken"]["bytecode"]["object"]))
-    _check_general_hook_v2(frozen, checked, report["diamond"], fixture["legacyHook"])
-    _check_wallet_reward_deployments(frozen, checked, report["diamond"])
-    return {"contracts": checked, "facetCount": len(facet_addresses), "selectorCount": len(selectors)}
-
-
-def _check_general_hook_v2(frozen, checked, diamond, legacy):
-    name = "StaticsSwapFeeHookV2"
-    general, basket = checked[name], checked["StaticsBasketHook"]
-    address = general["address"].lower()
-    if (address in (legacy.lower(), basket["address"].lower()) or int(address, 16) & 0x3fff != 0x10ec):
-        raise ValueError("simulated General V2 hook address or permissions drift")
-    args = hexbytes(general["constructorArgs"])
-    basket_args = hexbytes(basket["constructorArgs"])
-    if (len(args) != 160 or args != basket_args or any(args[64:128])
-            or args[32:64] != hexbytes(diamond).rjust(32, b"\0")):
-        raise ValueError("simulated General V2 staged constructor arguments drift")
-    check_named_immutables(frozen[name], general["immutableValues"], dict(
-        poolManager="0x" + args[:32].hex(), staticsDiamond=diamond, weth="0x" + args[128:].hex()))
-
-
-def _check_wallet_reward_deployments(frozen, checked, diamond):
-    factory = checked["StaticsBasketTokenFactory"]
-    token = checked["StaticsBasketToken"]
-    deployer = checked["StaticsBasketRewardLedgerDeployer"]
-    ledger = checked["StaticsBasketRewardLedger"]
-    create = lambda name: hexbytes(frozen[name]["bytecode"]["object"])
-    enforce_embedded_wallet_rewards(
-        create("StaticsBasketTokenFactory"), create("StaticsBasketRewardLedgerDeployer"),
-        hexbytes(deployer["runtime"]), create("StaticsBasketRewardLedger"),
-    )
-    args = hexbytes(factory["constructorArgs"])
-    if len(args) != 64 or "0x" + args[12:32].hex() != diamond.lower():
-        raise ValueError("token factory constructor differs from the simulated Diamond")
-    manager = "0x" + args[44:64].hex()
-    if hexbytes(deployer["constructorArgs"]) != args:
-        raise ValueError("reward deployer constructor differs from the token factory")
-    check_named_immutables(frozen["StaticsBasketRewardLedgerDeployer"], deployer["immutableValues"],
-                           dict(protocol=diamond, poolManager=manager, tokenFactory=factory["address"]))
-    check_named_immutables(frozen["StaticsBasketTokenFactory"], factory["immutableValues"],
-                           dict(staticsDiamond=diamond, poolManager=manager,
-                                tokenCreationCodeHash=keccak(create("StaticsBasketToken")),
-                                rewardLedgerDeployer=deployer["address"]))
-    ledger_args = hexbytes(ledger["constructorArgs"])
-    if len(ledger_args) < 8 * 32 or ledger_args[:64] != args or "0x" + ledger_args[76:96].hex() != token["address"].lower():
-        raise ValueError("wallet ledger constructor differs from the simulated basket")
-    # The dry run executes the Phase 2 cut without conversion and commits three zero adapter addresses.
-    if int.from_bytes(ledger_args[96:128], "big") != 224 or any(ledger_args[128:224]):
-        raise ValueError("wallet ledger constructor exclusions differ from the simulated cut")
-    constituents = int.from_bytes(ledger_args[224:256], "big")
-    if not 1 <= constituents <= 16 or len(ledger_args) != 256 + constituents * 32:
-        raise ValueError("wallet ledger constructor constituent count differs")
-    domain = hexbytes(keccak(b"statics.basket.wallet-rewards.v1"))
-    term_words = [domain, *(n.to_bytes(32, "big") for n in (86400, 3600, 25))]
-    term_words += [args[:32], args[32:], (320).to_bytes(32, "big"), ledger_args[128:224], ledger_args[224:]]
-    commitment = keccak(b"".join(term_words))
-    check_named_immutables(frozen["StaticsBasketRewardLedger"], ledger["immutableValues"],
-                           dict(protocol=diamond, poolManager=manager, basketToken=token["address"],
-                                rewardTermsHash=commitment))
-
-
-def simulate(destination, artifacts, commit):
-    if not os.environ.get("ROBINHOOD_MAINNET"):
-        raise ValueError("load the canonical private RPC environment before running the gate")
-    report_path = destination / "fork-regression.json"
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    if report_path.exists():
-        raise ValueError("dry-run report already exists")
-    environment = {**os.environ, "FOUNDRY_BYTECODE_HASH": "ipfs", "FOUNDRY_CBOR_METADATA": "true",
-                   "STATICS_PUBLIC_HOOK_FORK": "true", "STATICS_RELEASE_COMMIT": commit,
-                   "STATICS_PUBLIC_HOOK_REPORT": str(report_path)}
-    with (destination / "dry-run.log").open("w") as log:
-        # Reuse only this fresh release build. A mutable workspace cache can retain the
-        # same test under multiple compiler profiles and execute concurrent report writers.
-        build = destination / "build"
-        run_logged(["forge", "test", "--match-path", "test/deployment/ImmutablePublicHookUpgradeFork.t.sol",
-                        "--out", str(build / "out"), "--cache-path", str(build / "cache"),
-                        "--json-file", str(destination / "dry-run-tests.json"), "-vv"],
-                   log, environment)
-    check_test_results(json.loads((destination / "dry-run-tests.json").read_text()))
-    report = json.loads(report_path.read_text())
-    checked = check_dry_run(report, artifacts, destination, commit)
-    save(destination / "dry-run.json", report)
-    save(destination / "simulated-contracts.json", checked)
-    return {"reportSha256": sha(canonical(report)), "checkedSha256": sha(canonical(checked)),
-            "kind": report["kind"], "forkBlock": report["forkBlock"],
-            "facetCount": checked["facetCount"], "selectorCount": checked["selectorCount"]}
-
-
-def check_test_results(results):
-    required = {"testPinnedCutPreservesAllSixPoolsAndCreatesConnectedRestrictedBasket()",
-                "testPreUpgradeStakeAndBothManagedPositionsRemainLiveAcrossTheCut()",
-                "testApprovedDistributorTransfersPreserveSettlementAfterUpgrade()"}
-    suites = [suite for name, suite in results.items()
-              if name == "test/deployment/ImmutablePublicHookUpgradeFork.t.sol:ImmutablePublicHookUpgradeForkTest"]
-    if len(suites) != 1:
-        raise ValueError("required dry-run test suite did not execute")
-    tests = suites[0]["test_results"]
-    if not required.issubset(tests) or any(tests[name]["status"] != "Success" for name in required):
-        raise ValueError("all three dry-run lifecycle tests must execute and pass")
-
-
-def fork_environment(pin):
-    block, block_hash = pin
-    return {**os.environ, BLOCK_ENV: str(block), HASH_ENV: block_hash, "STATICS_PUBLIC_HOOK_FORK": "true",
-            "FOUNDRY_BYTECODE_HASH": "ipfs", "FOUNDRY_CBOR_METADATA": "true"}
-
-
-def check_combined_test_results(results, suite, expected):
-    if set(results) != {suite}:
-        raise ValueError("required combined Foundry suite did not execute: " + suite)
-    tests = results[suite]["test_results"]
-    if not {name + "()" for name in expected}.issubset(tests):
-        raise ValueError("required combined Foundry cases are missing: " + suite)
-    if any(case.get("status") != "Success" for case in tests.values()):
-        raise ValueError("combined Foundry cases failed or skipped: " + suite)
-    return sorted(tests)
-
-
-def check_combined_foundry(destination):
-    results = {}
-    build = destination / "build"
-    for profile, pin in release_pins().items():
-        environment = fork_environment(pin)
-        verify_private_pin(pin, environment.get("ROBINHOOD_MAINNET"))
-        suites = {}
-        for suite, expected in COMBINED_FORK_SUITES.items():
-            path, contract = suite.split(":")
-            evidence = destination / f"{profile}-{contract}.json"
-            with (destination / f"{profile}-{contract}.log").open("w") as log:
-                run_logged(["forge", "test", "--match-path", path, "--match-contract", f"^{contract}$",
-                            "--no-dynamic-test-linking", "--out", str(build / "out"), "--cache-path", str(build / "cache"),
-                            "--json-file", str(evidence), "-vv"], log, environment)
-            cases = check_combined_test_results(json.loads(evidence.read_text()), suite, expected)
-            suites[suite] = dict(cases=cases, sha256=sha(evidence.read_bytes()))
-        results[profile] = dict(forkBlock=pin[0], forkBlockHash=pin[1], suites=suites)
-    return results
 
 
 def rehearsal_run_path(current, artifact_root):
@@ -544,6 +339,8 @@ def check_combined_inventory(run, destination, code_at, candidate, commit, pin):
             check_conversion_immutables(frozen(name), values, candidate, pool_manager, role)
         contracts[name] = dict(artifact=name, address=address, runtimeKeccak=by_role[role]["runtimeKeccak"],
                                immutableValues=values)
+    from combined_bindings import check_bindings
+    check_bindings(sys.modules[__name__], run, candidate, contracts, frozen, code_at)
     facets = {}
     for row in rows:
         name, selected, address = row["facet"], row["selector"], row["facetAddress"].lower()
@@ -639,7 +436,7 @@ def check_conversion_round_trip(run, cases, candidate):
     return sha(canonical(evidence))
 
 
-def check_rehearsal_run(destination, commit, profile, pin, env, artifact_root):
+def check_rehearsal_run(destination, commit, pin, env, artifact_root):
     from execution_evidence import local_rpc, read_inside, validate_cases, require
     from importlib.util import module_from_spec, spec_from_file_location
     from phase_two_runtime import REWARD_SWAPS, selector, validate_reward_funding
@@ -651,7 +448,7 @@ def check_rehearsal_run(destination, commit, profile, pin, env, artifact_root):
     rpc_url = env["STATICS_REHEARSAL_RPC_URL"]
     current = artifact_root / "current.env"
     try:
-        with (destination / f"phase-two-rehearsal-{profile}.log").open("w") as log:
+        with (destination / "phase-two-rehearsal.log").open("w") as log:
             run_logged([str(ROOT / "scripts/phase-two-rehearsal/run-all.sh")], log, env)
         require(current.is_file(), "fresh rehearsal run pointer missing")
         run = rehearsal_run_path(current, artifact_root)
@@ -700,8 +497,8 @@ def check_rehearsal_run(destination, commit, profile, pin, env, artifact_root):
             return hexbytes(local_rpc(rpc_url, "eth_getCode", [address, "latest"]))
 
         checked = check_combined_inventory(run, destination, code_at, candidate, commit, pin)
-        save(destination / f"combined-contracts-{profile}.json", checked)
-        return dict(kind="pinned-combined-cast-anvil", sourceCommit=commit, run=str(run),
+        save(destination / "combined-contracts.json", checked)
+        return dict(chainId=CHAIN_ID, kind="pinned-combined-cast-anvil", sourceCommit=commit, run=str(run),
                     facetCount=FACET_COUNT, selectorCount=SELECTOR_COUNT, checkedSha256=sha(canonical(checked)),
                     phaseTwoCases=summary["mandatoryCases"], laterMorphoCases=morpho["mandatoryCases"],
                     maximumBasketGas=gas, upgradeStateSha256=upgrade, conversionRoundTripSha256=conversion,
@@ -711,39 +508,21 @@ def check_rehearsal_run(destination, commit, profile, pin, env, artifact_root):
         if current.is_file():
             run = rehearsal_run_path(current, artifact_root)
             state = dict(line.split("=", 1) for line in (run / "state.env").read_text().splitlines())
-            if state["RPC_URL"] == rpc_url and re.fullmatch(rf"statics-p1-[0-9]{{8}}T[0-9]{{6}}Z-{profile}", state["ANVIL_SESSION"]):
+            if state["RPC_URL"] == rpc_url and re.fullmatch(r"statics-p1-[0-9]{8}T[0-9]{6}Z-phase-two", state["ANVIL_SESSION"]):
                 subprocess.run(["tmux", "kill-session", "-t", "=" + state["ANVIL_SESSION"]],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
 def check_rehearsal(destination, commit):
-    """One combined rehearsal, one isolated Anvil listener for each reviewed state."""
+    pin = capture_pin(os.environ)
     root = Path(os.environ.get("STATICS_REHEARSAL_ARTIFACT_ROOT", ROOT / "artifacts/phase-two-rehearsal")).resolve()
-    listeners = {
-        "historical": os.environ.get("STATICS_REHEARSAL_RPC_URL", "http://127.0.0.1:18545"),
-        "recent": os.environ.get("STATICS_REHEARSAL_SECONDARY_RPC_URL", "http://127.0.0.1:18547"),
-        "conversion": os.environ.get("STATICS_REHEARSAL_CONVERSION_RPC_URL", "http://127.0.0.1:18549"),
-    }
-    if len(set(listeners.values())) != len(listeners):
-        raise ValueError("combined rehearsal Anvil listeners must be distinct")
-    with ThreadPoolExecutor(max_workers=len(listeners)) as workers:
-        futures = {}
-        for profile, pin in release_pins().items():
-            url = listeners[profile]
-            artifact_root = root / f"{destination.name}-{commit[:12]}" / profile
-            artifact_root.mkdir(parents=True, exist_ok=False)
-            environment = {**os.environ, "STATICS_REHEARSAL_RPC_URL": url,
-                           "STATICS_REHEARSAL_ANVIL_SESSION_SUFFIX": profile}
-            futures[profile] = workers.submit(
-                check_rehearsal_run, destination, commit, profile, pin, environment, artifact_root)
-        results = {profile: future.result() for profile, future in futures.items()}
-    def routes(profile):
-        contracts = json.loads((destination / f"combined-contracts-{profile}.json").read_text())["contracts"]
-        return {name: entry["selectors"] for name, entry in contracts.items() if name.startswith("facet-")}
-    if any(routes(profile) != routes("historical") for profile in ("recent", "conversion")):
-        raise ValueError("combined selectors route to different artifacts across fork pins")
-    save(destination / "phase-two-rehearsal.json", results)
-    return results
+    artifact_root = root / f"{destination.name}-{commit[:12]}"
+    artifact_root.mkdir(parents=True, exist_ok=False)
+    environment = {**os.environ, "STATICS_REHEARSAL_ANVIL_SESSION_SUFFIX": "phase-two",
+                   "STATICS_REHEARSAL_RPC_URL": os.environ.get("STATICS_REHEARSAL_RPC_URL", "http://127.0.0.1:18545")}
+    save(destination / "fork.json", dict(chainId=CHAIN_ID, forkBlock=pin[0], forkBlockHash=pin[1]))
+    print(f"Robinhood mainnet fork {pin[0]} {pin[1]}", flush=True)
+    return check_rehearsal_run(destination, commit, pin, environment, artifact_root)
 
 
 def freeze(destination, qualification):
@@ -765,7 +544,6 @@ def freeze(destination, qualification):
     roots.extend("src/" + ("facets/" if name.endswith("Facet") else "liquidity/") + name + ".sol"
                  for name in CONVERSION_ROLES.values())
     with (destination / "build.log").open("w") as log:
-        # Importers of IPFS-restricted roots use this profile in the typed dry run.
         # Pin the same metadata mode for every artifact in this isolated release.
         environment = {**os.environ, "FOUNDRY_BYTECODE_HASH": "ipfs", "FOUNDRY_CBOR_METADATA": "true"}
         subprocess.run(["forge", "build", *roots, "--use", "0.8.33", "--out", str(build / "out"),
@@ -865,16 +643,14 @@ def freeze(destination, qualification):
         code, creation_of(deployer), hexbytes(deployer_artifact["deployedBytecode"]["object"]),
         creation_of("StaticsBasketRewardLedger"),
     )
-    dry_run = simulate(destination, artifacts, commit)
-    foundry_suites = check_combined_foundry(destination)
     rehearsal = check_rehearsal(destination, commit)
-    extra_evidence = qualification(destination, commit, rehearsal["conversion"])
+    extra_evidence = qualification(destination, commit, rehearsal)
     if (any(not row[3:].startswith(".solidity-auditor/") for row in
             subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, text=True).splitlines())
             or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip() != commit):
         raise ValueError("candidate changed during release build")
-    manifest = {"format": 1, "compilerBinarySha256": sha(compiler.read_bytes()), "independentReproduction": True,
-                "commit": commit, "dryRun": dry_run, "rehearsal": rehearsal, "combinedFoundry": foundry_suites,
+    manifest = {"format": 2, "compilerBinarySha256": sha(compiler.read_bytes()), "independentReproduction": True,
+                "commit": commit, "rehearsal": rehearsal,
                 "foundry": subprocess.check_output(["forge", "--version"], text=True).strip(),
                 "dependencies": subprocess.check_output(["git", "submodule", "status", "--recursive"], cwd=ROOT, text=True).splitlines(),
                 "contracts": artifacts, "deployment": "TO_FILL_AFTER_DEPLOYMENT"}

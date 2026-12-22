@@ -50,6 +50,11 @@ printf -v launch_command 'set -o pipefail; set -a; source %q; set +a; anvil --si
     "$RPC_ENV" "$FORK_BLOCK" "$ANVIL_PORT" "$ANVIL_MNEMONIC" "$SCRIPT_DIR/helpers/redact-rpc.py" "$ANVIL_LOG"
 printf -v tmux_command 'exec bash --noprofile --norc -c %q' "$launch_command"
 tmux new-session -d -s "$ANVIL_SESSION" "$tmux_command"
+# Until the run pointer exists the parent cannot discover the new session.
+cleanup_incomplete_fork() {
+    tmux kill-session -t "=$ANVIL_SESSION" 2>/dev/null || true
+}
+trap cleanup_incomplete_fork EXIT
 
 ready=0
 for _ in $(seq 1 120); do
@@ -60,7 +65,6 @@ for _ in $(seq 1 120); do
     sleep 0.25
 done
 if [[ "$ready" != "1" ]]; then
-    tmux kill-session -t "$ANVIL_SESSION" 2>/dev/null || true
     fail "Anvil did not become ready; inspect $ANVIL_LOG"
 fi
 
@@ -104,6 +108,7 @@ EOF
 cat >"$CURRENT_RUN_FILE" <<EOF
 RUN_DIR=$RUN_DIR
 EOF
+trap - EXIT
 : >"$RUN_DIR/results.jsonl"
 
 note "fork ready at $RPC_URL"

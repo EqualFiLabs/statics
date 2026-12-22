@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from phase_two_runtime import BASKET, GENERAL, KEY, LAUNCH, MAX, POOL, Q96, ZERO, Rehearsal, abi, command, data, decoded, event_words, keccak, selector, validate_reward_funding
 from execution_evidence import require, save
-from phase_two_pin import FACET_COUNT, SELECTOR_COUNT, conversion_pin
+from phase_two_pin import FACET_COUNT, SELECTOR_COUNT
 
 PREPARE = "prepareBasketToken(" + BASKET + "," + LAUNCH + ",uint256[],uint256,uint256)"
 STAGED = "createBasketStaged(" + BASKET + "," + LAUNCH + ",uint256[],uint256,bytes32,uint256)"
@@ -1186,9 +1186,8 @@ if __name__ == "__main__":
     sys.path.insert(0, str(run.repo / "scripts/basket-conversion"))
     from wallet_cases.suite import run_cases
     from wallet_evidence import check_wallet_cases
-    if (run.fork_block, run.fork_hash) == conversion_pin():
-        from release import run_matrix
-        run_matrix(run, Path(os.environ["STATICS_REHEARSAL_RELEASE_DIR"]))
+    from release import run_matrix
+    run_matrix(run, Path(os.environ["STATICS_REHEARSAL_RELEASE_DIR"]))
     run_cases(run, run.root / "wallet-cases")
     run.wallet_evidence = check_wallet_cases(run.root, run.candidate, run.fixture)
     run.general()

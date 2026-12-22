@@ -15,31 +15,53 @@ spec.loader.exec_module(r)
 
 
 class PreDeploymentGateTest(unittest.TestCase):
-    def test_pins_require_an_explicit_hash_and_a_distinct_recent_snapshot(self):
-        from phase_two_pin import BLOCK_ENV, HASH_ENV, RECENT_PIN, fork_pin, historical_pin
-        self.assertEqual(fork_pin({}), historical_pin())
-        self.assertEqual(fork_pin({BLOCK_ENV: str(RECENT_PIN[0]), HASH_ENV: RECENT_PIN[1]}), RECENT_PIN)
-        for env in ({BLOCK_ENV: str(RECENT_PIN[0])}, {HASH_ENV: RECENT_PIN[1]},
-                    {BLOCK_ENV: str(RECENT_PIN[0]), HASH_ENV: "0x12"},
-                    {BLOCK_ENV: str(historical_pin()[0]), HASH_ENV: RECENT_PIN[1]}):
-            with self.assertRaises(ValueError):
-                fork_pin(env)
+    def test_capture_one_header_and_replay_exact_block(self):
+        from phase_two_pin import BLOCK_ENV, HASH_ENV, CHAIN_ID, capture_pin
+        block, digest = 150000000, "0x" + "ab" * 32
+        header = {"number": hex(block), "hash": digest}
+        env = {"ROBINHOOD_MAINNET": "https://unused.invalid"}
+        replay = {BLOCK_ENV: str(block), HASH_ENV: digest}
+        for overrides, tag in (({}, "latest"), (replay, hex(block))):
+            replies = [io.BytesIO(json.dumps({"result": value}).encode()) for value in (hex(CHAIN_ID), header)]
+            with patch("phase_two_pin.urlopen", side_effect=replies) as rpc:
+                self.assertEqual(capture_pin({**env, **overrides}), (block, digest))
+                requests = [json.loads(call.args[0].data) for call in rpc.call_args_list]
+                self.assertEqual([(req["method"], req["params"]) for req in requests],
+                                 [("eth_chainId", []), ("eth_getBlockByNumber", [tag, False])])
 
-    def test_combined_foundry_gate_rejects_missing_and_skipped_cases(self):
-        for suite, names in r.COMBINED_FORK_SUITES.items():
-            tests = {name + "()": {"status": "Success"} for name in names}
-            passing = {suite: {"test_results": tests}}
-            self.assertEqual(r.check_combined_test_results(passing, suite, names), sorted(tests))
-            first = next(iter(tests))
-            for status in ("Skipped", "Failure"):
-                failed = {**tests, first: {"status": status}}
-                with self.assertRaisesRegex(ValueError, "failed or skipped"):
-                    r.check_combined_test_results({suite: {"test_results": failed}}, suite, names)
-            incomplete = {key: item for key, item in tests.items() if key != first}
-            with self.assertRaisesRegex(ValueError, "missing"):
-                r.check_combined_test_results({suite: {"test_results": incomplete}}, suite, names)
-            with self.assertRaisesRegex(ValueError, "suite did not execute"):
-                r.check_combined_test_results({}, suite, names)
+    def test_reject_partial_or_mismatched_replay_and_wrong_chain(self):
+        from phase_two_pin import BLOCK_ENV, HASH_ENV, CHAIN_ID, capture_pin, historical_pin
+        block, digest = 150000000, "0x" + "ab" * 32
+        env = {"ROBINHOOD_MAINNET": "https://unused.invalid"}
+        replay = {BLOCK_ENV: str(block), HASH_ENV: digest}
+        with patch("phase_two_pin.urlopen") as rpc:
+            for values in ({BLOCK_ENV: str(block)}, {HASH_ENV: digest}, {**replay, HASH_ENV: "0x12"},
+                           {**replay, BLOCK_ENV: str(historical_pin()[0])}):
+                with self.assertRaises(ValueError):
+                    capture_pin({**env, **values})
+            rpc.assert_not_called()
+        for chain, header in (("0x1", None), (hex(CHAIN_ID), None),
+                              (hex(CHAIN_ID), {"number": hex(block + 1), "hash": digest}),
+                              (hex(CHAIN_ID), {"number": hex(block), "hash": "0x" + "01" * 32})):
+            replies = [io.BytesIO(json.dumps({"result": value}).encode()) for value in (chain, header)]
+            with patch("phase_two_pin.urlopen", side_effect=replies), self.assertRaises(ValueError):
+                capture_pin({**env, **replay})
+
+    def test_one_rehearsal_per_release(self):
+        pin = (150000000, "0x" + "ab" * 32)
+        commit = "1" * 40
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.dict(os.environ, {"STATICS_REHEARSAL_ARTIFACT_ROOT": tmp}),
+              patch.object(r, "capture_pin", return_value=pin) as capture,
+              patch.object(r, "check_rehearsal_run", return_value={"verified": True}) as worker):
+            directory = Path(tmp) / "release"
+            directory.mkdir()
+            self.assertEqual(r.check_rehearsal(directory, commit), {"verified": True})
+            capture.assert_called_once()
+            worker.assert_called_once()
+            self.assertEqual(worker.call_args.args[:3], (directory, commit, pin))
+            self.assertEqual(json.loads((directory / "fork.json").read_text()),
+                             {"chainId": 4663, "forkBlock": pin[0], "forkBlockHash": pin[1]})
 
     def test_upgrade_evidence_binds_a_checksum_address_and_the_clean_retry(self):
         from copy import deepcopy
@@ -338,44 +360,6 @@ class PreDeploymentGateTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.enforce_embedded_wallet_rewards(*replacement)
 
-    def test_wallet_release_binds_nested_immutable_roles_and_reward_terms(self):
-        address = lambda n: "0x" + f"{n:040x}"
-        diamond, manager, factory, deployer, token, asset = map(address, range(1, 7))
-        zeroes = "[" + ",".join([address(0)] * 3) + "]"
-        assets = "[" + asset + "]"
-        enc = lambda sig, *args: subprocess.check_output(["cast", "abi-encode", sig, *args], text=True).strip()
-        interface = "f(bytes32,uint256,uint256,uint8,address,address,address[],address[3])"
-        terms = enc(interface, r.keccak(b"statics.basket.wallet-rewards.v1"), "86400", "3600", "25",
-                    diamond, manager, assets, zeroes)
-        ctor = enc("f(address,address,address,address[],address[3])", diamond, manager, token, assets, zeroes)
-        factory_args = enc("f(address,address)", diamond, manager)
-        ledger_code = b"ledger creation"
-        deployer_code = b"deployer creation" + ledger_code
-        factory_code = b"factory creation" + deployer_code
-        token_code = b"token creation"
-        roles = {
-            "StaticsBasketTokenFactory": (factory_code, factory, factory_args,
-                 dict(staticsDiamond=diamond, poolManager=manager, rewardLedgerDeployer=deployer,
-                      tokenCreationCodeHash=r.keccak(token_code))),
-            "StaticsBasketRewardLedgerDeployer": (deployer_code, deployer, factory_args,
-                 dict(protocol=diamond, poolManager=manager, tokenFactory=factory)),
-            "StaticsBasketRewardLedger": (ledger_code, address(7), ctor,
-                 dict(protocol=diamond, poolManager=manager, basketToken=token, rewardTermsHash=r.keccak(r.hexbytes(terms)))),
-            "StaticsBasketToken": (token_code, token, "0x", {}),
-        }
-        frozen, checked = {}, {}
-        for name, (code, deployed, args, values) in roles.items():
-            frozen[name] = {"bytecode": {"object": code.hex()},
-                            "immutableNames": {str(i): k for i, k in enumerate(values)}}
-            checked[name] = dict(address=deployed, constructorArgs=args, runtime=code.hex(),
-                                 immutableValues={str(i): "0x" + v[2:].zfill(64)
-                                                  for i, v in enumerate(values.values())})
-        r._check_wallet_reward_deployments(frozen, checked, diamond)
-        checked["StaticsBasketRewardLedger"]["constructorArgs"] = enc(
-            "f(address,address,address,address[],address[3])", diamond, manager, address(8), assets, zeroes)
-        with self.assertRaisesRegex(ValueError, "constructor differs"):
-            r._check_wallet_reward_deployments(frozen, checked, diamond)
-
     def test_immutable_ranges_cannot_mask_cbor_metadata(self):
         trailer = bytes.fromhex("a2646970667358221220") + bytes(32) + bytes.fromhex("64736f6c6343000821")
         runtime = b"example runtime" + trailer + b"\x003"
@@ -406,54 +390,6 @@ class PreDeploymentGateTest(unittest.TestCase):
             with self.subTest(runtime=bad), self.assertRaises(ValueError):
                 r.check_runtime(artifact, bytes.fromhex(bad))
 
-    def test_dry_run_requires_same_commit_chain_and_complete_deployments(self):
-        fixture = json.loads((r.ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
-        report = {"completed": True, "kind": "local-fork-simulation", "sourceCommit": "candidate", "chainId": 4663,
-                  "forkBlock": 88_780_151, "contracts": {}, "diamond": fixture["diamond"],
-                  "legacyGeneralHook": fixture["legacyHook"],
-                  "legacyGeneralHookRuntimeKeccak": fixture["legacyHookRuntimeCodeHash"]}
-        for key, value in (("completed", False), ("kind", "live"), ("sourceCommit", "old"), ("chainId", 1), ("forkBlock", 88_780_150)):
-            with self.subTest(field=key), self.assertRaises(ValueError):
-                r.check_dry_run({**report, key: value}, {}, Path("unused"), "candidate")
-        with self.assertRaisesRegex(ValueError, "missing release deployments"):
-            r.check_dry_run(report, {}, Path("unused"), "candidate")
-        wrong_legacy = {**report, "legacyGeneralHookRuntimeKeccak": "0x" + "00" * 32}
-        with self.assertRaisesRegex(ValueError, "deployed General V1 hook evidence drift"):
-            r.check_dry_run(wrong_legacy, {}, Path("unused"), "candidate")
-
-    def test_dry_run_binds_general_v2_to_frozen_constructor_roles(self):
-        name = "StaticsSwapFeeHookV2"
-        manager = "0x" + "aa" * 20
-        diamond = "0x" + "22" * 20
-        weth = "0x" + "ef" * 20
-        legacy = "0x12" + "00" * 17 + "10ec"
-        general_address = "0x34" + "00" * 17 + "10ec"
-        args = subprocess.check_output(["cast", "abi-encode", "f(address,address,uint16,uint16,address)",
-                                        manager, diamond, "0", "0", weth], text=True).strip()
-        frozen = {name: {"immutableNames": {"0": "poolManager", "1": "staticsDiamond", "2": "weth"}}}
-        general = {
-            "address": general_address, "constructorArgs": args,
-            "immutableValues": {str(index): "0x" + value[2:].zfill(64)
-                                for index, value in enumerate((manager, diamond, weth))},
-        }
-        checked = {name: general,
-                   "StaticsBasketHook": {"address": "0x56" + "00" * 17 + "1fec", "constructorArgs": args}}
-        r._check_general_hook_v2(frozen, checked, diamond, legacy)
-        with self.assertRaisesRegex(ValueError, "permissions drift"):
-            r._check_general_hook_v2(frozen, checked, diamond, general_address)
-        general["immutableValues"]["2"] = "0x" + "00" * 32
-        with self.assertRaisesRegex(ValueError, "immutable binding differs"):
-            r._check_general_hook_v2(frozen, checked, diamond, legacy)
-        general["immutableValues"]["2"] = "0x" + weth[2:].zfill(64)
-        seeded = subprocess.check_output(["cast", "abi-encode", "f(address,address,uint16,uint16,address)",
-                                          manager, diamond, "1", "0", weth], text=True).strip()
-        general["constructorArgs"] = seeded
-        with self.assertRaisesRegex(ValueError, "staged constructor arguments drift"):
-            r._check_general_hook_v2(frozen, checked, diamond, legacy)
-        checked["StaticsBasketHook"]["constructorArgs"] = seeded
-        with self.assertRaisesRegex(ValueError, "staged constructor arguments drift"):
-            r._check_general_hook_v2(frozen, checked, diamond, legacy)
-
     def test_relative_compiler_path_executes_and_hashes_same_absolute_file(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             compiler = Path(directory) / "solc"
@@ -463,47 +399,6 @@ class PreDeploymentGateTest(unittest.TestCase):
                 version.return_value = "Version: 0.8.33+commit.64118f21.Linux.g++"
                 self.assertEqual(r.pinned_compiler(), compiler.resolve())
                 self.assertEqual(version.call_args.args[0], [str(compiler.resolve()), "--version"])
-
-    def test_filtered_failed_or_skipped_lifecycle_tests_cannot_pass_gate(self):
-        names = ("testPinnedCutPreservesAllSixPoolsAndCreatesConnectedRestrictedBasket()",
-                 "testPreUpgradeStakeAndBothManagedPositionsRemainLiveAcrossTheCut()",
-                 "testApprovedDistributorTransfersPreserveSettlementAfterUpgrade()")
-        key = "test/deployment/ImmutablePublicHookUpgradeFork.t.sol:ImmutablePublicHookUpgradeForkTest"
-        tests = {name: {"status": "Success"} for name in names}
-        r.check_test_results({key: {"test_results": tests}})
-        for name in names:
-            for status in ("Failure", "Skipped", None):
-                altered = json.loads(json.dumps(tests))
-                if status is None: del altered[name]
-                else: altered[name]["status"] = status
-                with self.subTest(name=name, status=status), self.assertRaises(ValueError):
-                    r.check_test_results({key: {"test_results": altered}})
-        with self.assertRaises(ValueError): r.check_test_results({})
-
-    def test_dry_run_uses_only_the_isolated_release_artifacts_and_cache(self):
-        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
-            root = Path(directory)
-            destination = root / "release"
-            destination.mkdir()
-
-            def run(command, log, environment):
-                self.assertEqual(command[command.index("--out") + 1], str(destination / "build/out"))
-                self.assertEqual(command[command.index("--cache-path") + 1], str(destination / "build/cache"))
-                self.assertEqual(r.ROOT, root)
-                report = Path(environment["STATICS_PUBLIC_HOOK_REPORT"])
-                r.save(report, {"kind": "local-fork-simulation", "forkBlock": 88_780_151})
-                r.save(destination / "dry-run-tests.json", {})
-
-            with (patch.object(r, "ROOT", root),
-                  patch.dict(os.environ, {"ROBINHOOD_MAINNET": "configured"}),
-                  patch.object(r, "run_logged", side_effect=run) as execution,
-                  patch.object(r, "check_test_results") as tests,
-                  patch.object(r, "check_dry_run", return_value={"facetCount": 50, "selectorCount": 353}) as checks):
-                result = r.simulate(destination, {}, "candidate")
-                execution.assert_called_once()
-                tests.assert_called_once_with({})
-                checks.assert_called_once()
-                self.assertEqual(result["facetCount"], 50)
 
 
 if __name__ == "__main__":

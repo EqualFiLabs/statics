@@ -1,16 +1,13 @@
-"""Reviewed Phase 2 pins shared by the persistent and Foundry rehearsal gates."""
+"""Capture one Robinhood block for the entire Phase 2 release."""
 import json
-import os
 from pathlib import Path
 import re
-import sys
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[3]
 CHAIN_ID = 4663
 BLOCK_ENV = "STATICS_REHEARSAL_FORK_BLOCK"
 HASH_ENV = "STATICS_REHEARSAL_FORK_HASH"
-RECENT_PIN = (142_633_219, "0x90da852b7c754c9acdb4cb82a615ead5c1026361659aee5469b16f652898eeca")
 FACET_COUNT = 51
 SELECTOR_COUNT = 359
 CONVERSION_ROLES = {
@@ -42,23 +39,10 @@ def historical_pin():
     return fixture["block"], fixture["blockHash"]
 
 
-def conversion_pin():
-    fixture = json.loads((ROOT / "test/fixtures/basket-conversion/fork-pin.json").read_text())
-    if fixture["chainId"] != CHAIN_ID:
-        raise ValueError("conversion fork chain mismatch")
-    return int(fixture["number"], 16), fixture["hash"]
-
-
-def release_pins():
-    return {"historical": historical_pin(), "recent": RECENT_PIN, "conversion": conversion_pin()}
-
-
 def fork_pin(environment):
     block = environment.get(BLOCK_ENV)
     block_hash = environment.get(HASH_ENV)
     historical_block, historical_hash = historical_pin()
-    if block is None and block_hash is None:
-        return historical_block, historical_hash
     if (not isinstance(block, str) or not re.fullmatch(r"[1-9][0-9]*", block)
             or not isinstance(block_hash, str) or not re.fullmatch(r"0x[0-9a-fA-F]{64}", block_hash)):
         raise ValueError("supply both a decimal fork block and its 32-byte hash")
@@ -68,7 +52,9 @@ def fork_pin(environment):
     return number, block_hash
 
 
-def verify_private_pin(pin, endpoint):
+def capture_pin(environment):
+    """Resolve latest once. A replay must supply both a block number and its hash."""
+    endpoint = environment.get("ROBINHOOD_MAINNET")
     if not endpoint:
         raise ValueError("load the canonical private RPC environment before running Phase 2")
 
@@ -84,18 +70,14 @@ def verify_private_pin(pin, endpoint):
             raise ValueError("private Phase 2 pin RPC request failed: " + method)
         return result["result"]
 
-    number, block_hash = pin
+    replay = fork_pin(environment) if BLOCK_ENV in environment or HASH_ENV in environment else None
     if rpc("eth_chainId", []) != hex(CHAIN_ID):
         raise ValueError("wrong Phase 2 fork chain")
-    header = rpc("eth_getBlockByNumber", [hex(number), False])
-    if not header or header.get("number") != hex(number) or header.get("hash", "").lower() != block_hash:
+    tag = hex(replay[0]) if replay else "latest"
+    header = rpc("eth_getBlockByNumber", [tag, False])
+    if not isinstance(header, dict) or not re.fullmatch(r"0x[0-9a-fA-F]+", str(header.get("number"))):
+        raise ValueError("missing Robinhood fork header")
+    result = fork_pin({BLOCK_ENV: str(int(header["number"], 16)), HASH_ENV: header.get("hash")})
+    if replay and result != replay:
         raise ValueError("Phase 2 fork block/hash mismatch")
-    return pin
-
-
-if __name__ == "__main__":
-    try:
-        pin = fork_pin(os.environ)
-    except ValueError as error:
-        raise SystemExit(str(error)) from None
-    print(*pin)
+    return result

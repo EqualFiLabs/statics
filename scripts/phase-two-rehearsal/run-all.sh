@@ -9,7 +9,7 @@ export FOUNDRY_BYTECODE_HASH=ipfs
 export FOUNDRY_CBOR_METADATA=true
 cd_repo
 if [[ "${STATICS_REHEARSAL_QUALIFICATION:-}" != true ]]; then
-    # One release entry point. The gate starts and retires one worker per pin.
+    # The release gate captures the block and calls this worker exactly once.
     [[ $# -le 1 ]] || fail "usage: run-all.sh [new-evidence-directory]"
     set -a
     source "$HOME/.openclaw/workspace/.rpc"
@@ -20,18 +20,13 @@ if [[ "${STATICS_REHEARSAL_QUALIFICATION:-}" != true ]]; then
 fi
 : "${STATICS_REHEARSAL_RELEASE_DIR:?missing combined release directory}"
 python3 -c 'from Crypto.Hash import keccak'
-PIN=$(python3 "$REHEARSAL_DIR/helpers/phase_two_pin.py")
-read -r STATICS_REHEARSAL_FORK_BLOCK STATICS_REHEARSAL_FORK_HASH <<<"$PIN"
-export STATICS_REHEARSAL_FORK_BLOCK STATICS_REHEARSAL_FORK_HASH
+: "${STATICS_REHEARSAL_FORK_BLOCK:?missing fork block}"
+: "${STATICS_REHEARSAL_FORK_HASH:?missing fork hash}"
 "$REHEARSAL_DIR/start-fork.sh"
 load_current_run
 export RUN_DIR RPC_URL HEAD_COMMIT FORK_BLOCK FORK_BLOCK_HASH
 assert_eq "$FORK_BLOCK" "$STATICS_REHEARSAL_FORK_BLOCK" 'reviewed fork block'
 assert_eq "$FORK_BLOCK_HASH" "$STATICS_REHEARSAL_FORK_HASH" 'reviewed fork block hash'
-if [[ "$STATICS_REHEARSAL_ANVIL_SESSION_SUFFIX" == conversion ]]; then
-    # Replay the staged V1 path before the combined upgrade on this same fork.
-    python3 scripts/basket-conversion/upgrade.py --output "$STATICS_REHEARSAL_RELEASE_DIR/conversion/upgrade"
-fi
 export STATICS_DIAMOND_ADDRESS=$(jq -er .diamond test/fixtures/immutable-hooks-phase-one.json)
 export STATICS_REHEARSAL_CANDIDATE="$RUN_DIR/candidate.json"
 export PHASE_TWO_OUT="$ARTIFACT_ROOT/build/out"

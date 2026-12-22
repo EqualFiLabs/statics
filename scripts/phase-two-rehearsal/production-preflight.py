@@ -14,7 +14,7 @@ HELPERS = ROOT / "scripts/phase-one-rehearsal/helpers"
 sys.path.insert(0, str(HELPERS))
 from chain_gas_policy import transaction_limit
 from execution_evidence import append, capture, local_rpc, require, save  # noqa: E402
-from phase_two_pin import CANDIDATE_ROLES as ROLES, CONVERSION_SIGNATURES, FACET_COUNT, SELECTOR_COUNT, historical_pin, release_pins
+from phase_two_pin import CANDIDATE_ROLES as ROLES, CONVERSION_SIGNATURES, FACET_COUNT, SELECTOR_COUNT, BLOCK_ENV, HASH_ENV, CHAIN_ID, fork_pin
 from wallet_evidence import validate_wallet_summary
 from phase_two_runtime import ZERO, abi, command, data, decoded, keccak, selector  # noqa: E402
 
@@ -269,24 +269,25 @@ def selector_inventory(simulated):
     return result
 
 
-def validate_release_manifest(release, simulated, profile="historical"):
+def validate_release_manifest(release, simulated):
     without_id = dict(release)
     release_id = without_id.pop("releaseId", None)
     require(release_id == digest(without_id), "release manifest digest drift")
-    evidence = release.get("rehearsal", {}).get(profile, {})
+    evidence = release.get("rehearsal", {})
+    require(release.get("format") == 2 and evidence.get("chainId") == CHAIN_ID,
+            "expected one Robinhood rehearsal")
     require(digest(simulated) == evidence.get("checkedSha256"), "frozen combined selector inventory digest drift")
-    foundry = release.get("combinedFoundry", {}).get(profile, {})
-    pin = release_pins()[profile]
-    require((simulated.get("forkBlock"), simulated.get("forkBlockHash")) == pin
-            and (evidence.get("forkBlock"), evidence.get("forkBlockHash")) == pin
-            and (foundry.get("forkBlock"), foundry.get("forkBlockHash")) == pin
+    pin = fork_pin({BLOCK_ENV: str(evidence.get("forkBlock")), HASH_ENV: evidence.get("forkBlockHash")})
+    conversion = release.get("conversion", {})
+    require(all((row.get("forkBlock"), row.get("forkBlockHash")) == pin
+                for row in (evidence, simulated, conversion))
             and simulated.get("sourceCommit") == evidence.get("sourceCommit") == release.get("commit"),
             "frozen combined qualification pin or source drift")
     original = json.loads((ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
     validate_wallet_summary(evidence.get("walletCases", {}), original["diamond"])
-    if profile == "conversion":
-        require(release.get("conversion", {}).get("postUpgradeBlock") == evidence["walletCases"]["postUpgradeBlock"],
-                "conversion and wallets must use the same post-upgrade fork")
+    anchor = evidence["walletCases"]["postUpgradeBlock"]
+    require(conversion.get("postUpgradeBlock") == anchor and int(anchor["number"], 16) > pin[0],
+            "conversion and wallets must use the same post-upgrade fork")
     for artifact in ROLES.values():
         require(artifact in release.get("contracts", {})
                 and simulated.get("contracts", {}).get(artifact, {}).get("artifact") == artifact,
@@ -442,14 +443,8 @@ class Preflight:
 
     def _validate_inputs(self):
         c = self.candidate
-        historical, _ = load_json(self.release_dir / "combined-contracts-historical.json",
-                                  "frozen historical combined selector inventory")
-        self.expected_selector_artifacts = validate_release_manifest(self.release, historical)
-        for profile in ("recent", "conversion"):
-            inventory, _ = load_json(self.release_dir / f"combined-contracts-{profile}.json",
-                                     f"frozen {profile} combined selector inventory")
-            require(self.expected_selector_artifacts == validate_release_manifest(self.release, inventory, profile),
-                    "frozen combined selector routing differs across fork pins")
+        inventory, _ = load_json(self.release_dir / "combined-contracts.json", "frozen combined selector inventory")
+        self.expected_selector_artifacts = validate_release_manifest(self.release, inventory)
         conversion = self.release.get("conversion", {})
         require(conversion.get("facetCount") == FACET_COUNT and conversion.get("selectorCount") == SELECTOR_COUNT,
                 "release evidence does not cover the full conversion receipt matrix")
