@@ -77,6 +77,7 @@ library LibBasket {
         if (isBasketToken(token)) IStaticsBasketToken(token).authorizeProtocolTransfer(from, to, amount);
     }
 
+    error BasketNotFound(uint256 basketId);
     error BasketNotActive(uint256 basketId, IStaticsBasket.BasketStatus status);
 
     function basketStorage() internal pure returns (BasketStorage storage bs) {
@@ -84,6 +85,16 @@ library LibBasket {
         assembly ("memory-safe") {
             bs.slot := position
         }
+    }
+
+    /// @dev Existence is independent of the status and action policy applied by the caller.
+    function requireBasket(uint256 basketId) internal view returns (Basket storage configured) {
+        configured = basketStorage().baskets[basketId];
+        enforceExists(configured, basketId);
+    }
+
+    function enforceExists(Basket storage configured, uint256 basketId) internal view {
+        if (configured.token == address(0)) revert BasketNotFound(basketId);
     }
 
     function backingAtSupply(uint256 bundleAmount, uint256 supply) internal pure returns (uint256) {

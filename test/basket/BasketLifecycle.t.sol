@@ -50,6 +50,25 @@ contract BasketLifecycleTest is StaticsTestBase {
         assertTrue(IERC165(address(diamond)).supportsInterface(type(IStaticsBasketAdmin).interfaceId));
     }
 
+    function testMissingBasketRevertsWithoutChangingDistributorError() public {
+        uint256 missing = baskets.basketCount();
+        bytes memory notFound = abi.encodeWithSelector(bytes4(keccak256("BasketNotFound(uint256)")), missing);
+        vm.expectRevert(notFound);
+        baskets.basketStatus(missing);
+        vm.expectRevert(notFound);
+        baskets.mint(missing, 1 ether, alice, new uint256[](0));
+        vm.expectRevert(notFound);
+        baskets.quoteRedeem(missing, 1 ether);
+        vm.expectRevert(notFound);
+        lending.quoteBorrow(missing, 1 ether);
+        vm.expectRevert(notFound);
+        flashLoans.quoteFlashLoan(missing, 1 ether);
+
+        vm.expectRevert(abi.encodeWithSelector(BasketAdminFacet.UnknownDistributorBasket.selector, missing));
+        basketAdmin.setBasketDistributor(missing, alice, true);
+        assertFalse(basketAdmin.isBasketDistributor(missing, alice));
+    }
+
     function testZeroCreationFeeRestrictsGenesisToOwner() public {
         basketAdmin.setCreationFee(0);
         IStaticsBasket.CreateBasketParams memory params = _defaultParams(0, 0);

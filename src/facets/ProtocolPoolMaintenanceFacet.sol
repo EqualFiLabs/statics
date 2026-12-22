@@ -13,7 +13,6 @@ import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {IStaticsProtocolPools} from "../interfaces/IStaticsProtocolPools.sol";
-import {IStaticsProtocolRevenue} from "../interfaces/IStaticsProtocolRevenue.sol";
 import {IStaticsSwapFeeHook} from "../interfaces/IStaticsSwapFeeHook.sol";
 import {LibCustody} from "../libraries/LibCustody.sol";
 import {LibDiamond} from "../libraries/LibDiamond.sol";
@@ -52,9 +51,11 @@ contract ProtocolPoolMaintenanceFacet is ReentrancyGuard {
         Currency currency = asset == Currency.unwrap(key.currency0) ? key.currency0 : key.currency1;
         if (asset != Currency.unwrap(currency)) revert LibProtocolRevenue.InvalidRewardAsset(poolId, asset);
 
-        (IStaticsSwapFeeHook.FeeDistribution memory distribution, address rewardAsset, uint256 holderTreasuryFallback) =
+        IStaticsSwapFeeHook.FeeDistribution memory distribution;
+        address rewardAsset;
+        uint256 holderTreasuryFallback;
+        (distribution, rewardAsset, holderTreasuryFallback, grossAmount) =
             LibPoolRewards.settleDistribution(key, currency);
-        grossAmount = _distributionTotal(distribution);
         callerTip = Math.mulDiv(
             distribution.treasury - holderTreasuryFallback, LibProtocolPools.protocolPoolStorage().revenueTipBps, 10_000
         );
@@ -62,31 +63,8 @@ contract ProtocolPoolMaintenanceFacet is ReentrancyGuard {
             distribution.treasury -= callerTip;
             _pushExactUnreserved(rewardAsset, msg.sender, callerTip);
         }
-        _accrueDistribution(poolId, rewardAsset, distribution);
+        LibProtocolRevenue.accrueHookDistribution(poolId, rewardAsset, distribution);
         emit IStaticsProtocolPools.ProtocolPoolRevenueSettled(poolId, asset, msg.sender, grossAmount, callerTip);
-    }
-
-    function _accrueDistribution(PoolId poolId, address token, IStaticsSwapFeeHook.FeeDistribution memory distribution)
-        private
-    {
-        LibProtocolRevenue.accrueReceived(
-            poolId,
-            token,
-            IStaticsProtocolRevenue.ProtocolFeeDistribution({
-                basketStaker: distribution.basketStaker,
-                staticsStaker: distribution.staticsStaker,
-                creator: distribution.creator,
-                treasury: distribution.treasury
-            })
-        );
-    }
-
-    function _distributionTotal(IStaticsSwapFeeHook.FeeDistribution memory distribution)
-        private
-        pure
-        returns (uint256)
-    {
-        return distribution.basketStaker + distribution.staticsStaker + distribution.creator + distribution.treasury;
     }
 
     function _pushExactUnreserved(address token, address receiver, uint256 amount) private {

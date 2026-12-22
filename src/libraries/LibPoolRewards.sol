@@ -55,7 +55,12 @@ library LibPoolRewards {
 
     function settleDistribution(PoolKey memory key, Currency currency)
         internal
-        returns (IStaticsSwapFeeHook.FeeDistribution memory distribution, address asset, uint256 holderTreasuryFallback)
+        returns (
+            IStaticsSwapFeeHook.FeeDistribution memory distribution,
+            address asset,
+            uint256 holderTreasuryFallback,
+            uint256 grossAmount
+        )
     {
         LibBasketLiquidity.LiquidityStorage storage ls = LibBasketLiquidity.liquidityStorage();
         address source = Currency.unwrap(currency);
@@ -69,10 +74,10 @@ library LibPoolRewards {
             distribution = IStaticsSwapFeeHook(hook).settleFeeDistribution(key, currency, address(this));
         }
         LibNativeReceipt.clear();
-        uint256 amount =
+        grossAmount =
             distribution.basketStaker + distribution.staticsStaker + distribution.creator + distribution.treasury;
-        enforceReceipt(source, beforeBalance, amount);
-        asset = materialize(source, amount);
+        enforceReceipt(source, beforeBalance, grossAmount);
+        asset = materialize(source, grossAmount);
     }
 
     /// @dev WETH and native source claims fund the same WETH reward book, without changing its math.

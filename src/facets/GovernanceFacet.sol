@@ -23,7 +23,6 @@ contract GovernanceFacet is IStaticsGovernance, IStaticsNonSwapRevenue {
     error InvalidActions(uint256 actions);
     error NotGuardianOrOwner(address caller);
     error NotGuardian(address caller);
-    error BasketNotFound(uint256 basketId);
     error InvalidBasketStatus(uint256 basketId, IStaticsBasket.BasketStatus status);
 
     function nonSwapStakerShareBps() external view returns (uint16) {
@@ -77,7 +76,7 @@ contract GovernanceFacet is IStaticsGovernance, IStaticsNonSwapRevenue {
     function quarantineBasket(uint256 basketId) external {
         LibGovernance.GovernanceStorage storage gs = LibGovernance.governanceStorage();
         if (msg.sender != gs.guardian) revert NotGuardian(msg.sender);
-        LibBasket.Basket storage configured = _getBasket(basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         if (configured.status != IStaticsBasket.BasketStatus.Active) {
             revert InvalidBasketStatus(basketId, configured.status);
         }
@@ -87,7 +86,7 @@ contract GovernanceFacet is IStaticsGovernance, IStaticsNonSwapRevenue {
 
     function releaseBasketQuarantine(uint256 basketId) external {
         LibDiamond.enforceIsContractOwner();
-        LibBasket.Basket storage configured = _getBasket(basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         if (configured.status != IStaticsBasket.BasketStatus.Quarantined) {
             revert InvalidBasketStatus(basketId, configured.status);
         }
@@ -97,7 +96,7 @@ contract GovernanceFacet is IStaticsGovernance, IStaticsNonSwapRevenue {
 
     function markBasketAssetImpaired(uint256 basketId, address asset) external {
         LibDiamond.enforceIsContractOwner();
-        LibBasket.Basket storage configured = _getBasket(basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         if (configured.status == IStaticsBasket.BasketStatus.Pending) {
             revert InvalidBasketStatus(basketId, configured.status);
         }
@@ -116,7 +115,7 @@ contract GovernanceFacet is IStaticsGovernance, IStaticsNonSwapRevenue {
 
     function decommissionBasket(uint256 basketId) external {
         LibDiamond.enforceIsContractOwner();
-        LibBasket.Basket storage configured = _getBasket(basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         if (configured.status == IStaticsBasket.BasketStatus.ExitOnly) {
             revert InvalidBasketStatus(basketId, configured.status);
         }
@@ -166,11 +165,6 @@ contract GovernanceFacet is IStaticsGovernance, IStaticsNonSwapRevenue {
         LibGovernance.GovernanceStorage storage gs = LibGovernance.governanceStorage();
         return gs.swapQuarantined[PoolId.wrap(bytes32(0))] || gs.swapQuarantined[poolId]
             || LibGovernance.protocolPolSwapsBlocked(poolId);
-    }
-
-    function _getBasket(uint256 basketId) private view returns (LibBasket.Basket storage configured) {
-        configured = LibBasket.basketStorage().baskets[basketId];
-        if (configured.token == address(0)) revert BasketNotFound(basketId);
     }
 
     function _enforceGuardianOrOwner() private view {

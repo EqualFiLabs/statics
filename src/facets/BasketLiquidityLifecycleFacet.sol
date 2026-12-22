@@ -19,7 +19,6 @@ import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {IStaticsBasket} from "../interfaces/IStaticsBasket.sol";
 import {IStaticsGaugeIncentives} from "../interfaces/IStaticsGaugeIncentives.sol";
-import {IStaticsProtocolRevenue} from "../interfaces/IStaticsProtocolRevenue.sol";
 import {IStaticsRangeGauge} from "../interfaces/IStaticsRangeGauge.sol";
 import {IStaticsSwapFeeHook} from "../interfaces/IStaticsSwapFeeHook.sol";
 import {LibBasket} from "../libraries/LibBasket.sol";
@@ -36,7 +35,6 @@ contract BasketLiquidityLifecycleFacet is ReentrancyGuard {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
-    error BasketNotFound(uint256 basketId);
     error CanonicalPoolNotConfigured(uint256 basketId, address asset);
     error BasketNotExitOnly(uint256 basketId, IStaticsBasket.BasketStatus status);
     error BasketLiquidityAlreadyUnwound(uint256 basketId, address asset);
@@ -68,7 +66,7 @@ contract BasketLiquidityLifecycleFacet is ReentrancyGuard {
     }
 
     function unwindBasketLiquidity(uint256 basketId, address asset) external nonReentrant {
-        LibBasket.Basket storage configured = _basket(basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         if (configured.status != IStaticsBasket.BasketStatus.ExitOnly) {
             revert BasketNotExitOnly(basketId, configured.status);
         }
@@ -142,7 +140,7 @@ contract BasketLiquidityLifecycleFacet is ReentrancyGuard {
         uint256 idPlusOne = LibBasket.basketStorage().basketIds[token];
         if (idPlusOne != 0) {
             LibCustody.release(account, token, amount);
-            _burnPolBasketTokens(_basket(idPlusOne - 1), idPlusOne - 1, paired, amount);
+            _burnPolBasketTokens(LibBasket.requireBasket(idPlusOne - 1), idPlusOne - 1, paired, amount);
         } else {
             if (token == address(0)) {
                 LibCustody.release(account, token, amount);
@@ -157,9 +155,9 @@ contract BasketLiquidityLifecycleFacet is ReentrancyGuard {
 
     function _settleHookAsset(IStaticsSwapFeeHook hook, PoolKey memory key, PoolId poolId, Currency currency) private {
         address token = Currency.unwrap(currency);
-        (IStaticsSwapFeeHook.FeeDistribution memory distribution, address rewardAsset,) =
+        (IStaticsSwapFeeHook.FeeDistribution memory distribution, address rewardAsset,,) =
             LibPoolRewards.settleDistribution(key, currency);
-        _accrueDistribution(poolId, rewardAsset, distribution);
+        LibProtocolRevenue.accrueHookDistribution(poolId, rewardAsset, distribution);
 
         uint256 pending = hook.pendingProtocolPol(poolId, currency);
         if (pending != 0) {
@@ -238,29 +236,9 @@ contract BasketLiquidityLifecycleFacet is ReentrancyGuard {
         emit IStaticsRangeGauge.PoolGaugeStopped(poolId);
     }
 
-    function _basket(uint256 basketId) private view returns (LibBasket.Basket storage configured) {
-        configured = LibBasket.basketStorage().baskets[basketId];
-        if (configured.token == address(0)) revert BasketNotFound(basketId);
-    }
-
     function _enforceReleased(address token, uint256 beforeBalance, uint256 reported) private view {
         uint256 afterBalance = LibCurrency.balance(token, address(this));
         uint256 observed = afterBalance > beforeBalance ? afterBalance - beforeBalance : 0;
         if (observed != reported) revert ReleasedAmountMismatch(token, reported, observed);
-    }
-
-    function _accrueDistribution(PoolId poolId, address token, IStaticsSwapFeeHook.FeeDistribution memory distribution)
-        private
-    {
-        LibProtocolRevenue.accrueReceived(
-            poolId,
-            token,
-            IStaticsProtocolRevenue.ProtocolFeeDistribution({
-                basketStaker: distribution.basketStaker,
-                staticsStaker: distribution.staticsStaker,
-                creator: distribution.creator,
-                treasury: distribution.treasury
-            })
-        );
     }
 }

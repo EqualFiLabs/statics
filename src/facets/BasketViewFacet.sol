@@ -11,10 +11,8 @@ import {IStaticsBasket} from "../interfaces/IStaticsBasket.sol";
 import {LibBasket} from "../libraries/LibBasket.sol";
 
 contract BasketViewFacet {
-    error BasketNotFound(uint256 basketId);
-
     function basket(uint256 basketId) external view returns (IStaticsBasket.BasketView memory result) {
-        LibBasket.Basket storage configured = _getBasket(LibBasket.basketStorage(), basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         result.token = configured.token;
         result.creator = configured.creator;
         result.status = configured.status;
@@ -32,12 +30,12 @@ contract BasketViewFacet {
 
     function isBasketAssetImpaired(uint256 basketId, address asset) external view returns (bool) {
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
-        LibBasket.Basket storage configured = _getBasket(bs, basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         return bs.impairedAssets[basketId] & (uint256(1) << LibBasket.assetIndex(configured, basketId, asset)) != 0;
     }
 
     function basketStatus(uint256 basketId) external view returns (IStaticsBasket.BasketStatus) {
-        return _getBasket(LibBasket.basketStorage(), basketId).status;
+        return LibBasket.requireBasket(basketId).status;
     }
 
     function basketCount() external view returns (uint256) {
@@ -58,19 +56,10 @@ contract BasketViewFacet {
         view
         returns (uint256 feeShares)
     {
-        LibBasket.Basket storage configured = _getBasket(LibBasket.basketStorage(), basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         return
             LibBasket.selectFeeShares(
                 mintAction ? configured.mintFeeTiers : configured.redemptionFeeTiers, actionShares
             );
-    }
-
-    function _getBasket(LibBasket.BasketStorage storage bs, uint256 basketId)
-        private
-        view
-        returns (LibBasket.Basket storage configured)
-    {
-        configured = bs.baskets[basketId];
-        if (configured.token == address(0)) revert BasketNotFound(basketId);
     }
 }

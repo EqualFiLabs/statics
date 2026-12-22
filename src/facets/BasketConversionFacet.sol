@@ -78,7 +78,7 @@ contract BasketConversionFacet is IStaticsBasketConversion, ReentrancyGuard {
         nonReentrant
         returns (PoolId poolId)
     {
-        LibBasket.Basket storage b = LibBasketMint.basket(LibBasket.basketStorage(), id);
+        LibBasket.Basket storage b = LibBasket.requireBasket(id);
         LibBasket.enforceActive(b, id);
         if (block.timestamp > deadline || quote.code.length == 0 || LibBasket.isBasketToken(quote)) {
             revert InvalidConversionMarket();

@@ -47,7 +47,6 @@ contract BasketLiquidityFacet {
     error LiquidityManagerNotInstalled();
     error InvalidIntegrationContract(address target);
     error InvalidIntegrationBinding(address target, address expected, address actual);
-    error BasketNotFound(uint256 basketId);
     error CanonicalPoolNotConfigured(uint256 basketId, address asset);
     error OnlyDiamondSelf(address caller);
     error InvalidPoolLaunchParameters();
@@ -162,7 +161,7 @@ contract BasketLiquidityFacet {
         LibBasketLiquidity.LiquidityStorage storage ls = LibBasketLiquidity.liquidityStorage();
         if (!ls.integrationInstalled) revert LiquidityIntegrationNotInstalled();
         if (!ls.managerInstalled) revert LiquidityManagerNotInstalled();
-        LibBasket.Basket storage configured = _basket(batch.basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(batch.basketId);
         uint256 length = configured.assets.length;
         if (
             pools.length != length || maxAmountsIn.length != length || batch.poolCount == 0 || batch.firstPool > length
@@ -324,7 +323,7 @@ contract BasketLiquidityFacet {
         (, int24 spotTick,,) = IPoolManager(ls.poolManager).getSlot0(poolId);
         pool = IStaticsBasketLiquidity.CanonicalPoolView({
             poolId: poolId,
-            basketToken: _basket(basketId).token,
+            basketToken: LibBasket.requireBasket(basketId).token,
             asset: asset,
             currency0: Currency.unwrap(stored.key.currency0),
             currency1: Currency.unwrap(stored.key.currency1),
@@ -406,11 +405,6 @@ contract BasketLiquidityFacet {
         if (sqrtPriceX96 <= sqrtLower || sqrtPriceX96 >= sqrtUpper) {
             revert InvalidPoolLaunchPrice(asset, sqrtPriceAssetPerBasketX96);
         }
-    }
-
-    function _basket(uint256 basketId) private view returns (LibBasket.Basket storage configured) {
-        configured = LibBasket.basketStorage().baskets[basketId];
-        if (configured.token == address(0)) revert BasketNotFound(basketId);
     }
 
     function _enforceContract(address target) private view {

@@ -18,7 +18,6 @@ import {LibGovernance} from "./LibGovernance.sol";
 import {LibLending} from "./LibLending.sol";
 
 library LibLoanOrigination {
-    error BasketNotFound(uint256 basketId);
     error InvalidReceiver();
     error InvalidShares();
     error ZeroPrincipal();
@@ -51,7 +50,7 @@ library LibLoanOrigination {
         if (request.eventReceiver == address(0)) revert InvalidReceiver();
 
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
-        LibBasket.Basket storage configured = basket(bs, request.basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(request.basketId);
         LibBasket.enforceActive(configured, request.basketId);
         IStaticsLending.BorrowQuote memory quoted = quote(configured, request.sharesIn);
         principals = quoted.principals;
@@ -174,14 +173,5 @@ library LibLoanOrigination {
             hasPrincipal = hasPrincipal || principal != 0;
         }
         if (!hasPrincipal) revert ZeroPrincipal();
-    }
-
-    function basket(LibBasket.BasketStorage storage bs, uint256 basketId)
-        internal
-        view
-        returns (LibBasket.Basket storage configured)
-    {
-        configured = bs.baskets[basketId];
-        if (configured.token == address(0)) revert BasketNotFound(basketId);
     }
 }

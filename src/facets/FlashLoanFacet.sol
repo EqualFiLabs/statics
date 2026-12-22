@@ -34,7 +34,6 @@ contract FlashLoanFacet is IStaticsFlashLoan, ReentrancyGuardTransient {
     uint256 private constant PERSISTENT_NOT_ENTERED = 1;
     uint256 private constant PERSISTENT_ENTERED = 2;
 
-    error BasketNotFound(uint256 basketId);
     error InvalidShares();
     error InvalidAmount();
     error InvalidAsset(address asset);
@@ -60,7 +59,7 @@ contract FlashLoanFacet is IStaticsFlashLoan, ReentrancyGuardTransient {
     function flashLoan(uint256 basketId, uint256 shares, address receiver, bytes calldata data) external nonReentrant {
         _enforceNotPaused();
         _enforceValidReceiver(receiver);
-        LibBasket.Basket storage configured = _getBasket(LibBasket.basketStorage(), basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         LibBasket.enforceActive(configured, basketId);
         (address[] memory assets, uint256[] memory amounts, uint256[] memory fees) = _quote(configured, shares);
         _executeFlash(assets, amounts, fees, FlashContext(msg.sender, receiver, basketId, CallbackKind.Basket), data);
@@ -91,7 +90,7 @@ contract FlashLoanFacet is IStaticsFlashLoan, ReentrancyGuardTransient {
         view
         returns (address[] memory assets, uint256[] memory amounts, uint256[] memory fees)
     {
-        LibBasket.Basket storage configured = _getBasket(LibBasket.basketStorage(), basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         return _quote(configured, shares);
     }
 
@@ -213,15 +212,6 @@ contract FlashLoanFacet is IStaticsFlashLoan, ReentrancyGuardTransient {
 
     function _quoteFlashLoanAsset(uint256 amount) private view returns (uint256) {
         return Math.mulDiv(amount, LibFlashLoan.singleAssetFlashFeeBps(), LibFlashLoan.BPS, Math.Rounding.Ceil);
-    }
-
-    function _getBasket(LibBasket.BasketStorage storage bs, uint256 basketId)
-        private
-        view
-        returns (LibBasket.Basket storage configured)
-    {
-        configured = bs.baskets[basketId];
-        if (configured.token == address(0)) revert BasketNotFound(basketId);
     }
 
     function _enforceValidAsset(address asset) private view {

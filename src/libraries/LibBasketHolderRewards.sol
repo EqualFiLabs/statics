@@ -17,12 +17,10 @@ import {LibRewardPolicy} from "./LibRewardPolicy.sol";
 
 /// @dev The ledger owns eligibility and index accounting. The Diamond owns every cash reservation.
 library LibBasketHolderRewards {
-    error BasketNotFound(uint256 basketId);
     error BasketHolderRewardLedgerMissing(uint256 basketId);
 
     function ledgerFor(uint256 basketId) internal view returns (IStaticsBasketRewardLedger ledger) {
-        address token = LibBasket.basketStorage().baskets[basketId].token;
-        if (token == address(0)) revert BasketNotFound(basketId);
+        address token = LibBasket.requireBasket(basketId).token;
         ledger = IStaticsBasketToken(token).rewardLedger();
         if (address(ledger) == address(0)) revert BasketHolderRewardLedgerMissing(basketId);
     }

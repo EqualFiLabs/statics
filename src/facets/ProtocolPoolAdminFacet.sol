@@ -17,7 +17,6 @@ import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {IStaticsProtocolPools} from "../interfaces/IStaticsProtocolPools.sol";
-import {IStaticsProtocolRevenue} from "../interfaces/IStaticsProtocolRevenue.sol";
 import {IStaticsGaugeIncentives} from "../interfaces/IStaticsGaugeIncentives.sol";
 import {IStaticsLiquidityManager} from "../interfaces/IStaticsLiquidityManager.sol";
 import {IStaticsRangeGauge} from "../interfaces/IStaticsRangeGauge.sol";
@@ -225,9 +224,9 @@ contract ProtocolPoolAdminFacet is ReentrancyGuard {
         private
     {
         address asset = Currency.unwrap(currency);
-        (IStaticsSwapFeeHook.FeeDistribution memory distribution, address rewardAsset,) =
+        (IStaticsSwapFeeHook.FeeDistribution memory distribution, address rewardAsset,,) =
             LibPoolRewards.settleDistribution(key, currency);
-        _accrueDistribution(poolId, rewardAsset, distribution);
+        LibProtocolRevenue.accrueHookDistribution(poolId, rewardAsset, distribution);
         uint256 pending = hook.pendingProtocolPol(poolId, currency);
         if (pending != 0) {
             uint256 beforeBalance = LibCurrency.balance(asset, address(this));
@@ -249,21 +248,6 @@ contract ProtocolPoolAdminFacet is ReentrancyGuard {
             LibCustody.moveReservation(polAccount, LibCustody.feeAccount(), asset, amount);
         }
         LibGlobalRewards.accrueReservedTreasuryFee(asset, amount);
-    }
-
-    function _accrueDistribution(PoolId poolId, address token, IStaticsSwapFeeHook.FeeDistribution memory distribution)
-        private
-    {
-        LibProtocolRevenue.accrueReceived(
-            poolId,
-            token,
-            IStaticsProtocolRevenue.ProtocolFeeDistribution({
-                basketStaker: distribution.basketStaker,
-                staticsStaker: distribution.staticsStaker,
-                creator: distribution.creator,
-                treasury: distribution.treasury
-            })
-        );
     }
 
     function _enforceReceived(address token, uint256 beforeBalance, uint256 reported) private view {

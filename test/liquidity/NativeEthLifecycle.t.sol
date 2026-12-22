@@ -305,6 +305,29 @@ contract NativeEthLifecycleTest is RangeGaugeLifecycleTestBase {
         assertEq(address(diamond).balance, 0);
     }
 
+    function testNativeGeneralDecommissionWrapsRevenueWithoutMaintenanceTip() public {
+        _provide(_createPosition(alice), nativePool, alice);
+        _swap(nativeKey, true, -int256(0.1 ether));
+        pools.setProtocolPoolMaintenanceConfig(IStaticsProtocolPools.ProtocolPoolMaintenanceConfig(100));
+        IStaticsSwapFeeHook.FeeDistribution memory pending =
+            swapFeeHook.pendingFeeDistribution(nativePool, nativeKey.currency0);
+        assertGt(pending.creator, 0);
+        assertGt(pending.treasury * 100 / 10_000, 0);
+
+        address reward = address(wrappedNative);
+        uint256 callerBefore = wrappedNative.balanceOf(address(this));
+        uint256 wethBefore = wrappedNative.balanceOf(address(diamond));
+        uint256 treasuryBefore = globalRewards.treasuryAccrued(reward);
+        pools.beginGeneralPoolDecommission(nativePool);
+        pools.finalizeGeneralPoolDecommission(nativePool);
+
+        assertEq(wrappedNative.balanceOf(address(this)), callerBefore);
+        assertEq(wrappedNative.balanceOf(address(diamond)) - wethBefore, pending.creator + pending.treasury);
+        assertEq(revenue.creatorRevenue(nativePool, reward), pending.creator);
+        assertEq(globalRewards.treasuryAccrued(reward) - treasuryBefore, pending.treasury);
+        assertEq(address(diamond).balance, 0);
+    }
+
     function testExactNativeValueAndNoEthForErc20Provide() public {
         uint256 pnft = _createPosition(alice);
         _fundAndApprovePoolAssets(nativeKey, alice, TOKEN_MAXIMUM);

@@ -13,7 +13,6 @@ import {LibBasket} from "../libraries/LibBasket.sol";
 import {LibBasketMint} from "../libraries/LibBasketMint.sol";
 
 contract BasketMintFacet is ReentrancyGuard {
-    error BasketNotFound(uint256 basketId);
     error OnlyDiamondSelf(address caller);
     error InvalidPoolLaunchParameters();
 
@@ -40,28 +39,11 @@ contract BasketMintFacet is ReentrancyGuard {
         nonReentrant
         returns (uint256[] memory amountsIn)
     {
-        return _mint(basketId, shares, receiver, maxAmountsIn);
+        return LibBasketMint.mintFromPayer(basketId, shares, msg.sender, receiver, maxAmountsIn);
     }
 
     function quoteMint(uint256 basketId, uint256 shares) external view returns (uint256[] memory amountsIn) {
-        LibBasket.Basket storage configured = _getBasket(LibBasket.basketStorage(), basketId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         amountsIn = LibBasketMint.quote(configured, shares, IERC20(configured.token).totalSupply());
-    }
-
-    function _mint(uint256 basketId, uint256 shares, address receiver, uint256[] calldata maxAmountsIn)
-        private
-        returns (uint256[] memory amountsIn)
-    {
-        uint256[] memory maximums = maxAmountsIn;
-        return LibBasketMint.mintFromPayer(basketId, shares, msg.sender, receiver, maximums);
-    }
-
-    function _getBasket(LibBasket.BasketStorage storage bs, uint256 basketId)
-        private
-        view
-        returns (LibBasket.Basket storage configured)
-    {
-        configured = bs.baskets[basketId];
-        if (configured.token == address(0)) revert BasketNotFound(basketId);
     }
 }

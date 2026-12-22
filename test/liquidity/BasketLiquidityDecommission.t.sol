@@ -11,9 +11,11 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {RangeGaugeViewFacet} from "../../src/facets/RangeGaugeViewFacet.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
+import {IStaticsBasketHook} from "../../src/interfaces/IStaticsBasketHook.sol";
 import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
 import {IStaticsBasketLiquidity} from "../../src/interfaces/IStaticsBasketLiquidity.sol";
 import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
+import {IStaticsProtocolRevenue} from "../../src/interfaces/IStaticsProtocolRevenue.sol";
 import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.sol";
 import {IStaticsRangeGauge} from "../../src/interfaces/IStaticsRangeGauge.sol";
 import {IStaticsSwapFeeHook} from "../../src/interfaces/IStaticsSwapFeeHook.sol";
@@ -76,6 +78,28 @@ contract BasketLiquidityDecommissionTest is CanonicalPoolTestBase {
         assertLt(IERC20(basketToken).totalSupply(), supplyBefore);
         assertLt(baskets.vaultBalance(basketId, constituent), vaultBefore);
         assertGt(globalRewards.treasuryAccrued(constituent), treasuryBefore);
+    }
+
+    function testUnwindAccruesCreatorAndTreasuryWithoutMaintenanceTip() public {
+        IStaticsProtocolPools(address(diamond))
+            .setProtocolPoolMaintenanceConfig(IStaticsProtocolPools.ProtocolPoolMaintenanceConfig(500));
+        PoolId poolId = canonicalKey.toId();
+        IStaticsBasketHook.FeeDistribution memory pending =
+            IStaticsBasketHook(address(canonicalKey.hooks)).pendingFeeDistribution(poolId, Currency.wrap(constituent));
+        assertGt(pending.creator, 0);
+        assertGt((pending.treasury - pending.holderTreasuryFallback) * 500 / 10_000, 0);
+
+        governance.decommissionBasket(basketId);
+        _closeProtocolPol();
+        uint256 callerBefore = IERC20(constituent).balanceOf(bob);
+        uint256 treasuryBefore = globalRewards.treasuryAccrued(constituent);
+        vm.prank(bob);
+        basketLiquidity.unwindBasketLiquidity(basketId, constituent);
+
+        assertEq(IERC20(constituent).balanceOf(bob), callerBefore);
+        assertEq(IStaticsProtocolRevenue(address(diamond)).creatorRevenue(poolId, constituent), pending.creator);
+        assertGe(globalRewards.treasuryAccrued(constituent) - treasuryBefore, pending.treasury);
+        _assertHookSettlementCleared(Currency.wrap(constituent));
     }
 
     function testUnwindRejectsNonConstituentWithExactError() public {
