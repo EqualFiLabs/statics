@@ -4,7 +4,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+
+from unittest.mock import Mock, patch
+
+import execution
 
 spec = importlib.util.spec_from_file_location("conversion_release", Path(__file__).with_name("release.py"))
 r = importlib.util.module_from_spec(spec)
@@ -74,33 +77,68 @@ class ConversionEvidenceGateTest(unittest.TestCase):
         (directory / "manifest.json").write_text(json.dumps(report))
         return r.check_execution(directory, "candidate", directory)
 
-    def test_failed_qualification_can_retry_same_commit_in_a_new_release(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            first, second = root / "first", root / "second"
+    def test_fork_cannot_be_replaced_by_another_diamond_or_snapshot(self):
+        original = json.loads((execution.ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
+        block = "0x" + "a" * 64
+        fixture = dict(core=original["diamond"], owner=original["owner"], poolManager=execution.PM,
+                       postCutBlockHash=block, hook="a", router="b", zap="c", facet="d")
+        candidate = dict(diamond=fixture["core"], conversionHook="a", conversionRouter="b",
+                         conversionZap="c", conversionFacet="d")
+        execution.check_candidate(fixture, candidate, block)
+        for field in ("core", "owner", "poolManager", "hook", "router", "zap", "facet", "postCutBlockHash"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                execution.check_candidate(fixture | {field: "changed"}, candidate, block)
+        with patch.object(execution, "rpc") as rpc, self.assertRaises(ValueError):
+            with execution.isolated_fork("https://example.invalid", {}, fixture, block):
+                self.fail("fork accepted a non-loopback endpoint")
+        rpc.assert_not_called()
+
+    def test_existing_code_is_never_replaced_by_fixture_state(self):
+        account = {"balance": "0x0", "nonce": "0x1", "code": "0xdead"}
+        with patch.object(execution, "batch", return_value=iter(["0xbeef"])) as rpc:
+            with self.assertRaisesRegex(ValueError, "deployed contract"):
+                execution.install("loopback", {"0x1": account})
+        self.assertEqual(rpc.call_count, 1)
+        with patch.object(execution, "batch", side_effect=[iter(["0xdead"]), iter([]), iter([])]) as rpc:
+            execution.install("loopback", {"0x1": account})
+        self.assertEqual(rpc.call_args.args[1], [])
+
+    def test_strategy_suite_rejects_missing_or_skipped_cases(self):
+        cases = {str(i): {"status": "Success"} for i in range(18)}
+        report = {"suite": {"test_results": cases}}
+        execution.fork.check_strategies(report)
+        cases["0"]["status"] = "Skipped"
+        with self.assertRaises(ValueError):
+            execution.fork.check_strategies(report)
+        del cases["0"]
+        with self.assertRaises(ValueError):
+            execution.fork.check_strategies(report)
+
+    def test_only_post_cut_candidate_can_run_matrix_and_retry(self):
+        run = Mock()
+        run.url = "http://127.0.0.1:18549"
+        run.rpc.return_value = {"hash": "0x" + "1" * 64}
+        with tempfile.TemporaryDirectory() as temporary, patch.object(r, "hook_salt", return_value="salt"):
+            run.root = Path(temporary)
+            first, second = run.root / "first", run.root / "second"
             first.mkdir()
             second.mkdir()
-            with patch.object(r, "ROOT", root), patch.object(r, "check_execution", return_value={}) as check:
-                with patch.object(r.base, "run_logged", side_effect=RuntimeError("interrupted")):
-                    with self.assertRaisesRegex(RuntimeError, "interrupted"):
-                        r.qualify(first, "candidate")
-                self.assertTrue((first / "conversion").is_dir())
-                def passing_log(command, log, _environment):
-                    if command[0] == "forge":
-                        test = command[command.index("--match-test") + 1].removeprefix("^")
-                        log.write(f"[PASS] {test}()\n")
-
-                with (patch.object(r.base, "run_logged", side_effect=passing_log) as run,
-                      patch.object(r, "check_upgrade", return_value={}),
-                      patch.object(r, "check_wallet_roundtrips", return_value={"receipts": 12})):
-                    report = r.qualify(second, "candidate")
-                self.assertEqual(run.call_count, 7)
-                self.assertEqual(report["walletRoundTrips"]["receipts"], 12)
-                self.assertIn("^testFreshStagedPhaseTwoInstallsConversionAndBasketFactory", run.call_args_list[0].args[0])
-                self.assertIn("^testCombinedPhaseTwoCutFirstBuyAndSellWithoutSeed", run.call_args_list[1].args[0])
-                self.assertEqual(report["evidenceDirectory"], "conversion")
-                self.assertEqual(check.call_count, 2)
-                self.assertTrue((first / "conversion").is_dir())
+            with patch.object(r.base, "run_logged", side_effect=RuntimeError("interrupted")):
+                with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                    r.run_matrix(run, first)
+            with patch.object(r.base, "run_logged") as child:
+                r.run_matrix(run, second)
+            self.assertEqual(child.call_count, 4)
+            self.assertEqual(run.verify_conversion_bindings.call_count, 4)
+            for call in child.call_args_list:
+                args, _, env = call.args
+                self.assertEqual(env["STATICS_CONVERSION_POSTCUT_RPC"], run.url)
+                self.assertEqual(env["STATICS_CONVERSION_POSTCUT_HASH"], run.rpc.return_value["hash"])
+                self.assertEqual(env["STATICS_CONVERSION_CANDIDATE"], str(run.root / "candidate.json"))
+                self.assertTrue(Path(args[-1]).is_relative_to(second))
+            run.rpc.side_effect = [{"hash": "a"}, {"hash": "b"}]
+            with patch.object(r.base, "run_logged"), self.assertRaisesRegex(ValueError, "restore"):
+                r.run_matrix(run, first)
 
     def test_required_foundry_test_fails_on_no_match(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(r.base, "run_logged"):

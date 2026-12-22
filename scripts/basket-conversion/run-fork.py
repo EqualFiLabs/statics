@@ -43,8 +43,6 @@ def verify_pin(endpoint):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", default=".tooling/basket-conversion/fork.log")
-    parser.add_argument("--match-test")
-    parser.add_argument("--fuzz-runs", default="32")
     args = parser.parse_args()
     endpoint = os.environ.get("ROBINHOOD_MAINNET")
     if not endpoint:
@@ -55,10 +53,9 @@ def main():
         raise SystemExit(f"Private Robinhood preflight failed: {type(error).__name__}") from None
     output = ROOT / args.output
     output.parent.mkdir(parents=True, exist_ok=True)
-    command = ["forge", "test", "--match-path", "test/liquidity/BasketConversionFork.t.sol", "--fuzz-runs", args.fuzz_runs,
+    result = output.with_suffix(".json")
+    command = ["forge", "test", "--no-storage-caching", "--json-file", str(result), "--match-path", "test/liquidity/BasketConversionFork.t.sol", "--fuzz-runs", "32",
                "--rpc-timeout", "120", "--threads", "1", "-vv"]
-    if args.match_test:
-        command.extend(["--match-test", args.match_test])
     process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     with output.open("w") as log:
         log.write(json.dumps({"fork": pin, "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(), "command": command}) + "\n")
@@ -67,7 +64,16 @@ def main():
             log.write(safe)
             log.flush()
             print(safe, end="", flush=True)
-    raise SystemExit(process.wait())
+    if process.wait():
+        raise SystemExit("conversion strategy suite failed")
+    check_strategies(json.loads(result.read_text()))
+
+
+def check_strategies(results):
+    [suite] = results.values()
+    tests = suite["test_results"]
+    if len(tests) != 18 or any(item["status"] != "Success" for item in tests.values()):
+        raise ValueError("conversion strategy suite incomplete or skipped")
 
 
 if __name__ == "__main__":

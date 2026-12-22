@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extend the original Phase 2 release gate with conversion-specific qualification."""
+"""Qualify Phase 2, including the wallet and conversion cases on the upgraded Diamond."""
 import argparse
 import importlib.util
 import json
@@ -212,32 +212,68 @@ def run_required_foundry_test(path, test, log_path, environment):
         raise ValueError(f"required conversion qualification test did not pass: {test}")
 
 
-def qualify(destination, commit):
-    environment = {**os.environ,"FOUNDRY_BYTECODE_HASH":"ipfs", "FOUNDRY_CBOR_METADATA":"true", "STATICS_CONVERSION_UPGRADE_FORK":"true"}
-    output = destination/"conversion"
-    output.mkdir(parents=True,exist_ok=False)
-    run_required_foundry_test("test/deployment/DeployStaticsPhases.t.sol",
-                              "testFreshStagedPhaseTwoInstallsConversionAndBasketFactory",
-                              destination/"conversion-fresh-stage.log", environment)
+def hook_salt(run):
+    path = run.root.parent / "broadcast/DeployPhaseTwoRehearsal.s.sol/4663/runCombined-latest.json"
+    transactions = json.loads(path.read_text())["transactions"]
+    [deployment] = [item for item in transactions if item["contractName"] == "StaticsBasketConversionHook"
+                    and item["transactionType"] == "CREATE2"]
+    tx = deployment["transaction"]
+    if (tx["to"].lower() != "0x4e59b44847b379578588920ca78fbf26c0b4956c"
+            or deployment["contractAddress"].lower() != run.candidate["conversionHook"].lower()):
+        raise ValueError("conversion hook deployment differs from Safe candidate")
+    return tx["input"][:66]
+
+
+def run_matrix(run, destination):
+    """Use the same post-cut tip for Foundry setup, every mined receipt and wallet cases."""
+    header = run.rpc("eth_getBlockByNumber", ["latest", False])
+    output = destination / "conversion"
+    environment = {
+        **os.environ, "FOUNDRY_BYTECODE_HASH": "ipfs", "FOUNDRY_CBOR_METADATA": "true",
+        "STATICS_CONVERSION_CANDIDATE": str(run.root / "candidate.json"),
+        "STATICS_CONVERSION_POSTCUT_RPC": run.url, "STATICS_CONVERSION_POSTCUT_HASH": header["hash"],
+        "STATICS_CONVERSION_HOOK_SALT": hook_salt(run), "FOUNDRY_NO_STORAGE_CACHING": "true",
+    }
+    commands = [
+        ["python3", "scripts/basket-conversion/run-fork.py", "--output", str(output / "strategy.log")],
+        ["python3", "scripts/basket-conversion/execution.py", "--output", str(output / "execution")],
+        ["python3", "scripts/basket-conversion/execution.py", "--counts", "16", "--modes", "buy", "sell",
+         "--route-hops", "4", "--output", str(output / "deep-routes")],
+        ["python3", "scripts/basket-conversion/execution.py", "--wallet-roundtrips",
+         "--output", str(output / "wallet-roundtrips")],
+    ]
+    for i, command in enumerate(commands):
+        with (destination / f"conversion-{i}.log").open("w") as log:
+            base.run_logged(command, log, environment)
+        if run.rpc("eth_getBlockByNumber", ["latest", False])["hash"] != header["hash"]:
+            raise ValueError("conversion did not restore the post-upgrade snapshot")
+        run.verify_conversion_bindings()
+
+
+def qualify(destination, commit, rehearsal):
+    import execution
+    environment = {**os.environ, "FOUNDRY_BYTECODE_HASH": "ipfs", "FOUNDRY_CBOR_METADATA": "true",
+                   "STATICS_CONVERSION_UPGRADE_FORK": "true"}
+    output = destination / "conversion"
     run_required_foundry_test("test/deployment/BasketConversionUpgradeFork.t.sol",
                               "testCombinedPhaseTwoCutFirstBuyAndSellWithoutSeed",
-                              destination/"conversion-combined-cut.log", environment)
-    commands = [
-        ["python3","scripts/basket-conversion/run-fork.py","--output",str(output/"strategy.log")],
-        ["python3","scripts/basket-conversion/upgrade.py","--output",str(output/"upgrade")],
-        ["python3","scripts/basket-conversion/execution.py","--output",str(output/"execution")],
-        ["python3","scripts/basket-conversion/execution.py","--counts","16","--modes","buy","sell",
-         "--route-hops","4","--output",str(output/"deep-routes")],
-        ["python3","scripts/basket-conversion/execution.py","--wallet-roundtrips",
-         "--output",str(output/"wallet-roundtrips")],
-    ]
-    for i,command in enumerate(commands):
-        with (destination/f"conversion-{i}.log").open("w") as log:
-            base.run_logged(command,log,environment)
-    report = check_execution(output/"execution",commit,destination)
-    report["deepRoutes"] = check_execution(output/"deep-routes",commit,destination,deep=True)
-    report["walletRoundTrips"] = check_wallet_roundtrips(output/"wallet-roundtrips",commit,destination)
-    report["upgrade"] = check_upgrade(output/"upgrade",commit)
+                              destination / "conversion-combined-cut.log", environment)
+    candidate = json.loads((Path(rehearsal["run"]) / "candidate.json").read_text())
+    post_cut = rehearsal["walletCases"]["postUpgradeBlock"]
+    for group in ("execution", "deep-routes", "wallet-roundtrips"):
+        for path in (output / group).glob("*-fixture.json"):
+            fixture = json.loads(path.read_text())
+            execution.check_candidate(fixture, candidate, post_cut["hash"])
+            if fixture["postCutBlock"] != int(post_cut["number"], 16):
+                raise ValueError("conversion and wallet cases used different blocks")
+    report = check_execution(output / "execution", commit, destination)
+    report["deepRoutes"] = check_execution(output / "deep-routes", commit, destination, deep=True)
+    report["walletRoundTrips"] = check_wallet_roundtrips(output / "wallet-roundtrips", commit, destination)
+    report["upgrade"] = check_upgrade(output / "upgrade", commit)
+    report["postUpgradeBlock"] = post_cut
+    strategies = (output / "strategy.json").read_bytes()
+    execution.fork.check_strategies(json.loads(strategies))
+    report["strategySha256"] = base.sha(strategies)
     report["evidenceDirectory"] = str(output.relative_to(destination))
     return report
 
@@ -246,6 +282,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination")
     args = parser.parse_args()
+    if not __debug__:
+        raise ValueError("qualification requires Python assertions")
     base.freeze(args.destination, qualification=qualify)
 
 

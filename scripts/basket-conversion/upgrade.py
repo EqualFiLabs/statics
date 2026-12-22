@@ -179,14 +179,15 @@ def check_report(directory, commit):
     return {"cases": len(REQUIRED), "rejections": len(REJECTED), "receipts": len(actions)}
 
 
-def run(directory, commit, endpoint, pin):
+def run(directory, commit, pin):
     fixture = json.loads((directory / "upgrade-fixture.json").read_text())
     if fixture["commit"] != commit:
         raise ValueError("stale conversion upgrade export")
     original = json.loads((ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
     check_hook_roles(fixture, original)
     actions = fixture["actions"]
-    with e.anvil_fork(endpoint, pin) as url:
+    url = os.environ["RPC_URL"]
+    with e.isolated_fork(url, pin, fixture, pin["hash"]) as stack:
         e.install(url, json.loads((directory / "upgrade-state.json").read_text()))
         assert_general_integration(url, fixture, original)
         if e.rpc(url, "eth_getCode", [fixture["safeBatch"], "latest"]) != fixture["safeBatchRuntime"]:
@@ -196,6 +197,7 @@ def run(directory, commit, endpoint, pin):
         for sender in {a["sender"] for a in actions}:
             e.rpc(url, "anvil_setBalance", [sender, hex(1000 * 10**18)])
             e.rpc(url, "anvil_impersonateAccount", [sender])
+            stack.callback(e.rpc, url, "anvil_stopImpersonatingAccount", [sender])
         for index, action in enumerate(actions):
             before = books(url, fixture) if action["label"] in REJECTED or action["label"].startswith("fund-general") else None
             tx = {"from": action["sender"], "to": action["target"], "data": action["data"], "gas": hex(29_000_000)}
@@ -221,28 +223,26 @@ def run(directory, commit, endpoint, pin):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", default=".tooling/basket-conversion/upgrade")
-    parser.add_argument("--reuse-export", action="store_true")
     args = parser.parse_args()
     endpoint = os.environ.get("ROBINHOOD_MAINNET")
     if not endpoint:
         raise ValueError("load the canonical private RPC environment first")
     pin = e.fork.verify_pin(endpoint)
     directory = (ROOT / args.output).resolve()
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=False)
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    if not args.reuse_export:
-        env = {**os.environ, "STATICS_CONVERSION_UPGRADE_FORK": "true", "CONVERSION_UPGRADE_OUT": str(directory),
-               "STATICS_CONVERSION_CANDIDATE": commit}
-        with (directory / "upgrade-forge.log").open("w") as log:
-            process = subprocess.Popen(["forge", "test", "--match-path", "test/deployment/BasketConversionUpgradeFork.t.sol",
-                "--threads", "1", "--rpc-timeout", "120", "-vv"], cwd=ROOT, env=env,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            for line in process.stdout:
-                log.write(e.fork.redact(line, env))
-                log.flush()
-            if process.wait():
-                raise ValueError("conversion upgrade Forge rehearsal failed")
-    print(run(directory, commit, endpoint, pin))
+    env = {**os.environ, "STATICS_CONVERSION_UPGRADE_FORK": "true", "CONVERSION_UPGRADE_OUT": str(directory),
+           "STATICS_CONVERSION_CANDIDATE": commit}
+    with (directory / "upgrade-forge.log").open("w") as log:
+        process = subprocess.Popen(["forge", "test", "--match-path", "test/deployment/BasketConversionUpgradeFork.t.sol",
+            "--threads", "1", "--rpc-timeout", "120", "-vv"], cwd=ROOT, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for line in process.stdout:
+            log.write(e.fork.redact(line, env))
+            log.flush()
+        if process.wait():
+            raise ValueError("conversion upgrade Forge rehearsal failed")
+    print(run(directory, commit, pin))
 
 
 if __name__ == "__main__":
