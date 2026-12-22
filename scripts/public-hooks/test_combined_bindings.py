@@ -108,7 +108,7 @@ class CombinedBindingsTest(unittest.TestCase):
 
         actor, tx_hash, block_hash = address(14), "0x1234", "0x9876"
         self.receipt = dict(status="0x1", transactionHash=tx_hash, blockHash=block_hash, blockNumber="0x7",
-            to=self.diamond, **{"from": actor}, logs=[
+            gasUsed="0x23456", to=self.diamond, **{"from": actor}, logs=[
                 log("PreparedBasketTokenDeployed(bytes32,uint256,address)", self.diamond, [prepare_id, basket], self.token),
                 log("BasketRewardLedgerDeployed(uint256,address,address)", self.factory, [basket, token_word], self.ledger)])
         token_args = encode("c(string,string,address,uint256,address)", label, "BS", self.diamond, 2, self.manager)
@@ -116,12 +116,12 @@ class CombinedBindingsTest(unittest.TestCase):
                              self.token, self.assets, self.custody)
         self.creations = [dict(type="CREATE", to=deployed, input="0x" + code.hex() + args[2:], output="0x" + self.code[deployed].hex())
                           for deployed, code, args in ((self.token, token_code, token_args), (self.ledger, ledger_code, ledger_args))]
-        self.trace = dict(type="CALL", to=self.diamond, **{"from": actor}, input=calldata,
+        self.trace = dict(type="CALL", value="0x0", gasUsed="0x23456", to=self.diamond, **{"from": actor}, input=calldata,
             output=prepare_id + basket[2:] + token_word[2:], calls=[dict(type="CALL", to=self.factory,
                 **{"from": self.diamond}, input=selector("deployBasketToken(bytes32,string,string,uint256,(address[],address[3]))"),
                 calls=self.creations)])
         release.save(self.run / "transaction.json", dict(hash=tx_hash, blockHash=block_hash, blockNumber="0x7",
-                                                         to=self.diamond, **{"from": actor}, input=calldata))
+                                                         value="0x0", to=self.diamond, **{"from": actor}, input=calldata))
         release.save(self.run / "block.json", dict(hash=block_hash, number="0x7", transactions=[tx_hash]))
         row = dict(case="conversion-basket-prepare", transactionHash=tx_hash, blockHash=block_hash, blockNumber="0x7",
                    status="0x1", to=self.diamond, sender=actor, calldata=calldata, selector=calldata[:10], callPath=[],
