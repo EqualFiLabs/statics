@@ -23,7 +23,10 @@ POST_CUT = {"number": hex(FORK_BLOCK + 8), "hash": "0x" + "b" * 64}
 def strategy_results():
     return {"suite": {"test_results": {
         str(i): {"status": "Success", "traces": [
-            ["Execution", {"arena": [{"parent": None, "trace": {"address": "0x01", "kind": "CALL", "success": True}}]}],
+            ["Execution", {"arena": [
+                {"parent": None, "children": [1], "trace": {"address": "0x01", "kind": "CALL", "success": True}},
+                {"parent": 0, "children": [], "trace": {"address": "0x02", "kind": "CALL", "success": True}},
+            ]}],
         ]} for i in range(18)
     }}}
 
@@ -154,14 +157,31 @@ class ConversionEvidenceGateTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             execution.fork.check_strategies(report)
 
+    def test_strategy_suite_requires_a_nested_contract_call(self):
+        report = strategy_results()
+        traces = report["suite"]["test_results"]["0"]["traces"]
+        arena = traces[0][1]["arena"]
+        root, child = arena
+        for address in (execution.fork.CHEATCODE, execution.fork.CONSOLE):
+            with patch.dict(child["trace"], address=address), self.assertRaisesRegex(ValueError, "no contract calls"):
+                execution.fork.check_strategies(report)
+        with patch.dict(child, parent=1), self.assertRaisesRegex(ValueError, "no contract calls"):
+            execution.fork.check_strategies(report)
+        root["children"] = []
+        arena.pop()
+        with self.assertRaisesRegex(ValueError, "no contract calls"):
+            execution.fork.check_strategies(report)
+
     def test_strategy_execution_traces_exclude_setup_and_cheatcode_arguments(self):
         report = strategy_results()
         traces = report["suite"]["test_results"]["0"]["traces"]
         traces.insert(0, ["Setup", {"arena": [{"trace": {"data": "private-setup"}}]}])
-        direct_call = {"trace": {"address": "0x02", "success": False, "data": "0xabcdef01", "output": "0x1234"}}
-        cheatcode = {"trace": {"address": execution.fork.CHEATCODE, "success": True,
-                              "data": "0xabcdef020123", "output": "0x6789", "decoded": "private-arguments"}}
-        traces[1][1]["arena"].extend([direct_call, cheatcode])
+        root, direct_call = traces[1][1]["arena"]
+        direct_call["trace"].update(success=False, data="0xabcdef01", output="0x1234")
+        cheatcode = {"parent": 0, "trace": {"address": execution.fork.CHEATCODE, "success": True,
+                                          "data": "0xabcdef020123", "output": "0x6789", "decoded": "private-arguments"}}
+        root["children"].append(2)
+        traces[1][1]["arena"].append(cheatcode)
         execution.fork.retain_execution_traces(report)
         execution.fork.check_strategies(report)
         [trace] = report["suite"]["test_results"]["0"]["traces"]
