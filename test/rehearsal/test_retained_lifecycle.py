@@ -66,12 +66,14 @@ class RetainedLifecycleTest(unittest.TestCase):
                            side_effect=lambda *_: record(phase.position_lifecycle.HANDOVER, "transfer")) as handover,
               patch.object(phase.configuration_lifecycle, "controls",
                            side_effect=lambda *_: record(phase.configuration_lifecycle.CONTROLS, "controls")) as controls,
+              patch.object(phase.configuration_lifecycle, "exercise_reward_policy",
+                           side_effect=lambda *_: record(phase.configuration_lifecycle.REWARD_POLICY, "policy")),
               patch.object(phase.configuration_lifecycle, "configure",
                            side_effect=lambda *_: record(phase.configuration_lifecycle.CONFIGURE, "configure"))):
             self.assertEqual(phase.retained_lifecycle(run), self.start)
         handover.assert_called_once_with(run, 19, "pool", "key")
         controls.assert_called_once_with(run, "pool")
-        self.assertEqual(events, ["open", "transfer", "controls", "settle", "configure"])
+        self.assertEqual(events, ["open", "transfer", "controls", "settle", "policy", "configure"])
         self.assertEqual([c.args[0] for c in run.rpc.call_args_list],
                          ["eth_getBlockByNumber", "evm_snapshot", "evm_revert", "eth_getBlockByNumber"])
 
@@ -84,7 +86,9 @@ class RetainedLifecycleTest(unittest.TestCase):
     def test_skipped_lifecycle_stops_before_matrix_and_restores_state(self):
         run = Mock(required={"upgrade-cut": {"status": "0x1"}})
         run.rpc.side_effect = [self.start, "0x1", True, self.start]
-        with (patch.object(phase.composed_lifecycle, "exercise"), patch.object(phase.configuration_lifecycle, "configure"),
+        with (patch.object(phase.composed_lifecycle, "exercise"),
+              patch.object(phase.configuration_lifecycle, "exercise_reward_policy"),
+              patch.object(phase.configuration_lifecycle, "configure"),
               self.assertRaisesRegex(ValueError, "incomplete or out-of-order lifecycle")):
             phase.retained_lifecycle(run)
         self.assertEqual(run.rpc.call_args_list[-2].args, ("evm_revert", ["0x1"]))

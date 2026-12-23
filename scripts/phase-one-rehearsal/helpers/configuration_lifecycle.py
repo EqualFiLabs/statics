@@ -25,6 +25,8 @@ CONTROLS = (
 CONFIGURE = (
     *(f"config-{name}" for name, *_ in SETTINGS),
     "config-maintenance", "config-treasury", "config-gauge-release",
+)
+REWARD_POLICY = (
     "config-reward-opt-in", "config-stake", "config-reward-restriction-add",
     "config-reward-opt-out", "config-unstake", "config-reward-restriction-remove",
 )
@@ -130,10 +132,8 @@ def configure(run):
         require(int(reserve[1]) == updated and int(reserve[2]) == int(reserve[3]) == 0,
                 "pre-activation gauge release readback mismatch")
 
-    _exercise_reward_policy(run)
 
-
-def _exercise_reward_policy(run):
+def exercise_reward_policy(run):
     diamond, bob, statics, weth = run.diamond, run.bob, run.statics, run.weth
     assets = [weth, statics]
     # Handover minted two empty positions for Bob. Settlement closed the original funded position.

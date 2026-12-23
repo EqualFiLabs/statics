@@ -31,7 +31,8 @@ CONVERSION_REQUEST = "(uint256,uint256,uint256[],bool,(address[]," + KEY + "[],b
 # The runner cannot silently complete after deleting or skipping a scenario.
 LIFECYCLE = (
     "lifecycle-pool-creation-fee", *composed_lifecycle.OPEN, *position_lifecycle.HANDOVER,
-    *configuration_lifecycle.CONTROLS, *composed_lifecycle.SETTLE, *configuration_lifecycle.CONFIGURE,
+    *configuration_lifecycle.CONTROLS, *composed_lifecycle.SETTLE,
+    *configuration_lifecycle.REWARD_POLICY, *configuration_lifecycle.CONFIGURE,
 )
 MANDATORY = {
     *LIFECYCLE,
@@ -109,6 +110,8 @@ def retained_lifecycle(run):
         # Zero fees restrict creation to the Safe. Exercise the paid public creator path.
         run.govern("lifecycle-pool-creation-fee", "setPoolCreationFee(uint256)", 1)
         composed_lifecycle.exercise(run, transfer_and_exercise_controls)
+        # Use the transferred empty position before subsequent markets mint other positions.
+        configuration_lifecycle.exercise_reward_policy(run)
         configuration_lifecycle.configure(run)
         observed = tuple(name for name in run.required if name not in prior)
         require(observed == LIFECYCLE, "incomplete or out-of-order lifecycle evidence")
