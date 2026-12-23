@@ -208,6 +208,27 @@ class ComposedLifecycleTest(unittest.TestCase):
             call("decrease-receipt", self.run.diamond, composed.LP_CHANGED, indexed, 8),
         ])
 
+    def test_liquidity_receipt_rejects_wrong_gross_amounts_even_when_net_matches(self):
+        bob = self.run.bob
+        indexed = [hex(17), "0x" + "21" * 32, hex(42)]
+        leg = [address(8), 42, -1200, 1200, 100]
+        cases = (
+            ("increase", 100, 110, bob, [-10, -11], (20, 20), [19, 9, 20, 9]),
+            ("decrease", 110, 100, composed.ZERO, [9, 10], (0, 0), [1, 10, 0, 10]),
+        )
+        for action, previous, updated, payer, deltas, expected, gross in cases:
+            with self.subTest(action=action):
+                paid0, received0, paid1, received1 = gross
+                self.assertEqual([received0 - paid0, received1 - paid1], deltas)
+                receipt_words = [previous, updated, int(payer, 16), int(bob, 16), *gross]
+                with (
+                    patch.object(composed, "event_words", return_value=[receipt_words]),
+                    self.assertRaisesRegex(ValueError, "incorrect gross payments or receipts"),
+                ):
+                    self.cycle.check_liquidity_change(
+                        {}, indexed, leg, previous, updated, payer, deltas, expected,
+                    )
+
     def test_fee_account_covers_funded_rewards_and_creator_revenue(self):
         account = "0x" + "21" * 32
         with (

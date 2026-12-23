@@ -182,10 +182,12 @@ def _exercise_reward_policy(run):
             diamond, "rewardSelection(uint256,address)((bool,uint256,uint256,uint256,uint256,uint40))", position, asset)
         require(selected is True and int(eligible) + int(pending) == amount, "stake did not enroll the reward asset")
 
+    accrual = "canAccrueStakerRewards(address)(bool)"
+    require(run.scalar(diamond, accrual, weth) is True, "WETH staker reward accrual unavailable before restriction")
     run.govern("config-reward-restriction-add", "addRewardRestriction(address)", weth)
     require(run.scalar(diamond, restricted, weth) is True
             and int(run.scalar(diamond, nonce_view, weth)) == nonce + 1
-            and run.scalar(diamond, "canAccrueStakerRewards(address)(bool)", weth) is False,
+            and run.scalar(diamond, accrual, weth) is False,
             "reward restriction did not take effect")
     run.send("config-reward-opt-out", diamond, data("optOutRewardAssets(uint256,address[])", position, assets), sender=bob)
     balance, _, claims, selected = map(int, run.scalar(diamond, STAKE_POSITION, position))
@@ -199,4 +201,5 @@ def _exercise_reward_policy(run):
     run.govern("config-reward-restriction-remove", "removeRewardRestriction(address)", weth)
     require(run.scalar(diamond, restricted, weth) is False
             and int(run.scalar(diamond, nonce_view, weth)) == nonce + 1, "reward restriction was not removed")
+    require(run.scalar(diamond, accrual, weth) is True, "WETH staker reward accrual did not resume after removal")
     require(liabilities() == reward_baseline, "reward policy rehearsal changed existing liabilities")

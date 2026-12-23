@@ -322,3 +322,22 @@ class ConfigurationLifecycleTests(unittest.TestCase):
         with patch.object(run, "govern", side_effect=record_liability_change):
             with self.assertRaisesRegex(ValueError, "changed existing liabilities"):
                 lifecycle.configure(run)
+
+    def test_reward_policy_requires_active_accrual_before_and_after_restriction(self):
+        for initially_enabled, message in (
+            (False, "accrual unavailable before restriction"),
+            (True, "accrual did not resume after removal"),
+        ):
+            with self.subTest(initially_enabled=initially_enabled):
+                run = LocalRun()
+                scalar = run.scalar
+                nonce = run.restriction_nonce
+
+                def disabled_accrual(target, signature, *args):
+                    if signature == "canAccrueStakerRewards(address)(bool)" and args == (run.weth,):
+                        return initially_enabled and run.restriction_nonce == nonce
+                    return scalar(target, signature, *args)
+
+                with patch.object(run, "scalar", side_effect=disabled_accrual):
+                    with self.assertRaisesRegex(ValueError, message):
+                        lifecycle.configure(run)

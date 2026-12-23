@@ -250,15 +250,19 @@ class ComposedLifecycle:
         require(paid == amounts, f"{label} payout did not match the accrued amounts")
         return receipt
 
-    def check_liquidity_change(self, receipt, indexed, original_leg, liquidity_before, liquidity_after, payer, deltas):
+    def check_liquidity_change(
+        self, receipt, indexed, original_leg, liquidity_before, liquidity_after, payer, deltas, gross_paid,
+    ):
         bob = self.run.bob
         rows = list(event_words(receipt, self.run.diamond, LP_CHANGED, indexed, 8))
         require(len(rows) == 1, "composed liquidity change receipt is missing its movement")
         before, after, event_payer, receiver, paid0, received0, paid1, received1 = rows[0]
         require((before, after, event_payer, receiver)
-                == (liquidity_before, liquidity_after, int(payer, 16), int(bob, 16))
-                and [received0 - paid0, received1 - paid1] == deltas,
+                == (liquidity_before, liquidity_after, int(payer, 16), int(bob, 16)),
                 "composed liquidity movement disagrees with the wallet or leg")
+        gross_received = tuple(paid + delta for paid, delta in zip(gross_paid, deltas))
+        require((paid0, paid1) == gross_paid and (received0, received1) == gross_received,
+                "composed liquidity movement has incorrect gross payments or receipts")
         leg = self.view(LP_LEG, self.position, self.pool)
         require(leg[:4] == original_leg[:4] and int(leg[4]) == liquidity_after,
                 "composed liquidity update changed the underlying POSM or range")
@@ -288,7 +292,7 @@ class ComposedLifecycle:
         debit = [initial - updated for initial, updated in zip(before, increased)]
         require(all(0 < paid <= cap for paid in debit), "composed liquidity addition did not debit both capped inputs")
         self.check_liquidity_change(receipt, indexed, original_leg, original_liquidity, original_liquidity + delta,
-                                    bob, [-paid for paid in debit])
+                                    bob, [-paid for paid in debit], (cap, cap))
 
         receipt = self.send("composed-lp-decrease", "decreaseLiquidity(uint256,bytes32,(uint128,uint256,uint256,uint256))",
                             self.position, self.pool, (delta, 1, 1, run.deadline()), sender=bob)
@@ -297,7 +301,7 @@ class ComposedLifecycle:
         require(all(amount > 0 and 0 <= paid - amount <= 1 for amount, paid in zip(withdrawn, debit)),
                 "composed liquidity withdrawal did not return the added principal within rounding")
         self.check_liquidity_change(receipt, indexed, original_leg, original_liquidity + delta, original_liquidity,
-                                    ZERO, withdrawn)
+                                    ZERO, withdrawn, (0, 0))
 
     def fund_global_rewards(self):
         run = self.run
