@@ -2,7 +2,6 @@
 
 import json
 import subprocess
-from contextlib import contextmanager
 from copy import copy
 from pathlib import Path
 from shutil import copyfile
@@ -10,6 +9,7 @@ from urllib.parse import urlsplit
 
 import execution
 import requests
+from execution_evidence import block, isolated
 
 from . import accounting, assets, payouts
 from .local import impersonated
@@ -111,22 +111,6 @@ def run_wallet(case, run, fixture, output):
 
 def save(path, result):
     path.write_text(json.dumps(result, indent=2) + "\n")
-
-
-def block(run):
-    header = run.rpc("eth_getBlockByNumber", ["latest", False])
-    return {key: header[key] for key in ("number", "hash")}
-
-
-@contextmanager
-def isolated(run):
-    baseline = block(run)
-    snapshot = run.rpc("evm_snapshot", [])
-    try:
-        yield baseline
-    finally:
-        if run.rpc("evm_revert", [snapshot]) is not True or block(run) != baseline:
-            raise RuntimeError("Wallet case failed to restore the Phase Two fork snapshot")
 
 
 def capture_case(run, output, case, scenario):
