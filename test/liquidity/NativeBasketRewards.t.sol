@@ -49,17 +49,17 @@ contract NativeBasketRewardsTest is CanonicalPoolTestBase {
         uint256 reserve = holderRewards.basketHolderRewardReserve(market.basketId, address(wrappedNative));
         vm.prank(alice);
         vm.expectRevert(bytes("frozen"));
-        holderRewards.claimBasketHolderReward(market.basketId, address(wrappedNative));
+        holderRewards.claimBasketHolderRewards(market.basketId, 4);
         assertEq(holderRewards.basketHolderEarned(market.basketId, alice, address(wrappedNative)), wethCredit);
         assertEq(holderRewards.basketHolderRewardReserve(market.basketId, address(wrappedNative)), reserve);
         uint256 beforeBalance = IERC20(token).balanceOf(alice);
         vm.prank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(market.basketId, token), shareCredit);
+        assertEq(holderRewards.claimBasketHolderRewards(market.basketId, 1)[0], shareCredit);
         assertEq(IERC20(token).balanceOf(alice) - beforeBalance, shareCredit);
 
         vm.clearMockedCalls();
         vm.prank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(market.basketId, address(wrappedNative)), wethCredit);
+        assertEq(holderRewards.claimBasketHolderRewards(market.basketId, 4)[2], wethCredit);
     }
 
     function testCurrencyEligibilityUsesBasketRewardAssetsAndMatureHoldings() public {
@@ -317,7 +317,7 @@ contract NativeBasketRewardsTest is CanonicalPoolTestBase {
     function _claimWethBasketRewards(NativeMarket memory market, uint256 expected) private {
         uint256 beforeBalance = wrappedNative.balanceOf(alice);
         vm.prank(alice);
-        uint256 paid = holderRewards.claimBasketHolderReward(market.basketId, address(wrappedNative));
+        uint256 paid = holderRewards.claimBasketHolderRewards(market.basketId, 4)[2];
         assertApproxEqAbs(paid, expected, 1);
         assertEq(wrappedNative.balanceOf(alice) - beforeBalance, paid);
     }

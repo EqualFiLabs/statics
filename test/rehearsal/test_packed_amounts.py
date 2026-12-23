@@ -7,7 +7,7 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from packed_amounts import pack_amounts, pack_amounts_hex
+from packed_amounts import pack_amounts, pack_amounts_hex, unpack_amounts
 
 
 class PackedAmountsTest(unittest.TestCase):
@@ -26,11 +26,20 @@ class PackedAmountsTest(unittest.TestCase):
             with self.subTest(amounts=amounts):
                 self.assertEqual(pack_amounts(amounts), bytes.fromhex(encoded))
                 self.assertEqual(pack_amounts_hex(amounts), "0x" + encoded)
+                self.assertEqual(unpack_amounts(bytes.fromhex(encoded), len(amounts)), tuple(amounts))
 
     def test_invalid_vectors_fail_before_abi_encoding(self):
         for amounts in ([], [0] * 17, [-1, 0], [1 << 256], [1.5], [True], ["1"]):
             with self.subTest(amounts=amounts), self.assertRaises(ValueError):
                 pack_amounts(amounts)
+
+    def test_decoder_rejects_noncanonical_route_limits(self):
+        for encoded, count in (
+            ("", 2), ("0100", 2), ("01000001", 2), ("0200000001", 2),
+            ("000000", 2), ("210001", 2), ("01", 0), ("01" + "00" * 17, 17),
+        ):
+            with self.subTest(encoded=encoded, count=count), self.assertRaises(ValueError):
+                unpack_amounts(bytes.fromhex(encoded), count)
 
     def test_cast_quote_and_calldata_round_trip(self):
         quote = "0x" + "".join(f"{word:064x}" for word in (32, 3, 255, 0, 256))

@@ -40,27 +40,57 @@ library LibPackedAmounts {
         packed[0] = 0x01;
     }
 
-    function decode(bytes calldata packed, uint256 count) internal pure returns (uint256[] memory amounts) {
-        _validateCount(count);
-        if (packed.length == 0) revert InvalidPackedAmounts();
-        uint256 width = uint8(packed[0]);
-        if (width == 0 || width > 32 || packed.length != 1 + width * count) revert InvalidPackedAmounts();
+    function decode(bytes calldata packed, uint256 count) internal pure returns (uint256[] memory) {
+        uint256 width = packed.length == 0 ? 0 : uint8(packed[0]);
+        _validateHeader(packed.length, count, width);
+        // Copy only after the declared width and count bound the payload.
+        return _decode(packed, count, width);
+    }
 
+    function decodeMemory(bytes memory packed, uint256 count) internal pure returns (uint256[] memory) {
+        uint256 width = packed.length == 0 ? 0 : uint8(packed[0]);
+        _validateHeader(packed.length, count, width);
+        return _decode(packed, count, width);
+    }
+
+    function validateMemory(bytes memory packed, uint256 count) internal pure {
+        uint256 width = packed.length == 0 ? 0 : uint8(packed[0]);
+        _validateHeader(packed.length, count, width);
+        _validateMinimalWidth(packed, width);
+    }
+
+    function _validateHeader(uint256 length, uint256 count, uint256 width) private pure {
+        _validateCount(count);
+        if (width == 0 || width > 32 || length != 1 + width * count) revert InvalidPackedAmounts();
+    }
+
+    function _decode(bytes memory packed, uint256 count, uint256 width)
+        private
+        pure
+        returns (uint256[] memory amounts)
+    {
+        _validateMinimalWidth(packed, width);
         amounts = new uint256[](count);
-        uint256 combined;
-        uint256 offset = 1;
-        uint256 shift = (32 - width) * 8;
+        uint256 offset = 1 + width;
+        uint256 mask = type(uint256).max >> ((32 - width) * 8);
         for (uint256 i; i < count; ++i) {
             uint256 amount;
             assembly ("memory-safe") {
-                // Discard bytes after the entry, including any bytes beyond the payload.
-                amount := shr(shift, calldataload(add(packed.offset, offset)))
+                // Read a word ending at the end of this entry and retain its low bytes.
+                amount := and(mload(add(packed, offset)), mask)
             }
             amounts[i] = amount;
-            combined |= amount;
             offset += width;
         }
-        if (width > 1 && combined >> ((width - 1) * 8) == 0) revert InvalidPackedAmounts();
+    }
+
+    function _validateMinimalWidth(bytes memory packed, uint256 width) private pure {
+        if (width == 1) return;
+        // The declared width is minimal if any entry uses its highest byte.
+        for (uint256 offset = 1; offset < packed.length; offset += width) {
+            if (packed[offset] != 0) return;
+        }
+        revert InvalidPackedAmounts();
     }
 
     function _validateCount(uint256 count) private pure {

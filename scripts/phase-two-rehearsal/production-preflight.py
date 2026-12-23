@@ -15,6 +15,7 @@ sys.path.insert(0, str(HELPERS))
 from chain_gas_policy import transaction_limit
 from execution_evidence import append, capture, local_rpc, require, save  # noqa: E402
 from phase_two_runtime import ZERO, abi, command, data, decoded, keccak, selector  # noqa: E402
+from packed_amounts import unpack_amounts  # noqa: E402
 
 FORMAT = "statics-phase-two-production-candidate-v4"
 SMOKE_FORMAT = "statics-phase-two-production-smoke-v4"
@@ -36,7 +37,7 @@ CONVERSION_SIGNATURES = (
     "mintBasketConversion(bytes32,uint256,address,uint256[])",
     "prefundBasketConversion(bytes32,address,uint256)",
 )
-CONVERSION_ARGS = "(bytes32,uint256,address,(uint256,uint256,uint256[],bool,(address[],(address,address,uint24,int24,address)[],bytes[])[]))"
+CONVERSION_ARGS = "(bytes32,uint256,address,(uint256,uint256,bytes,bytes32,(address[],(address,address,uint24,int24,address)[],bytes[])[]))"
 CONVERSION_MARKET = "basketConversionMarket(bytes32)(((address,address,uint24,int24,address),uint256,address,address,bool))"
 DEPLOYER = "0x4e59b44847b379578588920ca78fbf26c0b4956c"
 DEPLOYER_RUNTIME = "0x2fa86add0aed31f33a762c9d88e807c475bd51d0f52bd0955754b2608f7e4989"
@@ -98,7 +99,7 @@ REQUIRED_ACTIVE_INTERFACES = {
     "0xfd185b43": "IStaticsBasketArbitrage",
     "0x698bdc5a": "IStaticsBasketLiquidity",
     "0x32fe3866": "IStaticsBasketAdmin",
-    "0x722cadd0": "IStaticsBasketHolderRewards",
+    "0x9a5179e3": "IStaticsBasketHolderRewards",
     "0x2f79f7dc": "IStaticsGenesisIntegration",
     "0x7110d828": "IStaticsBorrowLiquidity",
     "0x8918fecc": "IStaticsLending",
@@ -816,9 +817,11 @@ class Preflight:
             pool_arg, amount, receiver, request = decoded(command(
                 "cast", "decode-calldata", "--json", signature, calldata))
             require(pool_arg.lower() == pool.lower() and int(amount) == shares
-                    and receiver.lower() == buyer.lower() and int(request[1]) > 0 and not request[3],
+                    and receiver.lower() == buyer.lower() and int(request[1]) > 0
+                    and request[3].lower() == "0x" + "00" * 32,
                     "conversion trade terms drift")
-            require(len(request[2]) == len(request[4]) == len(reviewed), "conversion route count drift")
+            unpack_amounts(bytes.fromhex(hex_data(request[2], "conversion route limits")[2:]), len(reviewed))
+            require(len(request[4]) == len(reviewed), "conversion route count drift")
             for (currencies, keys, hook_data), leg in zip(request[4], reviewed):
                 currency_pair = sorted([quote.lower(), leg["token"].lower()])
                 require([entry.lower() for entry in currencies] == [quote.lower(), leg["token"].lower()]

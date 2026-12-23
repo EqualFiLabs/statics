@@ -206,7 +206,9 @@ rehearsal remains a narrower regression gate.
 Add a `conversion` object to the reviewed smoke JSON. It contains `buyer`,
 `quote`, `basketToken`, `basketId`, `poolId`, `shares`, `deadline`, two Safe
 `setup` transactions (prepare, then finalize the unseeded basket), and the
-exact bounded zap calldata in `buy` and `sell`. The production preflight runs
-these on the isolated fork and requires the reviewed AAPL/META paths, checked
-balances, scoped authorization, and a complete round trip. For live activation,
+exact bounded zap calldata in `buy` and `sell`. Use explicit routes, a zero
+`expectedPresetHash`, and the [canonical packed limits](../../docs/adr/basket-conversion.md#routing-and-integration).
+The production preflight runs these on the isolated fork and requires the
+reviewed AAPL/META paths, checked balances, scoped authorization, and a complete
+round trip. For live activation,
 obtain full-match explorer verification of the prepared token before finalizing.

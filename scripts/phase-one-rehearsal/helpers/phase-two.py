@@ -13,6 +13,7 @@ FINALIZE = "createBasketPrepared(" + BASKET + "," + LAUNCH + ",uint256[],uint256
 MINT = "mint(uint256,uint256,address,bytes)"
 REDEEM = "redeem(uint256,uint256,address,bytes)"
 REDEEM_IMPAIRED = "redeemImpaired(uint256,uint256,address,bytes)"
+CLAIM_HOLDER_REWARDS = "claimBasketHolderRewards(uint256,uint32)"
 RUN = "run(" + KEY + ",uint256,int256,bool,uint160)"
 BASKET_PENDING_DISTRIBUTION = "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256,uint256))"
 MARKET = "(address,address,uint24,int24,uint160,uint256,uint256,bool)"
@@ -502,7 +503,7 @@ class PhaseTwo(Rehearsal):
             require(expected > 0, "basket fee is not claimable")
             balance = int(self.scalar(token, "balanceOf(address)(uint256)", self.alice))
             self.send("market-reward-claim-" + suffix, self.diamond,
-                      data("claimBasketHolderReward(uint256,address)", basket_id, token))
+                      data(CLAIM_HOLDER_REWARDS, basket_id, 1))
             require(int(self.scalar(token, "balanceOf(address)(uint256)", self.alice)) - balance == expected,
                     "basket reward claim did not pay its currency")
         require(self.scalar(self.diamond, "pendingRewards(uint256,address[])(uint256[])", self.legacy_position, tokens)
@@ -803,8 +804,8 @@ class PhaseTwo(Rehearsal):
         reserved = self.scalar(self.diamond, "globalReservedByToken(address)(uint256)", bad)
         self.send("impaired-freeze", bad, data("freeze()"))
         self.send("impaired-reward-opt-out", self.diamond, data("setBasketHolderThirdPartyClaimsAllowed(bool)", False))
-        healthy_claim = data("claimBasketHolderReward(uint256,address)", basket, token)
-        frozen_claim = data("claimBasketHolderReward(uint256,address)", basket, bad)
+        healthy_claim = data(CLAIM_HOLDER_REWARDS, basket, 1)
+        frozen_claim = data(CLAIM_HOLDER_REWARDS, basket, 1 << (assets.index(bad) + 1))
         self.send("impaired-reward-unauthorized", self.diamond,
                   data("claimBasketHolderRewardFor(uint256,address,address)", basket, self.alice, token),
                   sender=self.bob, error=data("BasketHolderThirdPartyClaimsDisabled(address)", self.alice))

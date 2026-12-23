@@ -10,6 +10,7 @@ pragma solidity 0.8.33;
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IStaticsBasketHolderRewards} from "../interfaces/IStaticsBasketHolderRewards.sol";
 import {IStaticsBasketRewardLedger} from "../interfaces/IStaticsBasketRewardLedger.sol";
+import {LibBasket} from "../libraries/LibBasket.sol";
 import {LibBasketHolderRewards} from "../libraries/LibBasketHolderRewards.sol";
 import {LibGlobalRewards} from "../libraries/LibGlobalRewards.sol";
 import {LibCustody} from "../libraries/LibCustody.sol";
@@ -25,6 +26,7 @@ contract BasketHolderRewardsFacet is IStaticsBasketHolderRewards, ReentrancyGuar
     error UnsupportedBasketHolderRewardAsset(uint256 basketId, address asset);
     error BasketHolderRewardFundingUnavailable(uint256 basketId, address asset);
     error EmptyBasketHolderRewardFunding();
+    error InvalidBasketHolderRewardAssetMask(uint32 assetMask);
     error BasketHolderThirdPartyClaimsDisabled(address account);
     error BasketHolderClaimBatchTooLarge(uint256 size, uint256 maximum);
     error IncompatibleBasketHolderRewardPayout(address asset, uint256 expected, uint256 received);
@@ -55,10 +57,26 @@ contract BasketHolderRewardsFacet is IStaticsBasketHolderRewards, ReentrancyGuar
         return _holderLedgerForAsset(basketId, asset).earned(account, asset);
     }
 
-    function claimBasketHolderReward(uint256 basketId, address asset) external nonReentrant returns (uint256 paid) {
-        IStaticsBasketRewardLedger ledger = _holderLedgerForAsset(basketId, asset);
-        paid = _payHolderReward(ledger, basketId, asset, msg.sender);
-        _routeHolderDust(ledger, basketId, asset);
+    function claimBasketHolderRewards(uint256 basketId, uint32 assetMask)
+        external
+        nonReentrant
+        returns (uint256[] memory paid)
+    {
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
+        uint256 count = configured.assets.length + 1;
+        if (assetMask == 0 || uint256(assetMask) >= 1 << count) {
+            revert InvalidBasketHolderRewardAssetMask(assetMask);
+        }
+
+        IStaticsBasketRewardLedger ledger = LibBasketHolderRewards.ledgerFor(basketId);
+        paid = new uint256[](count);
+        for (uint256 i; i < count; ++i) {
+            if (uint256(assetMask) & (1 << i) == 0) continue;
+            address asset = i == 0 ? configured.token : configured.assets[i - 1];
+            _requireRewardAsset(ledger, basketId, asset);
+            paid[i] = _payHolderReward(ledger, basketId, asset, msg.sender);
+            _routeHolderDust(ledger, basketId, asset);
+        }
     }
 
     function claimBasketHolderRewardFor(uint256 basketId, address account, address asset)
@@ -146,6 +164,10 @@ contract BasketHolderRewardsFacet is IStaticsBasketHolderRewards, ReentrancyGuar
         returns (IStaticsBasketRewardLedger ledger)
     {
         ledger = LibBasketHolderRewards.ledgerFor(basketId);
+        _requireRewardAsset(ledger, basketId, asset);
+    }
+
+    function _requireRewardAsset(IStaticsBasketRewardLedger ledger, uint256 basketId, address asset) private view {
         if (!ledger.isRewardAsset(asset)) revert UnsupportedBasketHolderRewardAsset(basketId, asset);
     }
 

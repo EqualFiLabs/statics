@@ -35,10 +35,10 @@ backing without requiring external markets to unwind.
 
 Impairment stops new holder reward funding and indexing in the affected asset
 for that basket. Existing credit remains reserved by basket and asset. A holder
-can claim one asset at a time through `claimBasketHolderReward`. The transfer
-must exactly debit the reserve and credit the receiver. A failed transfer or
-custody shortfall leaves the credit and reserve intact. Claims for other assets
-access their own selected token.
+can select healthy assets through the `claimBasketHolderRewards` bitmap.
+Each transfer must exactly debit its reserve and credit the receiver. A failed
+transfer or custody shortfall rolls back the entire claim. Omitting a frozen
+asset keeps its existing credit available for a later claim.
 
 ## Existing obligations and protocol liquidity
 

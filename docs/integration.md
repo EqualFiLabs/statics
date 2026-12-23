@@ -366,9 +366,15 @@ its constituents and its BasketToken.
 
 Use the token's `rewardLedger()` with `walletEligibility(wallet)` to show
 pending and eligible shares. Use `basketHolderEarned(basketId, wallet, asset)`
-to read claimable credit, including after exit. `claimBasketHolderReward`
-pays a single asset. `claimBasketHolderRewardFor` and `claimForMany` pay each
-beneficiary directly. Wallets can disable third-party submissions with
+to read claimable credit, including after exit. `claimBasketHolderRewards(basketId, assetMask)`
+pays the caller for each selected asset. Bit 0 selects the BasketToken and bits
+1 through N select the constituents in basket order. Bit 16 selects the last
+constituent of a 16-asset basket. The returned `uint256[]` has N+1 entries
+indexed by bit position, with zeros for unselected assets. An empty mask or
+bits above N revert before payout. If a selected payout fails, the whole claim
+reverts. A caller can omit a frozen asset and claim the others.
+`claimBasketHolderRewardFor` and `claimForMany` retain their single-asset
+inputs and pay each beneficiary directly. Wallets can disable third-party submissions with
 `setBasketHolderThirdPartyClaimsAllowed(false)`. Use the token's
 `spendableBalanceOf(wallet)` to cap redemptions, transfers, and additional
 borrowing.

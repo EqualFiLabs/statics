@@ -126,7 +126,7 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
         uint256 pending = holderRewards.basketHolderEarned(basketId, alice, basketToken);
         assertGt(pending, 0);
         vm.prank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, basketToken), pending);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 1)[0], pending);
 
         assertGt(IStaticsProtocolPools(address(diamond)).protocolPool(canonical.poolId).activePolPositions, 0);
 

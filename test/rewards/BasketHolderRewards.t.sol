@@ -42,15 +42,29 @@ contract BasketHolderRewardsTest is StaticsTestBase {
                 98.01 ether
             )
         );
-        holderRewards.claimBasketHolderReward(basketId, address(taxed));
+        holderRewards.claimBasketHolderRewards(basketId, 6);
         assertEq(holderRewards.basketHolderEarned(basketId, alice, address(taxed)), 99 ether);
         assertEq(holderRewards.basketHolderRewardReserve(basketId, address(taxed)), 99 ether);
 
+        assertEq(holderRewards.basketHolderEarned(basketId, alice, address(assetA)), 1 ether);
+        assertEq(holderRewards.basketHolderRewardReserve(basketId, address(assetA)), 1 ether);
+        assertEq(assetA.balanceOf(alice), 0);
+
         vm.prank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, address(assetA)), 1 ether);
+        uint256[] memory paid = holderRewards.claimBasketHolderRewards(basketId, 2);
+        assertEq(paid.length, 3);
+        assertEq(paid[0], 0);
+        assertEq(paid[1], 1 ether);
+        assertEq(paid[2], 0);
+        assertEq(holderRewards.basketHolderEarned(basketId, alice, address(taxed)), 99 ether);
+
+        assertEq(_fund(basketId, assetA, 1 ether), 1 ether);
         taxed.setTaxedSender(address(1));
-        vm.prank(submitter);
-        assertEq(holderRewards.claimBasketHolderRewardFor(basketId, alice, address(taxed)), 99 ether);
+        vm.prank(alice);
+        paid = holderRewards.claimBasketHolderRewards(basketId, 6);
+        assertEq(paid[0], 0);
+        assertEq(paid[1], 1 ether);
+        assertEq(paid[2], 99 ether);
         assertEq(taxed.balanceOf(alice), 99 ether);
         assertEq(taxed.balanceOf(submitter), 0);
         assertEq(baskets.vaultBalance(basketId, address(taxed)), backing);
@@ -109,14 +123,14 @@ contract BasketHolderRewardsTest is StaticsTestBase {
         deal(asset, address(diamond), reserved - 1);
         vm.prank(alice);
         vm.expectPartialRevert(LibCustody.GlobalReservationShortfall.selector);
-        holderRewards.claimBasketHolderReward(basketId, asset);
+        holderRewards.claimBasketHolderRewards(basketId, 2);
         assertEq(holderRewards.basketHolderEarned(basketId, alice, asset), 1 ether);
         assertEq(holderRewards.basketHolderRewardReserve(basketId, asset), 1 ether);
         assertEq(custody.globalReservedByToken(asset), reserved);
 
         deal(asset, address(diamond), balance);
         vm.prank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, asset), 1 ether);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 2)[1], 1 ether);
     }
 
     function testUnsupportedRestrictedAndPendingOnlyFundingAreAtomic() public {
@@ -206,7 +220,7 @@ contract BasketHolderRewardsTest is StaticsTestBase {
         vm.prank(submitter);
         assertEq(holderRewards.claimForMany(basketId, asset, single), 0);
         vm.prank(wallets[1]);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, asset), 1 ether);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 2)[1], 1 ether);
         _fund(basketId, assetA, 20 ether);
         vm.prank(wallets[1]);
         holderRewards.setBasketHolderThirdPartyClaimsAllowed(true);
@@ -255,7 +269,7 @@ contract BasketHolderRewardsTest is StaticsTestBase {
         assertEq(globalRewards.treasuryAccrued(asset) - beforeTreasury, 1);
         assertEq(holderRewards.basketHolderRewardReserve(basketId, asset), 2);
         vm.prank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, asset), 1);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 2)[1], 1);
         vm.prank(submitter);
         assertEq(holderRewards.claimBasketHolderRewardFor(basketId, bob, asset), 1);
         assertEq(holderRewards.basketHolderRewardReserve(basketId, asset), 0);

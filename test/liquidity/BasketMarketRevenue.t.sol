@@ -104,8 +104,8 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
         uint256 beforeChild = IERC20(tokens[0]).balanceOf(alice);
         uint256 beforeParent = IERC20(parentToken).balanceOf(alice);
         vm.startPrank(alice);
-        uint256 childPaid = holderRewards.claimBasketHolderReward(0, tokens[0]);
-        uint256 parentPaid = holderRewards.claimBasketHolderReward(parent, parentToken);
+        uint256 childPaid = holderRewards.claimBasketHolderRewards(0, 1)[0];
+        uint256 parentPaid = holderRewards.claimBasketHolderRewards(parent, 1)[0];
         vm.stopPrank();
         assertApproxEqAbs(childPaid, childFee, 1);
         assertApproxEqAbs(parentPaid, parentFee, 1);
@@ -370,7 +370,7 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
             assertEq(IERC20(tokens[i]).balanceOf(creator) - beforeBalance, pending.creator);
             beforeBalance = IERC20(tokens[i]).balanceOf(alice);
             vm.prank(alice);
-            uint256 paid = holderRewards.claimBasketHolderReward(i, tokens[i]);
+            uint256 paid = holderRewards.claimBasketHolderRewards(i, 1)[0];
             assertApproxEqAbs(paid, pending.basketStaker, 1);
             assertEq(IERC20(tokens[i]).balanceOf(alice) - beforeBalance, paid);
             assertGe(IERC20(tokens[i]).balanceOf(address(diamond)), custody.globalReservedByToken(tokens[i]));

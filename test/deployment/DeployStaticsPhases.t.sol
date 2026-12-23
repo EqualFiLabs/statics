@@ -234,8 +234,13 @@ contract DeployStaticsPhasesTest is Test {
         assertEq(loupe.facetAddress(IStaticsBasketAdmin.setBasketDistributor.selector), parts.basketAdmin);
 
         assertEq(
-            loupe.facetAddress(IStaticsBasketHolderRewards.claimBasketHolderReward.selector), parts.basketHolderRewards
+            loupe.facetAddress(IStaticsBasketHolderRewards.claimBasketHolderRewards.selector), parts.basketHolderRewards
         );
+        assertEq(loupe.facetAddress(0x14fdd1c8), parts.basketHolderRewards);
+        assertEq(loupe.facetAddress(0xfc8005fb), address(0));
+        assertEq(type(IStaticsBasketHolderRewards).interfaceId, bytes4(0x9a5179e3));
+        assertTrue(IERC165(address(loupe)).supportsInterface(0x9a5179e3));
+        assertFalse(IERC165(address(loupe)).supportsInterface(0x722cadd0));
         _assertRetiredBasketSelectorsAbsent(loupe);
     }
 

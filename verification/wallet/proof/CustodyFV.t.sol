@@ -207,7 +207,7 @@ contract CustodyFV is Test {
         assert(asset.balanceOf(ALICE) == 0);
 
         vm.prank(ALICE);
-        assert(host.claimBasketHolderReward(0, address(asset)) == amount);
+        assert(host.claimBasketHolderRewards(0, 2)[1] == amount);
         assert(asset.balanceOf(ALICE) == amount);
         assert(asset.balanceOf(SUBMITTER) == 0);
         assert(host.basketHolderRewardReserve(0, address(asset)) == 0);

@@ -9,6 +9,14 @@ contract LibPackedAmountsTest is Test {
         return LibPackedAmounts.decode(data, count);
     }
 
+    function decodeFromMemory(bytes memory data, uint256 count) external pure returns (uint256[] memory) {
+        return LibPackedAmounts.decodeMemory(data, count);
+    }
+
+    function validateFromMemory(bytes memory data, uint256 count) external pure {
+        LibPackedAmounts.validateMemory(data, count);
+    }
+
     function pack(uint256[] calldata amounts) external pure returns (bytes memory) {
         return LibPackedAmounts.pack(amounts);
     }
@@ -86,15 +94,22 @@ contract LibPackedAmountsTest is Test {
         assertEq(uint8(packed[0]), width);
         assertEq(packed.length, 1 + count * width);
         assertEq(this.decode(packed, count), amounts);
+        assertEq(this.decodeFromMemory(packed, count), amounts);
     }
 
     function _assertGolden(uint256[] memory amounts, bytes memory expected) private view {
         assertEq(LibPackedAmounts.pack(amounts), expected);
         assertEq(this.decode(expected, amounts.length), amounts);
+        assertEq(this.decodeFromMemory(expected, amounts.length), amounts);
+        this.validateFromMemory(expected, amounts.length);
     }
 
     function _assertInvalid(bytes memory data, uint256 count) private {
         vm.expectRevert(LibPackedAmounts.InvalidPackedAmounts.selector);
         this.decode(data, count);
+        vm.expectRevert(LibPackedAmounts.InvalidPackedAmounts.selector);
+        this.decodeFromMemory(data, count);
+        vm.expectRevert(LibPackedAmounts.InvalidPackedAmounts.selector);
+        this.validateFromMemory(data, count);
     }
 }

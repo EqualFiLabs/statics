@@ -324,8 +324,7 @@ def run_wallet_round_trip(directory, profile, endpoint, pin):
             assert liquidation["after"]["buyerPositions"] == 0
             for old, new in zip(purchase["after"]["assets"], liquidation["after"]["assets"]):
                 assert new["basketRewards"]["buyerEarned"] == old["basketRewards"]["buyerEarned"]
-            claim_asset = fixture["assets"][0]
-            claim_data = calldata("claimBasketHolderReward(uint256,address)", fixture["basketId"], claim_asset)
+            claim_data = calldata("claimBasketHolderRewards(uint256,uint32)", fixture["basketId"], 2)
             claim = wallet_receipt(
                 local, directory, fixture, profile, path, "claim", fixture["core"], claim_data, timestamp + 2)
             assert liquidation["after"] == claim["before"], "post-exit claim state is discontinuous"

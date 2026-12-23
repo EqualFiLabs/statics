@@ -533,31 +533,38 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         for (uint256 i; i < f.routes.length; ++i) {
             assertEq(f.routes[i].pools.length, 1);
         }
-        _assertUsdGWalletRoundTrips(f);
+        _assertUsdGWalletRoundTrips(f, false);
+    }
+
+    function testUsdGCommittedPresetWalletRoundTripWithSixteenConstituents() public {
+        Fixture memory f = _fixture(16);
+        conversionHook.setPreset(f.poolId, true, f.routes);
+        conversionHook.setPreset(f.poolId, false, f.routes);
+        _assertUsdGWalletRoundTrips(f, true);
     }
 
     function testUsdGWalletRoundTripWithZeroHopConstituent() public {
         Fixture memory f = _fixture(4);
         assertEq(f.routes[3].currencies[0], USDG);
         assertEq(f.routes[3].pools.length, 0);
-        _assertUsdGWalletRoundTrips(f);
+        _assertUsdGWalletRoundTrips(f, false);
     }
 
-    function _assertUsdGWalletRoundTrips(Fixture memory f) private {
+    function _assertUsdGWalletRoundTrips(Fixture memory f, bool usePreset) private {
         uint256 snapshot = vm.snapshotState();
-        _assertUsdGWalletRoundTrip(f, false);
+        _assertUsdGWalletRoundTrip(f, false, usePreset);
         assertTrue(vm.revertToState(snapshot));
-        _assertUsdGWalletRoundTrip(f, true);
+        _assertUsdGWalletRoundTrip(f, true, usePreset);
     }
 
-    function _assertUsdGWalletRoundTrip(Fixture memory f, bool throughRouter) private {
+    function _assertUsdGWalletRoundTrip(Fixture memory f, bool throughRouter, bool usePreset) private {
         uint256 startQuote = IERC20(USDG).balanceOf(alice);
         assertEq(IERC721(address(diamond)).balanceOf(alice), 0);
         assertEq(IERC20(f.token).balanceOf(alice), 0);
 
         for (uint256 i; i < 2; ++i) {
             uint256 beforeQuote = IERC20(USDG).balanceOf(alice);
-            uint256 paid = _executeUsdGWalletLeg(f, true, throughRouter, 1 ether);
+            uint256 paid = _executeUsdGWalletLeg(f, true, throughRouter, usePreset, 1 ether);
             assertGt(paid, 0);
             assertEq(IERC20(USDG).balanceOf(alice), beforeQuote - paid);
             assertEq(IERC20(f.token).balanceOf(alice), (i + 1) * 1 ether);
@@ -565,7 +572,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         }
 
         uint256 beforeSale = IERC20(USDG).balanceOf(alice);
-        uint256 proceeds = _executeUsdGWalletLeg(f, false, throughRouter, 2 ether);
+        uint256 proceeds = _executeUsdGWalletLeg(f, false, throughRouter, usePreset, 2 ether);
         assertGt(proceeds, 0);
         assertLt(proceeds, startQuote - beforeSale);
         assertEq(IERC20(USDG).balanceOf(alice), beforeSale + proceeds);
@@ -574,18 +581,14 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         _assertBacking(f);
     }
 
-    function _executeUsdGWalletLeg(Fixture memory f, bool buying, bool throughRouter, uint256 shares)
+    function _executeUsdGWalletLeg(Fixture memory f, bool buying, bool throughRouter, bool usePreset, uint256 shares)
         private
         returns (uint256)
     {
         uint256 maximumQuote = 100e6;
-        BasketConversionRequest memory request = _request(f, buying, false);
+        BasketConversionRequest memory request = _request(f, buying, usePreset);
         request.limit = buying ? maximumQuote : 1;
-        if (buying) {
-            for (uint256 i; i < request.routeLimits.length; ++i) {
-                request.routeLimits[i] = maximumQuote;
-            }
-        }
+        if (buying) request.routeLimits = _uniformRouteLimits(f.routes.length, maximumQuote);
 
         if (!throughRouter) {
             vm.prank(alice);

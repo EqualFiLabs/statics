@@ -60,6 +60,35 @@ class ProductionPreflightInputTest(unittest.TestCase):
         }
         self.candidate["safeSha256"] = p.digest(self.safe)
 
+    def test_zap_calldata_sizes_for_explicit_routes_and_committed_preset(self):
+        from packed_amounts import pack_amounts_hex
+
+        def address(value):
+            return f"0x{value:040x}"
+
+        quote = address(1)
+        routes = [
+            ([quote, address(index)], [(quote, address(index), 3000, 60, address(0))], ["0x"])
+            for index in range(2, 18)
+        ]
+        route_type = "(address[],(address,address,uint24,int24,address)[],bytes[])[]"
+        commitment = p.command("cast", "keccak", p.command("cast", "abi-encode", "paths(" + route_type + ")", p.abi(routes)))
+        vector = [100_000_000] * 16
+        compact = pack_amounts_hex(vector)
+        common = ("0x" + "ab" * 32, 10**18, self.owner)
+        old_signature = "buy" + p.CONVERSION_ARGS.replace("bytes,bytes32," + route_type, "uint256[],bool," + route_type)
+        new_signature = "buy" + p.CONVERSION_ARGS
+        cases = (
+            (old_signature, (200, 100_000_000, vector, False, routes), 9060),
+            (old_signature, (200, 100_000_000, vector, True, []), 868),
+            (new_signature, (200, 100_000_000, compact, "0x" + "00" * 32, routes), 8644),
+            (new_signature, (200, 100_000_000, compact, commitment, []), 452),
+        )
+        for signature, request, length in cases:
+            with self.subTest(signature=signature, length=length):
+                payload = p.data(signature, *common, request)
+                self.assertEqual(len(bytes.fromhex(payload[2:])), length)
+
     def test_safe_json_binds_cut_initializer_and_artifacts(self):
         initializer = p.data(
             "initialize(address,address,address,address,uint256,uint256)",

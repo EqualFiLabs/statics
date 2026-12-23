@@ -66,8 +66,8 @@ contract BasketMintRedemptionFeesTest is StaticsTestBase {
         assertEq(holderRewards.basketHolderRewardReserve(basketId, address(assetA)), 2 * stakerA);
         assertEq(holderRewards.basketHolderRewardReserve(basketId, address(assetB)), 2 * stakerB);
         vm.startPrank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, address(assetA)), 2 * stakerA);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, address(assetB)), 2 * stakerB);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 2)[1], 2 * stakerA);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 4)[2], 2 * stakerB);
         vm.stopPrank();
         assertEq(assetA.balanceOf(alice), 2 * stakerA);
         assertEq(assetB.balanceOf(alice), 2 * stakerB);
@@ -132,8 +132,8 @@ contract BasketMintRedemptionFeesTest is StaticsTestBase {
         assertEq(globalRewards.treasuryAccrued(address(assetA)) - treasuryBefore, ASSET_A_FEE);
         _assertRewards(alice, basketId, ASSET_A_FEE, ASSET_B_FEE);
         vm.startPrank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, address(assetA)), ASSET_A_FEE);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, address(assetB)), ASSET_B_FEE);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 2)[1], ASSET_A_FEE);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 4)[2], ASSET_B_FEE);
         vm.stopPrank();
     }
 
@@ -157,7 +157,7 @@ contract BasketMintRedemptionFeesTest is StaticsTestBase {
         uint256 aliceIncrease = holderRewards.basketHolderEarned(basketId, alice, address(assetA)) - originalBefore;
         assertApproxEqAbs(aliceIncrease, bobReward, 1);
         vm.prank(carol);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, address(assetA)), carolReward);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 2)[1], carolReward);
     }
 
     function testRewardRestrictedConstituentFeeGoesToTreasury() public {
@@ -210,8 +210,8 @@ contract BasketMintRedemptionFeesTest is StaticsTestBase {
         assertEq(globalRewards.treasuryAccrued(address(assetB)) - beforeB, ASSET_B_FEE - ASSET_B_FEE / 2);
         _assertRewards(alice, basketId, ASSET_A_FEE / 2, 2 * (ASSET_B_FEE / 2));
         vm.startPrank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, address(assetA)), ASSET_A_FEE / 2);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, address(assetB)), 2 * (ASSET_B_FEE / 2));
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 2)[1], ASSET_A_FEE / 2);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 4)[2], 2 * (ASSET_B_FEE / 2));
         vm.stopPrank();
     }
 

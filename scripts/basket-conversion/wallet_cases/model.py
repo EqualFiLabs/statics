@@ -16,7 +16,7 @@ DAY = 86400
 RAY = 10**27
 MAX = 2**256 - 1
 B = "(address,address,uint24,int24,address)"
-RT = "(uint256,uint256,uint256[],bool,(address[]," + B + "[],bytes[])[])"
+RT = "(uint256,uint256,bytes,bytes32,(address[]," + B + "[],bytes[])[])"
 ET = [
     "bytes32",
     "(" + B + ",(bool,int256,uint160),bytes)[]",
@@ -473,11 +473,12 @@ class WalletModel:
 
     def claim(self, u, a, caller=None):
         if caller is None:
+            index = 0 if a == self.share else self.assets.index(a) + 1
             self.send(
                 "claim-direct",
                 u,
                 self.core,
-                cd("claimBasketHolderReward(uint256,address)", 0, a),
+                cd("claimBasketHolderRewards(uint256,uint32)", 0, 1 << index),
                 amount=(a, [u]),
             )
         else:

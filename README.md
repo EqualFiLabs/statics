@@ -1003,8 +1003,9 @@ basket.redeem(basketId, shares, msg.sender, LibPackedAmounts.pack(minimumAmounts
 **Check and claim wallet holder rewards**
 
 ```solidity
-uint256 earned = holderRewards.basketHolderEarned(basketId, msg.sender, rewardAsset);
-uint256 paid = holderRewards.claimBasketHolderReward(basketId, rewardAsset);
+uint256 earned = holderRewards.basketHolderEarned(basketId, msg.sender, assets[0]);
+uint256[] memory paid = holderRewards.claimBasketHolderRewards(basketId, 0x02);
+uint256 firstConstituentPaid = paid[1];
 ```
 
 **Lock wallet shares and borrow constituents**

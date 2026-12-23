@@ -156,7 +156,9 @@ contract BasketConversionTest is BasketConversionTestBase {
         vm.prank(alice);
         assertGt(conversionZap.sell(f.poolId, 1 ether, alice, r), 0);
         r = _request(f, true, true);
-        r.routeLimits[0] = 0;
+        uint256[] memory limits = new uint256[](2);
+        limits[1] = r.limit;
+        r.routeLimits = LibPackedAmounts.pack(limits);
         vm.prank(alice);
         vm.expectRevert(LibBasketConversion.ConversionBound.selector);
         conversionZap.buy(f.poolId, 1 ether, alice, r);

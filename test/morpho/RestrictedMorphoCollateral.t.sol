@@ -150,7 +150,7 @@ contract RestrictedMorphoCollateralTest is CanonicalPoolTestBase {
 
         morphoApi.syncMorpho(collateralPosition, marketId);
         vm.prank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(collateralBasket, address(assetA)), healthyCredit);
+        assertEq(holderRewards.claimBasketHolderRewards(collateralBasket, 2)[1], healthyCredit);
         assertEq(holderRewards.basketHolderEarned(collateralBasket, alice, address(assetB)), impairedCredit);
         assertEq(morphoApi.morphoPositionMarket(collateralPosition, marketId).trackedCollateral, 79 ether);
         assertEq(_stakeBalance(), 99 ether);

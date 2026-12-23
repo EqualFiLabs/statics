@@ -162,7 +162,7 @@ def check_wallet_roundtrips(directory, commit, evidence):
             observed = {}
             adapter = fixture["router"] if path == "hook" else fixture["zap"]
             payloads = (fixture[path+"Data"], fixture["roundTripRouterSellData" if path == "hook" else "roundTripZapSellData"],
-                        execution.calldata("claimBasketHolderReward(uint256,address)", fixture["basketId"], fixture["assets"][0]))
+                        execution.calldata("claimBasketHolderRewards(uint256,uint32)", fixture["basketId"], 2))
             for direction, target, payload in zip(("buy", "sell", "claim"), (adapter, adapter, fixture["core"]), payloads):
                 case = f"wallet-{profile}-{path}-{direction}"
                 filename = case + ".json"

@@ -145,12 +145,15 @@ contract BasketWalletHandler is Test {
     function claim(uint256 ownerSeed, uint256 actorSeed, uint256 assetSeed) external {
         address owner = _actor(ownerSeed);
         address payer = _actor(actorSeed);
-        address asset = assets[assetSeed % 3];
+        uint256 assetIndex = assetSeed % 3;
+        address asset = assets[assetIndex];
+        uint256 claimIndex = (assetIndex + 1) % 3;
+        uint32 assetMask = uint32(1) << uint32(claimIndex);
         uint256 beforeBalance = IERC20(asset).balanceOf(owner);
         vm.recordLogs();
         vm.prank(payer);
         uint256 paid = payer == owner
-            ? rewards.claimBasketHolderReward(basketId, asset)
+            ? rewards.claimBasketHolderRewards(basketId, assetMask)[claimIndex]
             : rewards.claimBasketHolderRewardFor(basketId, owner, asset);
         assertEq(IERC20(asset).balanceOf(owner) - beforeBalance, paid);
         paidRewards[asset] += paid;
