@@ -29,7 +29,9 @@ class RetainedLifecycleTest(unittest.TestCase):
         phase.check_lifecycle(self.cases, self.start)
         with self.assertRaisesRegex(ValueError, "checkpoint drift"):
             phase.check_lifecycle(self.cases, self.start | {"hash": "0x4567"})
-        for name in ("composed-pool-create", "position-live-transfer", "config-treasury"):
+        for name in ("composed-pool-create", "position-live-transfer", "config-treasury",
+                     phase.composed_lifecycle.fee_lifecycle.FEES[0], phase.native_lifecycle.NATIVE[0],
+                     phase.permissioned_lifecycle.PERMISSIONED[0]):
             for changes in ({"blockNumber": "0x12"}, {"status": "0x0"}, None):
                 rows = dict(self.cases)
                 if changes:
@@ -44,6 +46,18 @@ class RetainedLifecycleTest(unittest.TestCase):
         for other in ("position-token-approve", "composed-lp-exit"):
             cases = self.cases | {transfer: self.cases[other]}
             with self.subTest(other=other), self.assertRaisesRegex(ValueError, "out-of-order"):
+                phase.check_lifecycle(cases, self.start)
+
+    def test_all_market_steps_must_be_unique_and_precede_final_configuration(self):
+        self.assertEqual(len(set(phase.LIFECYCLE)), len(phase.LIFECYCLE))
+        groups = (phase.position_lifecycle.HANDOVER, phase.composed_lifecycle.fee_lifecycle.FEES,
+                  phase.configuration_lifecycle.REWARD_POLICY, phase.native_lifecycle.NATIVE,
+                  phase.permissioned_lifecycle.PERMISSIONED, phase.configuration_lifecycle.CONFIGURE)
+        for previous, following in zip(groups, groups[1:]):
+            earlier, later = previous[-1], following[0]
+            self.assertLess(phase.LIFECYCLE.index(earlier), phase.LIFECYCLE.index(later))
+            cases = self.cases | {earlier: self.cases[later], later: self.cases[earlier]}
+            with self.subTest(earlier=earlier, later=later), self.assertRaisesRegex(ValueError, "out-of-order"):
                 phase.check_lifecycle(cases, self.start)
 
     def test_transfer_and_controls_share_the_live_pool_before_settlement(self):
@@ -68,12 +82,18 @@ class RetainedLifecycleTest(unittest.TestCase):
                            side_effect=lambda *_: record(phase.configuration_lifecycle.CONTROLS, "controls")) as controls,
               patch.object(phase.configuration_lifecycle, "exercise_reward_policy",
                            side_effect=lambda *_: record(phase.configuration_lifecycle.REWARD_POLICY, "policy")),
+              patch.object(phase.native_lifecycle, "exercise",
+                           side_effect=lambda _: record(phase.native_lifecycle.NATIVE, "native")) as native,
+              patch.object(phase.permissioned_lifecycle, "exercise",
+                           side_effect=lambda _: record(phase.permissioned_lifecycle.PERMISSIONED, "venue")) as venue,
               patch.object(phase.configuration_lifecycle, "configure",
                            side_effect=lambda *_: record(phase.configuration_lifecycle.CONFIGURE, "configure"))):
             self.assertEqual(phase.retained_lifecycle(run), self.start)
         handover.assert_called_once_with(run, 19, "pool", "key")
         controls.assert_called_once_with(run, "pool")
-        self.assertEqual(events, ["open", "transfer", "controls", "settle", "policy", "configure"])
+        native.assert_called_once_with(run)
+        venue.assert_called_once_with(run)
+        self.assertEqual(events, ["open", "transfer", "controls", "settle", "policy", "native", "venue", "configure"])
         self.assertEqual([c.args[0] for c in run.rpc.call_args_list],
                          ["eth_getBlockByNumber", "evm_snapshot", "evm_revert", "eth_getBlockByNumber"])
 
@@ -88,6 +108,8 @@ class RetainedLifecycleTest(unittest.TestCase):
         run.rpc.side_effect = [self.start, "0x1", True, self.start]
         with (patch.object(phase.composed_lifecycle, "exercise"),
               patch.object(phase.configuration_lifecycle, "exercise_reward_policy"),
+              patch.object(phase.native_lifecycle, "exercise"),
+              patch.object(phase.permissioned_lifecycle, "exercise"),
               patch.object(phase.configuration_lifecycle, "configure"),
               self.assertRaisesRegex(ValueError, "incomplete or out-of-order lifecycle")):
             phase.retained_lifecycle(run)
