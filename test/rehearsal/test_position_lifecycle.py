@@ -17,6 +17,13 @@ def address(number):
 MAIN = 4
 POOL = "0x" + "ab" * 32
 FEE = 17
+# ABI-encoded LibPosition keys for the fixture Diamond and pool.
+FUNDED_LEGS = {
+    "staking": "0x41a514b2173a19d01dc7635249e5d92ff1abe048723df0ffe1a494b622301824",
+    "lp": "0x4157a557be60cac41d40d390db8ff472ac71cbb2ad383948dea0fe5ffd1cc3d1",
+    "gauge.allocator": "0xab79005651ffa5ee3b0e5a5989c1aa9ee7035b4c3ac18c5e5122519f026a03e6",
+}
+UNKNOWN_LEG = "0x" + "00" * 32
 
 
 class HandoverRun:
@@ -42,6 +49,23 @@ class HandoverRun:
             if target == self.posm:
                 return [self.manager]
             return [self.owners[int(args[0])]]
+        if name == "balanceOf":
+            self.assert_diamond(target)
+            balance = sum(owner == args[0] for owner in self.owners.values())
+            return [str(balance + (moved and self.defect == "nft-balance"))]
+        if name == "activeLegCount":
+            self.assert_diamond(target)
+            return ["2" if moved and self.defect == "leg-count" else "3"]
+        if name == "isLegActive":
+            self.assert_diamond(target)
+            position, leg = args
+            if position != MAIN:
+                raise AssertionError("checked an unrelated position's leg")
+            if moved and self.defect == "inactive-lp" and leg == FUNDED_LEGS["lp"]:
+                return [False]
+            if moved and self.defect == "unknown-leg" and leg == UNKNOWN_LEG:
+                return [True]
+            return [leg in FUNDED_LEGS.values()]
         if name in ("positionsOfOwner", "positionCount"):
             positions = sorted(str(token) for token, owner in self.owners.items() if owner == args[0])
             if name == "positionCount":
@@ -64,7 +88,7 @@ class HandoverRun:
             "protocolPoolCreator": [self.bob if moved and self.defect == "creator" else self.alice],
             "name": ["Statics Position"], "symbol": ["STXPOS"],
             "tokenURI": ["data:application/json;base64,e30="],
-            "positionState": [[True, "20", "2", "0"]],
+            "positionState": [[True, "20", "3", "0"]],
             "positionInitializing": [False], "isPositionClosable": [False], "locked": [False],
             "positionCreationFee": [str(FEE)], "nextPositionId": [str(max(self.owners) + 1)],
             "getApproved": [self.token_approval], "positionRoyalty": [self.royalty[0], str(self.royalty[1])],
@@ -83,6 +107,10 @@ class HandoverRun:
                                                "40" if moved and self.defect == "allocator" else "41"]]],
             "previewNativeLpFees": ["43", "47"],
         }[name]
+
+    def assert_diamond(self, target):
+        if target != self.diamond:
+            raise AssertionError("queried a PositionNFT view outside the Diamond")
 
     @staticmethod
     def page(values, cursor, limit):
@@ -149,6 +177,18 @@ class PositionHandoverTests(TestCase):
         run = HandoverRun("statics-lp")
         with self.assertRaisesRegex(ValueError, "position accrued rewards fell"):
             lifecycle.handover(run, MAIN, POOL, run.key)
+
+    def test_rejects_nft_balance_and_funded_leg_drift(self):
+        for defect, message in (
+            ("nft-balance", "ERC-721 balance differs from the position owner index"),
+            ("leg-count", "funded position active-leg count differs"),
+            ("inactive-lp", "funded position leg is inactive: lp"),
+            ("unknown-leg", "unknown funded position leg is active"),
+        ):
+            with self.subTest(defect=defect):
+                run = HandoverRun(defect)
+                with self.assertRaisesRegex(ValueError, message):
+                    lifecycle.handover(run, MAIN, POOL, run.key)
 
     def test_rejects_nonadvancing_reward_pagination(self):
         run = HandoverRun("reward-cursor")

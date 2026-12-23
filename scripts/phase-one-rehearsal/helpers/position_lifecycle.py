@@ -3,7 +3,7 @@
 from execution_evidence import require
 from phase_two_runtime import (
     ALLOCATIONS, ALLOCATOR_REWARDS, LP_LEG, LP_REWARDS, OWNER, POOL, POSITION_STATE, STAKE_POSITION, ZERO,
-    data,
+    data, keccak,
 )
 
 
@@ -40,7 +40,30 @@ def _members(run, signature, subject, count, normalize):
 
 def _owner_positions(run, account):
     count = int(run.scalar(run.diamond, "positionCount(address)(uint256)", account))
+    balance = int(run.scalar(run.diamond, "balanceOf(address)(uint256)", account))
+    require(balance == count, "ERC-721 balance differs from the position owner index")
     return _members(run, "positionsOfOwner(address,uint256,uint256)(uint256[],uint256)", account, count, int)
+
+
+def _funded_state(run, position_id, pool_id):
+    diamond = run.diamond
+    pool_word = bytes.fromhex(pool_id[2:])
+    modules = (("staking", (1).to_bytes(32, "big")), ("lp", pool_word), ("gauge.allocator", pool_word))
+    state = run.scalar(diamond, POSITION_STATE, position_id)
+    count = int(run.scalar(diamond, "activeLegCount(uint256)(uint256)", position_id))
+    require(state[0] is True and count == int(state[2]) == len(modules),
+            "funded position active-leg count differs from the staking, liquidity and allocator portfolio")
+    # LibPosition keys hash three ABI words: module authority, module type and local ID.
+    authority = bytes.fromhex(diamond[2:]).rjust(32, b"\0")
+    signature = "isLegActive(uint256,bytes32)(bool)"
+    for module, local_id in modules:
+        module_type = keccak(f"statics.position.module.{module}".encode())
+        leg_key = "0x" + keccak(authority + module_type + local_id).hex()
+        require(run.scalar(diamond, signature, position_id, leg_key) is True,
+                f"funded position leg is inactive: {module}")
+    require(run.scalar(diamond, signature, position_id, "0x" + "00" * 32) is False,
+            "unknown funded position leg is active")
+    return state
 
 
 def _portfolio(run, position_id, pool_id, assets):
@@ -131,8 +154,7 @@ def handover(run, position_id, pool_id, key):
             and run.scalar(diamond, "symbol()(string)") == "STXPOS", "PositionNFT collection identity drift")
     require(run.scalar(diamond, "tokenURI(uint256)(string)", position_id).startswith("data:application/json;base64,"),
             "PositionNFT metadata URI is missing")
-    state = run.scalar(diamond, POSITION_STATE, position_id)
-    require(state[0] is True and int(state[2]) > 0, "funded position must have active legs")
+    state = _funded_state(run, position_id, pool_id)
     for signature in ("positionInitializing(uint256)(bool)", "isPositionClosable(uint256)(bool)", "locked(uint256)(bool)"):
         require(run.scalar(diamond, signature, position_id) is False, f"unexpected live position state for {signature}")
 
@@ -177,7 +199,7 @@ def handover(run, position_id, pool_id, key):
     require(_owner_positions(run, alice) == alice_positions - {position_id}
             and _owner_positions(run, bob) == bob_positions | {position_id, *empty_positions},
             "position owner index failed to move funded and empty positions exactly once")
-    require(run.scalar(diamond, POSITION_STATE, position_id) == state, "position state changed across the transfer")
+    require(_funded_state(run, position_id, pool_id) == state, "position state changed across the transfer")
     after, pending_after = _portfolio(run, position_id, pool_id, assets)
     require(after == before, "position stake, allocation, managed liquidity or reward state changed across the transfer")
     require(all(after_amount >= before_amount for before_amount, after_amount in zip(pending_before, pending_after)),
