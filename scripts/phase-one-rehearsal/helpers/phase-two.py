@@ -5,7 +5,10 @@ import os
 import sys
 from pathlib import Path
 from phase_two_runtime import BASKET, GENERAL, KEY, LAUNCH, MAX, POOL, Q96, ZERO, Rehearsal, abi, command, data, decoded, event_words, keccak, selector, validate_reward_funding
-from execution_evidence import require, save
+from execution_evidence import isolated, require, save
+import composed_lifecycle
+import configuration_lifecycle
+import position_lifecycle
 from phase_two_pin import FACET_COUNT, SELECTOR_COUNT
 
 PREPARE = "prepareBasketToken(" + BASKET + "," + LAUNCH + ",uint256[],uint256,uint256)"
@@ -24,7 +27,12 @@ CONVERSION_REQUEST = "(uint256,uint256,uint256[],bool,(address[]," + KEY + "[],b
 QUOTE = "quotePool(" + GENERAL + ")(((address,address,uint24,int24,address),bytes32,uint160,uint256,uint256,uint256,bytes32))"
 
 # The runner cannot silently complete after deleting or skipping a scenario.
+LIFECYCLE = {
+    "lifecycle-pool-creation-fee", *composed_lifecycle.MANDATORY, *position_lifecycle.MANDATORY,
+    *configuration_lifecycle.MANDATORY,
+}
 MANDATORY = {
+    *LIFECYCLE,
     "legacy-stake", "legacy-managed-ingress", "upgrade-late-rollback", "upgrade-cut",
     "general-cross-version-create", "general-zero-fee", "general-hook-attacker", "general-create", "general-second-create", "general-rebind",
     "general-liquidity", "general-swap-in", "general-swap-out", "general-second-liquidity", "general-second-swap",
@@ -69,6 +77,41 @@ MANDATORY = {
     "conversion-underlying-create", "conversion-underlying-liquidity", "conversion-basket-prepare",
     "conversion-basket-finalize", "conversion-market", "conversion-zap-opt-in", "conversion-buy", "conversion-sell",
 }
+
+
+def check_lifecycle(cases, anchor):
+    """Check qualified receipt order against the post-upgrade wallet checkpoint."""
+    setup = cases["pol-zero-activation-fee"]
+    require(setup["status"] == "0x1" and setup["blockHash"] == anchor["hash"]
+            and setup["blockNumber"] == anchor["number"], "post-upgrade checkpoint drift")
+    height = int(anchor["number"], 16)
+    require(int(cases["upgrade-cut"]["blockNumber"], 16) < height, "lifecycle checkpoint precedes cut")
+    for name in LIFECYCLE:
+        row = cases.get(name)
+        require(row and row["status"] == "0x1" and int(row["blockNumber"], 16) > height,
+                "missing successful post-upgrade lifecycle receipt: " + name)
+
+
+def retained_lifecycle(run):
+    """Use the same PositionNFT and pool across trading, transfer, controls and settlement."""
+    require("upgrade-cut" in run.required and run.required["upgrade-cut"]["status"] == "0x1",
+            "retained lifecycle requires the mined upgrade")
+    prior = set(run.required)
+
+    def transfer_and_exercise_controls(active, position_id, pool_id, key):
+        position_lifecycle.handover(active, position_id, pool_id, key)
+        configuration_lifecycle.controls(active, pool_id)
+
+    with isolated(run) as start:
+        # Zero fees restrict creation to the Safe. Exercise the paid public creator path.
+        run.govern("lifecycle-pool-creation-fee", "setPoolCreationFee(uint256)", 1)
+        composed_lifecycle.exercise(run, transfer_and_exercise_controls)
+        configuration_lifecycle.configure(run)
+        observed = set(run.required) - prior
+        require(observed == LIFECYCLE, "incomplete successful lifecycle evidence: " + str(sorted(observed ^ LIFECYCLE)))
+        for name in observed:
+            require(run.required[name]["status"] == "0x1", "unsuccessful lifecycle case: " + name)
+    return start
 
 
 class PhaseTwo(Rehearsal):
@@ -1183,6 +1226,7 @@ if __name__ == "__main__":
     run = PhaseTwo()
     run.legacy()
     run.upgrade()
+    lifecycle_start = retained_lifecycle(run)
     sys.path.insert(0, str(run.repo / "scripts/basket-conversion"))
     from wallet_cases.suite import run_cases
     from wallet_evidence import check_wallet_cases
@@ -1190,6 +1234,8 @@ if __name__ == "__main__":
     run_matrix(run, Path(os.environ["STATICS_REHEARSAL_RELEASE_DIR"]))
     run_cases(run, run.root / "wallet-cases")
     run.wallet_evidence = check_wallet_cases(run.root, run.candidate, run.fixture)
+    require(run.wallet_evidence["postUpgradeBlock"] == lifecycle_start,
+            "wallet and retained lifecycle started at different blocks")
     run.general()
     run.prepared_basket()
     run.distributors()

@@ -486,6 +486,7 @@ def check_rehearsal_run(destination, commit, pin, env, artifact_root):
         from wallet_evidence import check_wallet_cases
         wallets = check_wallet_cases(run, candidate, fixture)
         require(wallets == summary["walletCases"], "wallet evidence changed after execution")
+        module.check_lifecycle(cases, wallets["postUpgradeBlock"])
         upgrade = check_upgrade_evidence(run, cases, candidate, fixture)
         conversion = check_conversion_round_trip(run, cases, candidate)
         funding = validate_reward_funding(read_inside(run, "multi-pool-funding.json"),
