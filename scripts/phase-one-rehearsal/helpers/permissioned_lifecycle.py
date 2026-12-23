@@ -13,6 +13,10 @@ VENUE = f"permissionedPool(bytes32)((bytes32,{KEY},address,address,bool,uint256,
 TERMS = f"(bytes32,{ECONOMICS},uint256,uint256,bytes32)"
 REPLACE = "(bytes32,address,address,uint256,uint256,bytes32)"
 MARKET = "canonicalMarketState(bytes32)((uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,int256,uint40,int24,uint24,uint8,uint8))"
+TREASURY = "treasuryAccrued(address)(uint256)"
+FUNDED = "fundedGlobalRewards(address)(uint256)"
+REWARD_BOOK = "rewardAsset(address)((uint256,uint256,uint256,uint256,uint256,uint256,uint256))"
+NORMALIZED = "PermissionedRewardsNormalized(bytes32,address,address,uint256,uint256)"
 VENUE_FEE = "PermissionedVenueFeeCharged(bytes32,address,uint256,uint256,uint256,uint256,uint256,uint256)"
 MARKET_SWAP = "MarketSwapRecorded(bytes32,uint256,int256,uint256,int24,uint24,uint8)"
 SWAP = f"swapExactInputSingle(({KEY},bool,uint128,uint128,bytes),uint256)"
@@ -27,9 +31,11 @@ PERMISSIONED = (
     "venue-configuration-nonce-invalidate", "venue-permissions", "venue-lp-mint", "venue-swap-before",
     "venue-recipient", "venue-creator-propose", "venue-creator-accept", "venue-terms",
     "venue-replacement-create", "venue-replacement-halt", "venue-controller-replace",
-    "venue-replacement-permissions", "venue-replacement-activate", "venue-swap-after", "venue-halt",
+    "venue-replacement-permissions", "venue-replacement-activate", "venue-swap-after",
+    "venue-reward-checkpoint", "venue-swap-normalized", "venue-halt",
     "venue-lp-unwind", "venue-retire", "venue-lp-claim-currency0", "venue-lp-claim-currency1",
-    "venue-creator-claim",
+    "venue-staker-claim", "venue-creator-claim-currency0", "venue-treasury-claim-currency0",
+    "venue-creator-claim-currency1", "venue-treasury-claim-currency1",
 )
 
 
@@ -78,7 +84,16 @@ class Venue:
                 and run.code(self.claims) != "0x"
                 and run.scalar(self.claims, "positionManager()(address)").lower() == self.posm.lower(),
                 "permissioned periphery bindings disagree")
+        for contract in (self.router, self.posm, self.claims):
+            require(run.scalar(contract, "poolManager()(address)").lower() == run.pool_manager.lower()
+                    and run.scalar(contract, "permissionedHook()(address)").lower() == self.hook.lower(),
+                    "permissioned periphery points to the wrong PoolManager or hook")
+        require(all(run.scalar(self.hook, "trustedPeriphery(address)(bool)", address) is True
+                    for address in (self.router, self.posm)), "permissioned router or PositionManager is untrusted")
         self.assets = tuple(sorted((run.statics, run.weth), key=lambda address: int(address, 16)))
+        self.updated_terms = (UPDATED_TERMS[0], 1 << self.assets.index(run.statics), UPDATED_TERMS[2])
+        require(not any(self.view("rewardRestricted(address)(bool)", asset) for asset in self.assets),
+                "venue rehearsal requires unrestricted protocol reward assets")
         self.key = (*self.assets, 3000, 60, self.hook)
         self.pool = run.pool_id(self.key)
         self.deadline = run.deadline()
@@ -94,11 +109,14 @@ class Venue:
     def balance(self, token, wallet):
         return int(self.run.scalar(token, BALANCE, wallet))
 
-    def creator_credit(self):
-        return int(self.view("creatorRevenue(bytes32,address)(uint256)", self.pool, self.run.weth))
+    def creator_credit(self, asset):
+        return self.view("creatorRevenue(bytes32,address)(uint256)", self.pool, asset)
 
-    def total_credit(self):
-        return int(self.view("totalCreatorRevenue(address)(uint256)", self.run.weth))
+    def total_credit(self, asset):
+        return self.view("totalCreatorRevenue(address)(uint256)", asset)
+
+    def pending_weth(self):
+        return self.view("pendingRewards(uint256,address[])(uint256[])", self.run.legacy_position, [self.run.weth])[0]
 
     def check(self, creator, controller, nonce, economics, retired=False):
         expected = (self.pool, self.key, creator, controller, retired, nonce, economics)
@@ -144,10 +162,14 @@ class Venue:
         return controller
 
     def permissions(self, controller, operator, label):
+        def flags():
+            return [int(self.run.scalar(controller, "permissions(bytes32,address)(uint256)", self.pool, wallet))
+                    for wallet in (self.lp, self.trader)]
+
+        require(flags() == [0, 0], "new venue controller already grants permissions")
         self.send(label, controller, operator, "setPermissions(bytes32,address[],uint256[])",
                   self.pool, [self.lp, self.trader], [2, 1])
-        require([int(self.run.scalar(controller, "permissions(bytes32,address)(uint256)", self.pool, wallet))
-                 for wallet in (self.lp, self.trader)] == [2, 1], "venue permissions did not take effect")
+        require(flags() == [2, 1], "venue permissions did not take effect")
 
     def status(self, controller, operator, halted, label):
         self.send(label, controller, operator, "setPoolStatus(bytes32,uint8)", self.pool, int(halted))
@@ -179,35 +201,81 @@ class Venue:
                 and int(self.run.scalar(self.posm, "getPositionLiquidity(uint256)(uint128)", self.token_id)) == LP_SIZE,
                 "venue LP ownership or liquidity drift")
 
-    def swap(self, label, terms):
-        run, input_token, output_token = self.run, self.run.statics, self.run.weth
-        zero_for_one = self.assets[0].lower() == input_token.lower()
+    def swap(self, label, terms, input_token):
+        index = self.assets.index(input_token)
+        output_token = self.assets[1 - index]
         balances = [self.balance(token, self.trader) for token in (input_token, output_token)]
         market = self.view(MARKET, self.pool)
-        credit, total = self.creator_credit(), self.total_credit()
+        credit, total = self.creator_credit(output_token), self.total_credit(output_token)
+        treasury = self.view(TREASURY, output_token)
         receipt = self.send(label, self.router, self.trader, SWAP,
-                            (self.key, zero_for_one, SWAP_SIZE, 1, "0x"), self.deadline)
-        gross, fee, creator_fee, *_ = _event(receipt, self.hook, VENUE_FEE, [self.pool, output_token], 6)
-        require(fee == (gross * terms[0] + 9999) // 10000 and creator_fee > 0,
-                "venue receipt fee does not match the active terms")
+                            (self.key, index == 0, SWAP_SIZE, 1, "0x"), self.deadline)
+        gross, fee, creator_fee, treasury_fee, staker_fee, basket_fee = _event(
+            receipt, self.hook, VENUE_FEE, [self.pool, output_token], 6)
+        creator_share, _, staker_share, _ = terms[2]
+        staker_portion = fee * staker_share // 10000
+        restricted = bool(terms[1] & (1 << (1 - index)))
+        require(fee == (gross * terms[0] + 9999) // 10000
+                and creator_fee == fee * creator_share // 10000 > 0
+                and treasury_fee == fee - creator_fee - staker_portion
+                and staker_fee == (0 if restricted else staker_portion) and basket_fee == 0,
+                "venue receipt allocation does not match the active terms")
         require([self.balance(input_token, self.trader) - balances[0],
                  self.balance(output_token, self.trader) - balances[1]] == [-SWAP_SIZE, gross - fee],
                 "venue trader wallet deltas disagree with execution")
-        require(self.creator_credit() == credit + creator_fee and self.total_credit() == total + creator_fee,
-                "venue fee did not accrue exact creator liability")
+        require(self.creator_credit(output_token) == credit + creator_fee
+                and self.total_credit(output_token) == total + creator_fee
+                and self.view(TREASURY, output_token) == treasury + treasury_fee,
+                "venue fee allocation did not reach the exact creator and treasury liabilities")
+        internal = None
+        if restricted:
+            amount_in, amount_out = _event(receipt, self.hook, NORMALIZED, [self.pool, output_token, input_token], 2)
+            require(amount_in == staker_portion and amount_out > 0, "normalization changed the staker share")
+            internal = (amount_in, amount_out)
+
+        self.check_market(receipt, market, index, gross, fee, internal)
+        return internal[1] if internal else 0
+
+    def check_market(self, receipt, before, index, gross, fee, internal):
         after = self.view(MARKET, self.pool)
-        flags = 4 | int(zero_for_one)
-        deltas = [SWAP_SIZE, gross] if zero_for_one else [gross, SWAP_SIZE]
-        fee_deltas = [0, fee] if zero_for_one else [fee, 0]
-        amount0, amount1 = (-SWAP_SIZE, gross) if zero_for_one else (gross, -SWAP_SIZE)
+        tick = int(self.run.call(self.run.state_view, "getSlot0(bytes32)(uint160,int24,uint24,uint24)", self.pool)[1])
+        external_volumes = (SWAP_SIZE, gross) if index == 0 else (gross, SWAP_SIZE)
+        fees = (0, fee) if index == 0 else (fee, 0)
+        counts = (1, int(internal is not None), 1 + int(internal is not None))
+        internal_volumes = (0, 0)
+        flags = 4 | int(index == 0)
+        if internal:
+            amount_in, amount_out = internal
+            internal_volumes = (amount_out, amount_in) if index == 0 else (amount_in, amount_out)
+            self.check_market_record(receipt, before[8] + 1, 1 - index, *internal, 0, tick, 12 | int(index == 1))
+        self.check_market_record(receipt, before[8] + counts[2], index, SWAP_SIZE, gross, fees[0] | (fees[1] << 128),
+                                 tick, flags)
+        topic = _hash(MARKET_SWAP.encode())
+        sequences = [int(entry["topics"][2], 16) for entry in receipt["logs"]
+                     if entry["address"].lower() == self.diamond.lower()
+                     and [part.lower() for part in entry["topics"][:2]] == [topic, self.pool.lower()]]
+        require(sequences == list(range(before[8] + 1, before[8] + counts[2] + 1))
+                and tuple(new - old for new, old in zip(after[:9], before[:9]))
+                == (*external_volumes, *internal_volumes, *fees, *counts)
+                and after[11:] == (tick, 3000, flags, 0), "canonical venue market state and execution receipt disagree")
+
+    def check_market_record(self, receipt, sequence, index, amount_in, amount_out, fees, tick, flags):
+        amount0, amount1 = (-amount_in, amount_out) if index == 0 else (amount_out, -amount_in)
         packed = ((amount0 << 128) | (amount1 & (2**128 - 1))) % 2**256
-        tick = int(run.call(run.state_view, "getSlot0(bytes32)(uint160,int24,uint24,uint24)", self.pool)[1])
-        tape = _event(receipt, self.diamond, MARKET_SWAP, [self.pool, hex(after[8])], 5)
-        require([after[i] - market[i] for i in (0, 1, 4, 5, 6)] == [*deltas, *fee_deltas, 1]
-                and after[8] - market[8] == 1 + after[7] - market[7]
-                and tape == [packed, fee_deltas[0] | (fee_deltas[1] << 128), tick % 2**256, 3000, flags]
-                and after[11:] == (tick, 3000, flags, 0),
-                "canonical venue market state and execution receipt disagree")
+        require(_event(receipt, self.diamond, MARKET_SWAP, [self.pool, hex(sequence)], 5)
+                == [packed, fees, tick % 2**256, 3000, flags], "venue market record has incorrect execution amounts")
+
+    def normalize_reward(self):
+        weth = self.run.weth
+        self.permit(weth, self.router, self.trader, SWAP_SIZE)
+        self.send("reward-checkpoint", self.diamond, self.trader, "checkpointRewardAssets(address[])", [weth])
+        funded, indexed = self.view(FUNDED, weth), self.view(REWARD_BOOK, weth)[5]
+        pending, treasury = self.pending_weth(), self.view(TREASURY, weth)
+        received = self.swap("swap-normalized", self.updated_terms, weth)
+        require(received > 0 and self.view(FUNDED, weth) == funded + received
+                and self.view(REWARD_BOOK, weth)[5] == indexed + received
+                and 0 < self.pending_weth() - pending <= received
+                and self.view(TREASURY, weth) == treasury, "normalized reward is not funded and claimable as WETH")
 
     def handover(self, controller):
         configuration = "poolCreatorConfiguration(bytes32)(address,address,address)"
@@ -216,7 +284,8 @@ class Venue:
             require(_tuples(self.run.call(self.diamond, configuration, self.pool))
                     == _tuples((creator, pending, recipient)), "venue creator configuration mismatch")
 
-        credit = (self.creator_credit(), self.total_credit())
+        weth = self.run.weth
+        credit = (self.creator_credit(weth), self.total_credit(weth))
         self.send("recipient", self.diamond, self.creator,
                   "setCreatorRevenueRecipient(bytes32,address)", self.pool, self.trader)
         check_configuration(self.creator, ZERO, self.trader)
@@ -227,13 +296,13 @@ class Venue:
         check_configuration(self.successor, ZERO, self.successor)
         self.check(self.successor, controller, 2, INITIAL_TERMS)
         self.check_position()
-        require((self.creator_credit(), self.total_credit()) == credit, "venue creator liability changed on handover")
+        require((self.creator_credit(weth), self.total_credit(weth)) == credit, "venue creator liability changed on handover")
 
-        args = (self.pool, UPDATED_TERMS, 2, self.deadline, self.agreement)
+        args = (self.pool, self.updated_terms, 2, self.deadline, self.agreement)
         digest = self.view("permissionedTermsDigest" + TERMS + "(bytes32)", *args)
         self.run.govern("venue-terms", "applyPermissionedPoolTerms" + TERMS[:-1] + ",bytes)",
                         *args, _wallet("sign", 11, "--no-hash", digest))
-        self.check(self.successor, controller, 3, UPDATED_TERMS)
+        self.check(self.successor, controller, 3, self.updated_terms)
 
         replacement = self.create_controller(self.successor, "replacement-create")
         self.status(replacement, self.successor, True, "replacement-halt")
@@ -241,7 +310,7 @@ class Venue:
         digest = self.view("permissionedControllerReplacementDigest" + REPLACE + "(bytes32)", *args)
         self.run.govern("venue-controller-replace", "replacePermissionedPoolController" + REPLACE[:-1] + ",bytes)",
                         *args, _wallet("sign", 11, "--no-hash", digest))
-        self.check(self.successor, replacement, 4, UPDATED_TERMS)
+        self.check(self.successor, replacement, 4, self.updated_terms)
         self.permissions(replacement, self.successor, "replacement-permissions")
         self.status(replacement, self.successor, False, "replacement-activate")
         return replacement
@@ -254,7 +323,7 @@ class Venue:
         require(int(self.run.scalar(self.run.state_view, "getLiquidity(bytes32)(uint128)", self.pool)) == 0,
                 "permissioned pool liquidity remained after forced unwind")
         self.run.govern("venue-retire", "decommissionPermissionedPool(bytes32)", self.pool)
-        self.check(self.successor, controller, 4, UPDATED_TERMS, retired=True)
+        self.check(self.successor, controller, 4, self.updated_terms, retired=True)
         credit_signature = "creditOf(bytes32,address,address)(uint256)"
         for index, asset in enumerate(self.assets):
             indexed = [self.pool, self.lp, asset]
@@ -267,13 +336,32 @@ class Venue:
             require(self.balance(asset, self.lp) - before == credit
                     and int(self.run.scalar(self.claims, credit_signature, *indexed)) == 0,
                     "retired venue LP claim did not settle the exact owner credit")
-        credit, total = self.creator_credit(), self.total_credit()
-        before = self.balance(self.run.weth, self.successor)
-        self.send("creator-claim", self.diamond, self.trader, "claimCreatorRevenue(bytes32,address,address,uint256)",
-                  self.pool, self.run.weth, self.successor, credit)
-        require(credit > 0 and self.balance(self.run.weth, self.successor) - before == credit
-                and self.creator_credit() == 0 and self.total_credit() == total - credit,
-                "retired venue creator claim did not settle the successor's exact credit")
+        self.claim_revenue()
+
+    def claim_revenue(self):
+        weth, position = self.run.weth, self.run.legacy_position
+        pending = self.pending_weth()
+        before = self.balance(weth, self.lp)
+        receipt = self.send("staker-claim", self.diamond, self.lp,
+                            "claimRewards(uint256,address[],address,uint256[])", position, [weth], self.lp, [pending])
+        require(pending > 0 and self.balance(weth, self.lp) - before == pending and self.pending_weth() == 0
+                and _event(receipt, self.diamond, "RewardClaimed(uint256,address,address,uint256,uint256)",
+                           [hex(position), self.lp, weth], 2) == [pending, pending],
+                "legacy stake did not receive its exact claimable WETH")
+
+        treasury = self.view("treasury()(address)")
+        for index, asset in enumerate(self.assets):
+            credit, total = self.creator_credit(asset), self.total_credit(asset)
+            before = self.balance(asset, self.successor)
+            self.send(f"creator-claim-currency{index}", self.diamond, self.trader,
+                      "claimCreatorRevenue(bytes32,address,address,uint256)", self.pool, asset, self.successor, credit)
+            require(credit > 0 and self.balance(asset, self.successor) - before == credit
+                    and self.creator_credit(asset) == 0 and self.total_credit(asset) == total - credit,
+                    "retired venue creator claim did not settle the successor's exact credit")
+            accrued, before = self.view(TREASURY, asset), self.balance(asset, treasury)
+            self.send(f"treasury-claim-currency{index}", self.diamond, self.trader, "distributeTreasuryFees(address)", asset)
+            require(accrued > 0 and self.balance(asset, treasury) - before == accrued and self.view(TREASURY, asset) == 0,
+                    "retired venue treasury payout did not clear the aggregate accrual")
 
 
 def exercise(run):
@@ -285,7 +373,8 @@ def exercise(run):
     funding = 2 * SWAP_SIZE
     venue.send(None, run.statics, venue.lp, "transfer(address,uint256)", venue.trader, funding)
     venue.permit(run.statics, venue.router, venue.trader, funding)
-    venue.swap("swap-before", INITIAL_TERMS)
+    venue.swap("swap-before", INITIAL_TERMS, run.statics)
     replacement = venue.handover(controller)
-    venue.swap("swap-after", UPDATED_TERMS)
+    venue.swap("swap-after", venue.updated_terms, run.statics)
+    venue.normalize_reward()
     venue.exit(replacement)

@@ -26,8 +26,8 @@ def log(emitter, signature, indexed, values):
 class PermissionedLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.run = Mock()
-        self.run.diamond, self.run.alice, self.run.bob, self.run.statics, self.run.weth, self.run.state_view = (
-            map(address, range(1, 7))
+        self.run.diamond, self.run.alice, self.run.bob, self.run.statics, self.run.weth, self.run.state_view, self.run.pool_manager = (
+            map(address, (1, 2, 3, 5, 4, 6, 18))
         )
         self.hook, self.router, self.posm, self.quoter, self.claims, self.permit2 = map(address, range(7, 13))
         self.creator, self.successor, self.controller = map(address, range(13, 16))
@@ -35,14 +35,20 @@ class PermissionedLifecycleTests(unittest.TestCase):
         self.run.pool_id.return_value = self.pool
         self.run.deadline.return_value = 500
         self.run.call.return_value = [self.hook, self.router, self.posm, self.quoter, True]
-        self.run.scalar.side_effect = {
+        bindings = {
             (self.router, "permit2()(address)"): self.permit2,
             (self.posm, "permit2()(address)"): self.permit2,
             (self.posm, "positionClaims()(address)"): self.claims,
             (self.claims, "positionManager()(address)"): self.posm,
-        }.__getitem__
-        scalar = self.run.scalar.side_effect
-        self.run.scalar.side_effect = lambda *args: scalar(args)
+            (self.hook, "trustedPeriphery(address)(bool)", self.router): True,
+            (self.hook, "trustedPeriphery(address)(bool)", self.posm): True,
+            (self.run.diamond, "rewardRestricted(address)(bool)", self.run.statics): False,
+            (self.run.diamond, "rewardRestricted(address)(bool)", self.run.weth): False,
+        }
+        for contract in (self.router, self.posm, self.claims):
+            bindings[(contract, "poolManager()(address)")] = self.run.pool_manager
+            bindings[(contract, "permissionedHook()(address)")] = self.hook
+        self.run.scalar.side_effect = lambda *args: bindings[args]
         self.run.code.return_value = "0x1122"
 
     def lifecycle(self):
@@ -57,6 +63,7 @@ class PermissionedLifecycleTests(unittest.TestCase):
         lifecycle = self.lifecycle()
         self.assertEqual(lifecycle.claims, self.claims)
         self.assertEqual(lifecycle.permit2, self.permit2)
+        self.assertEqual(lifecycle.updated_terms[1], 2)
         self.assertNotIn(self.quoter, [entry.args[0] for entry in self.run.scalar.call_args_list])
         self.run.code.assert_any_call(venue.VENUE_FACTORY)
 
@@ -92,38 +99,84 @@ class PermissionedLifecycleTests(unittest.TestCase):
         self.assertEqual(args[2][6:9], (self.controller, venue.INITIAL_TERMS, 1))
         self.assertEqual(args[-1], "authorization")
 
-    def test_swap_checks_wallet_fee_liability_and_canonical_market(self):
-        lifecycle = self.lifecycle()
+    def swap_fixture(self, lifecycle, normalized):
         size, gross = venue.SWAP_SIZE, 90 * 10**15
         fee = gross * 60 // 10_000
-        creator_fee = fee * 8000 // 10_000
-        trader = self.run.bob
+        creator, staker = fee * 8000 // 10_000, fee * 1000 // 10_000
+        treasury = fee - creator - staker
+        weth, statics = self.run.weth, self.run.statics
+        output = statics if normalized else weth
+        input_token = weth if normalized else statics
+        external = (size, gross) if normalized else (gross, size)
+        flags = 5 if normalized else 4
         tick = -60
-        packed = (-size << 128) | gross
-        topics = [self.pool, word(int(self.run.weth, 16))]
-        logs = [
-            log(self.hook, venue.VENUE_FEE, topics, [gross, fee, creator_fee, fee - creator_fee, 0, 0]),
-            log(self.run.diamond, venue.MARKET_SWAP, [self.pool, word(1)], [packed, fee << 128, tick, 3000, 5]),
-        ]
-        initial = ["0"] * 15
-        after = list(map(str, [size, gross, 0, 0, 0, fee, 1, 0, 1, 0, 10, tick, 3000, 5, 0]))
-        for observed, message in ((after, None), ([*after[:8], "2", *after[9:]], "expected one"),
-                                  ([*after[:4], "1", *after[5:]], "canonical venue market")):
-            with self.subTest(market=observed):
-                reads = [str(size), "0", initial, "0", "4", "0", str(gross - fee),
-                         str(creator_fee), str(creator_fee + 4), observed]
+        packed = (-size << 128) | gross if normalized else (gross << 128) | (-size % 2**128)
+        fees = (0, fee) if normalized else (fee, 0)
+        normalized_out = staker - 100
+        internal = (normalized_out, staker) if normalized else (0, 0)
+        sequence = 2 if normalized else 1
+        logs = [log(self.hook, venue.VENUE_FEE, [self.pool, word(int(output, 16))],
+                    [gross, fee, creator, treasury, 0 if normalized else staker, 0])]
+        if normalized:
+            logs += [
+                log(self.hook, venue.NORMALIZED, [self.pool, word(int(statics, 16)), word(int(weth, 16))],
+                    [staker, normalized_out]),
+                log(self.run.diamond, venue.MARKET_SWAP, [self.pool, word(1)],
+                    [(normalized_out << 128) | (-staker % 2**128), 0, tick, 3000, 12]),
+            ]
+        logs.append(log(self.run.diamond, venue.MARKET_SWAP, [self.pool, word(sequence)],
+                        [packed, fees[0] | (fees[1] << 128), tick, 3000, flags]))
+        after = list(map(str, [*external, *internal, *fees, 1, int(normalized), sequence, 0, 10, tick, 3000, flags, 0]))
+        reads = [str(size), "0", ["0"] * 15, "0", "4", "7", "0", str(gross - fee),
+                 str(creator), str(creator + 4), str(treasury + 7), after]
+        self.run.call.return_value = [str(venue.Q96), str(tick), "0", "3000"]
+        return input_token, normalized_out if normalized else 0, logs, reads
+
+    def test_swap_checks_wallet_fee_liability_and_canonical_market(self):
+        lifecycle = self.lifecycle()
+        for normalized in (False, True):
+            with self.subTest(normalized=normalized):
+                input_token, received, logs, reads = self.swap_fixture(lifecycle, normalized)
                 self.run.scalar.side_effect = reads
-                self.run.call.return_value = [str(venue.Q96), str(tick), "0", "3000"]
                 self.run.send.return_value = {"logs": logs}
                 with patch.object(venue, "data", side_effect=lambda signature, *args: (signature, *args)):
-                    if message is None:
-                        lifecycle.swap("swap-after", venue.UPDATED_TERMS)
-                    else:
-                        with self.assertRaisesRegex(ValueError, message):
-                            lifecycle.swap("swap-after", venue.UPDATED_TERMS)
+                    self.assertEqual(lifecycle.swap("swap-after", lifecycle.updated_terms, input_token), received)
                 self.run.send.assert_called_with(
                     "venue-swap-after", self.router,
-                    (venue.SWAP, (lifecycle.key, True, size, 1, "0x"), 500), sender=trader)
+                    (venue.SWAP, (lifecycle.key, normalized, venue.SWAP_SIZE, 1, "0x"), 500), sender=self.run.bob)
+
+    def test_normalized_swap_rejects_incorrect_market_totals_and_order(self):
+        lifecycle = self.lifecycle()
+        input_token, _, logs, reads = self.swap_fixture(lifecycle, True)
+        volume_drift = [*reads[-1][:2], "0", *reads[-1][3:]]
+        for statements, market in ((logs, volume_drift), ([*logs[:2], logs[3], logs[2]], reads[-1])):
+            with self.subTest(statements=statements):
+                self.run.scalar.side_effect = [*reads[:-1], market]
+                self.run.send.return_value = {"logs": statements}
+                with (
+                    patch.object(venue, "data", side_effect=lambda signature, *args: (signature, *args)),
+                    self.assertRaisesRegex(ValueError, "canonical venue market"),
+                ):
+                    lifecycle.swap("swap-normalized", lifecycle.updated_terms, input_token)
+
+    def test_normalized_swap_requires_increased_funded_and_claimable_weth(self):
+        lifecycle = self.lifecycle()
+        initial = (50, [0] * 5 + [20], 8)
+        settled = (57, [0] * 5 + [27], 8)
+        for claimable in (10, 11):
+            with (
+                self.subTest(claimable=claimable),
+                patch.object(lifecycle, "permit"),
+                patch.object(lifecycle, "send"),
+                patch.object(lifecycle, "view", side_effect=[*initial, *settled]),
+                patch.object(lifecycle, "pending_weth", side_effect=[10, claimable]),
+                patch.object(lifecycle, "swap", return_value=7),
+            ):
+                if claimable == 10:
+                    with self.assertRaisesRegex(ValueError, "funded and claimable"):
+                        lifecycle.normalize_reward()
+                else:
+                    lifecycle.normalize_reward()
 
     def test_exercise_preserves_order_and_one_pool(self):
         lifecycle = Mock(creator=self.creator, trader=self.run.bob, lp=self.run.alice)
@@ -137,8 +190,9 @@ class PermissionedLifecycleTests(unittest.TestCase):
             call.send(None, self.run.statics, self.run.alice, "transfer(address,uint256)",
                       self.run.bob, 2 * venue.SWAP_SIZE),
             call.permit(self.run.statics, lifecycle.router, self.run.bob, 2 * venue.SWAP_SIZE),
-            call.swap("swap-before", venue.INITIAL_TERMS), call.handover(self.controller),
-            call.swap("swap-after", venue.UPDATED_TERMS), call.exit(replacement),
+            call.swap("swap-before", venue.INITIAL_TERMS, self.run.statics), call.handover(self.controller),
+            call.swap("swap-after", lifecycle.updated_terms, self.run.statics), call.normalize_reward(),
+            call.exit(replacement),
         ])
 
 
