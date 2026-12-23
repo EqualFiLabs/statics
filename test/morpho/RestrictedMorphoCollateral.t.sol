@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -229,7 +230,7 @@ contract RestrictedMorphoCollateralTest is CanonicalPoolTestBase {
         uint256[] memory quote = baskets.quoteMint(collateralBasket, 3 ether);
         _fundAndApprove(alice, quote[0], quote[1]);
         vm.prank(alice);
-        baskets.mint(collateralBasket, 3 ether, alice, quote);
+        baskets.mint(collateralBasket, 3 ether, alice, LibPackedAmounts.pack(quote));
     }
 
     function _swapRewards(address asset) private {
@@ -256,7 +257,7 @@ contract RestrictedMorphoCollateralTest is CanonicalPoolTestBase {
         uint256[] memory quote = baskets.quoteMint(collateralBasket, 1 ether);
         _fundAndApprove(alice, quote[0], quote[1]);
         vm.prank(alice);
-        baskets.mint(collateralBasket, 1 ether, account, quote);
+        baskets.mint(collateralBasket, 1 ether, account, LibPackedAmounts.pack(quote));
         vm.prank(account);
         vm.expectRevert();
         IERC20(collateralToken).transfer(bob, 1 ether);
@@ -276,7 +277,7 @@ contract RestrictedMorphoCollateralTest is CanonicalPoolTestBase {
         uint256[] memory quote = baskets.quoteMint(collateralBasket, 3 ether);
         _fundAndApprove(alice, quote[0], quote[1]);
         vm.prank(alice);
-        baskets.mint(collateralBasket, 3 ether, account, quote);
+        baskets.mint(collateralBasket, 3 ether, account, LibPackedAmounts.pack(quote));
         uint256 diamondBefore = IERC20(collateralToken).balanceOf(address(diamond));
 
         vm.prank(alice);

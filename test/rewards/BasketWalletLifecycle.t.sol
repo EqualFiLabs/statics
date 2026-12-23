@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
@@ -121,7 +122,7 @@ contract BasketWalletLifecycleTest is CanonicalPoolTestBase {
         }
 
         vm.prank(account);
-        uint256[] memory received = baskets.mint(f.id, shares, account, quote);
+        uint256[] memory received = baskets.mint(f.id, shares, account, LibPackedAmounts.pack(quote));
         for (uint256 i; i < f.assets.length; ++i) {
             AssetState memory afterMint = _assetState(f, f.assets[i], account);
             uint256 principal = (i + 1) * shares;
@@ -215,7 +216,7 @@ contract BasketWalletLifecycleTest is CanonicalPoolTestBase {
         }
 
         vm.prank(bob);
-        uint256[] memory received = baskets.redeem(f.id, shares, bob, minimums);
+        uint256[] memory received = baskets.redeem(f.id, shares, bob, LibPackedAmounts.pack(minimums));
         for (uint256 i; i < f.assets.length; ++i) {
             _assertRedeemedAsset(f, i, shares, received[i], before[i], earned[i]);
         }

@@ -16,11 +16,11 @@ import {LibBasket} from "../libraries/LibBasket.sol";
 import {LibBasketHolderRewards} from "../libraries/LibBasketHolderRewards.sol";
 import {LibCustody} from "../libraries/LibCustody.sol";
 import {LibGovernance} from "../libraries/LibGovernance.sol";
+import {LibPackedAmounts} from "../libraries/LibPackedAmounts.sol";
 
 contract BasketRedemptionFacet is ReentrancyGuard {
     error InvalidReceiver();
     error InvalidShares();
-    error InvalidAmountsLength();
     error MinimumOutputNotMet(address asset, uint256 actual, uint256 minimum);
     error ActionPaused(uint256 action);
     error InsufficientVaultBalance(address asset, uint256 required, uint256 available);
@@ -36,27 +36,27 @@ contract BasketRedemptionFacet is ReentrancyGuard {
         uint256[] backing;
     }
 
-    function redeem(uint256 basketId, uint256 shares, address receiver, uint256[] calldata minAmountsOut)
+    function redeem(uint256 basketId, uint256 shares, address receiver, bytes calldata packedMinAmountsOut)
         external
         nonReentrant
         returns (uint256[] memory amountsOut)
     {
-        return _redeem(basketId, shares, receiver, minAmountsOut, false);
+        return _redeem(basketId, shares, receiver, packedMinAmountsOut, false);
     }
 
-    function redeemImpaired(uint256 basketId, uint256 shares, address receiver, uint256[] calldata minAmountsOut)
+    function redeemImpaired(uint256 basketId, uint256 shares, address receiver, bytes calldata packedMinAmountsOut)
         external
         nonReentrant
         returns (uint256[] memory amountsOut)
     {
-        return _redeem(basketId, shares, receiver, minAmountsOut, true);
+        return _redeem(basketId, shares, receiver, packedMinAmountsOut, true);
     }
 
     function _redeem(
         uint256 basketId,
         uint256 shares,
         address receiver,
-        uint256[] calldata minAmountsOut,
+        bytes calldata packedMinAmountsOut,
         bool impaired
     ) private returns (uint256[] memory amountsOut) {
         if (shares == 0) revert InvalidShares();
@@ -68,7 +68,7 @@ contract BasketRedemptionFacet is ReentrancyGuard {
         if (configured.status != IStaticsBasket.BasketStatus.ExitOnly) {
             _enforceNotPaused(LibGovernance.PAUSE_REDEEM);
         }
-        if (minAmountsOut.length != configured.assets.length) revert InvalidAmountsLength();
+        uint256[] memory minAmountsOut = LibPackedAmounts.decode(packedMinAmountsOut, configured.assets.length);
         uint256 supply = IERC20(configured.token).totalSupply();
         if (shares > IERC20(configured.token).balanceOf(msg.sender)) revert InvalidShares();
         RedeemQuote memory quoted = _quoteRedeem(bs, configured, basketId, shares, supply, true);
@@ -107,7 +107,7 @@ contract BasketRedemptionFacet is ReentrancyGuard {
         LibBasket.BasketStorage storage bs,
         LibBasket.Basket storage configured,
         RedeemSettlement memory settlement,
-        uint256[] calldata minAmountsOut,
+        uint256[] memory minAmountsOut,
         RedeemQuote memory quoted
     ) private {
         uint256 length = configured.assets.length;

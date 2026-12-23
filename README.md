@@ -984,6 +984,8 @@ uint256 positionId = globalRewards.createAndStake{value: creationFee}(
 
 **Mint and redeem a static basket**
 
+Use the Solidity encoder for the Diamond’s [packed amount inputs](./docs/integration.md#packed-basket-amounts).
+
 ```solidity
 uint256 shares = 10e18;
 uint256[] memory maximumAmountsIn = basket.quoteMint(basketId, shares);
@@ -992,10 +994,10 @@ for (uint256 i; i < assets.length; ++i) {
     IERC20(assets[i]).approve(staticsDiamond, maximumAmountsIn[i]);
 }
 
-basket.mint(basketId, shares, msg.sender, maximumAmountsIn);
+basket.mint(basketId, shares, msg.sender, LibPackedAmounts.pack(maximumAmountsIn));
 
 uint256[] memory minimumAmountsOut = basket.quoteRedeem(basketId, shares);
-basket.redeem(basketId, shares, msg.sender, minimumAmountsOut);
+basket.redeem(basketId, shares, msg.sender, LibPackedAmounts.pack(minimumAmountsOut));
 ```
 
 **Check and claim wallet holder rewards**

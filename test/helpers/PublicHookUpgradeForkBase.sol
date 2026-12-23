@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -461,9 +462,9 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
         _fundAndApprove(alice, 10 ether, 30 ether);
         uint256[] memory amounts = baskets.quoteMint(id, 1 ether);
         vm.prank(alice);
-        baskets.mint(id, 1 ether, alice, amounts);
+        baskets.mint(id, 1 ether, alice, LibPackedAmounts.pack(amounts));
         vm.prank(alice);
-        baskets.redeem(id, 0.1 ether, alice, new uint256[](2));
+        baskets.redeem(id, 0.1 ether, alice, LibPackedAmounts.zeros(2));
         assertGe(IERC20(token).balanceOf(DIAMOND), custody.globalReservedByToken(token));
     }
 

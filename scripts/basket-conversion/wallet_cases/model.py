@@ -9,6 +9,7 @@ from functools import lru_cache
 import execution as e
 from eth_abi import decode, encode
 from eth_utils import keccak
+from packed_amounts import pack_amounts
 
 U = 10**18
 DAY = 86400
@@ -451,7 +452,7 @@ class WalletModel:
             name,
             u,
             self.core,
-            cd(name + "(uint256,uint256,address,uint256[])", 0, size, u, tuple(vals)),
+            cd(name + "(uint256,uint256,address,bytes)", 0, size, u, pack_amounts(vals)),
             err=err,
             at=at,
         )
@@ -523,7 +524,7 @@ class WalletModel:
         )[1]
         if bad:
             pay = (*pay[:-1], pay[-1] - 1)
-        self.send("extend", u, self.core, cd("extend(uint256,uint256[])", i, pay), err, at=at)
+        self.send("extend", u, self.core, cd("extend(uint256,bytes)", i, pack_amounts(pay)), err, at=at)
 
     def recover(self, i, u, err=None, at=None):
         prev = self.state

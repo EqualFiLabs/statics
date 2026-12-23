@@ -312,9 +312,9 @@ of the requested action.
 
 1. Call `quoteMint(basketId, shares)` and approve each constituent for at least
    its quoted amount.
-2. Call `mint` with aligned `maxAmountsIn`. The protocol measures actual
+2. Pack the maximum amounts and call `mint`. The protocol measures actual
    receipts and requires enough backing and fee for every asset.
-3. Call `quoteRedeem`, then `redeem` with aligned `minAmountsOut`. The minimums
+3. Call `quoteRedeem`, pack the minimum amounts, and call `redeem`. The minimums
    apply to the receiver's observed increases.
 4. No constituent approval is needed for redemption; the Diamond burns the
    caller's BasketTokens through the token's protocol authority.
@@ -325,6 +325,34 @@ Governance sets the holder share with
 `setBasketMintRedemptionStakerShareBps(basketId, shareBps)` for later accruals.
 It defaults to 10,000 bps. Treasury receives the remainder and the full fee
 when the basket has no eligible shares or the constituent is reward restricted.
+
+### Packed basket amounts
+
+The Diamond accepts packed `bytes` on `mint(uint256,uint256,address,bytes)`,
+`redeem(uint256,uint256,address,bytes)`, `redeemImpaired(uint256,uint256,address,bytes)`,
+and `extend(uint256,bytes)`. The quote and settlement return values use
+`uint256[]`. Basket creation and internal launch inputs still use arrays.
+
+Pack every raw amount in the order of `basket(basketId).assets`. Use one width
+byte from 1 through 32, followed by each amount as an unsigned big-endian
+integer of that same width. Choose the smallest width that fits the largest
+amount. Left-pad individual amounts with zero bytes to fill the common width.
+An all-zero vector uses width 1. The payload must contain exactly
+`1 + width * constituentCount` bytes for the basket's 1 to 16 constituents.
+Malformed lengths, widths, and nonminimal encodings revert with
+`InvalidPackedAmounts()`.
+
+| Amounts in constituent order | Packed bytes |
+| --- | --- |
+| `[0, 0]` | `0x010000` |
+| `[255, 0, 1]` | `0x01ff0001` |
+| `[255, 0, 256]` | `0x0200ff00000100` |
+
+Solidity callers can use `LibPackedAmounts.pack(amounts)`. Encode the payload as
+the ABI `bytes` argument of the selected method.
+A mint with sixteen amounts of `10**18` uses 324 bytes of calldata, versus 676
+with an array. When the vector uses width 32, the width byte rounds the payload up by one
+ABI word, bringing the sixteen-constituent mint to 708 bytes.
 
 ## Basket holder rewards
 
@@ -441,9 +469,10 @@ wallet and keeps its existing holder-reward eligibility.
 For a healthy basket, any payer can approve the stored principal vector and call
 `repay(loanId)` to unlock that tranche in the borrower's wallet. The impaired
 constituent repayment rules are documented in the [Basket Impairment ADR](adr/basket-impairment.md).
-`quoteExtension` returns fees derived from stored principal. `extend` accepts a
-gross input vector; every measured receipt must meet its quote and the complete
-receipt routes through global Statics-staker fees. Extension changes neither
+`quoteExtension` returns fees derived from stored principal. Approve each asset
+for its gross payment and pass the [packed amounts](#packed-basket-amounts) to
+`extend`. Every measured receipt must meet its quote and the complete receipt
+routes through global Statics-staker fees. Extension changes neither
 principal nor collateral. `recover` is permissionless after maturity plus one
 hour and removes only the expired tranche.
 

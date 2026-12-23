@@ -4,9 +4,13 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 from chain_gas_policy import transaction_limit, validate as validate_gas_policy
 from execution_evidence import view_block, append, calls, capture, local_rpc, require, save, validate_cases
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from packed_amounts import pack_amounts_hex
 
 ZERO = "0x" + "00" * 20
 MAX = 2**256 - 1
