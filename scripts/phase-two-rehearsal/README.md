@@ -1,23 +1,88 @@
 # Phase 2 Cast/Anvil rehearsal
 
-Run `scripts/phase-two-rehearsal/run-all.sh` from the repository checkout. The
-runner loads the canonical private RPC configuration, forks the exact historical
-pre-upgrade block pinned by `test/fixtures/immutable-hooks-phase-one.json`, and
-writes timestamped artifacts under `artifacts/phase-two-rehearsal`. It sends
-transactions only to a loopback Anvil process. It does not reuse or overwrite
-Phase 1 artifacts.
+Use `scripts/phase-two-rehearsal/run-all.sh [new-evidence-directory]` from a
+clean, committed checkout with submodules. Install the Python dependencies
+listed in the [project README](../../README.md#phase-2-fork-rehearsal).
+The default output is a new directory under `.tooling/basket-conversion`.
+Use an unused directory there if supplying a destination. The runner also
+requires the pinned Foundry toolchain, tmux, jq, bc and the canonical private
+archive RPC configuration. Only reads go to the upstream RPC.
 
-The run first funds ordinary local actors with real Genesis STATICS and WETH,
+The runner reads the latest Robinhood mainnet block once, records the number
+and hash in `fork.json`, and starts one local Anvil at that block. It verifies
+chain 4663 and the exact block hash upstream and locally. For a replay, supply
+both values from an earlier run and use a new evidence directory.
+
+```sh
+STATICS_REHEARSAL_FORK_BLOCK=$(jq -er .forkBlock "$previous/fork.json") \
+STATICS_REHEARSAL_FORK_HASH=$(jq -er .forkBlockHash "$previous/fork.json") \
+scripts/phase-two-rehearsal/run-all.sh
+```
+
+Foundry deploys candidate components on the fork. Cast handles setup transfers,
+reads and ABI encoding. The Python drivers submit transactions with
+`eth_sendTransaction` to local Anvil and check mined receipts and traces.
+The existing Safe executes the upgrade on the deployed Diamond. The rollback
+case first checks that a rejected batch preserves state. Only the clean retry
+installs the combined cut. There is no replacement Diamond.
+
+The first post-upgrade lifecycle compares a WETH/STATICS General V2 pool quote
+with the paid creation and initialized pool. A holder stakes STATICS, allocates
+gauge weight and provides managed liquidity. Swaps accrue fees before an
+approved operator transfers the funded PositionNFT. The runner checks both
+owners' balances and portfolio pages, approval clearance, active legs, reward
+previews, LP custody and creator authority across the transfer. The PositionNFT
+represents staked STATICS and managed liquidity. BasketToken holder rewards
+continue to use wallet balances.
+
+The guardian and Safe exercise pause, quarantine and recovery controls while
+the position is live. The new owner collects native LP fees, adds and removes
+liquidity, exits and claims. The runner compares the LP receipts against wallet
+movements and checks creator and Treasury distributions, pool retirement and
+fee and gauge custody against the pre-existing books. After the Safe changes
+configuration, the new owner uses an empty position to enroll in rewards and
+stake. The runner checks that opting out and withdrawing during a reward
+restriction returns the principal and preserves existing liabilities.
+
+One snapshot isolates this sequence, including its time advances and governance
+changes. The receipt journal survives restoration. Qualification requires
+ordered successful lifecycle receipts after the same post-upgrade checkpoint
+used by the wallet cases.
+
+The wallet cases branch from the mined post-upgrade state before the first
+ordinary basket launch. Each branch must restore its starting block. They
+create baskets and fund accounts through transactions, including two controlled
+constituent tokens for transfer and payout behavior. On explicit replay at block 88,780,151 the
+wallet setup adds liquidity to the existing QQQ pool using fork-local transfers
+and a PoolManager deposit. The recorded opening depth and added amount keep this
+scenario distinguishable from trading at the unmodified historical depth.
+
+Foundry reads the same post-cut local block for the conversion strategy tests
+and matrix setup. The supplementary receipt matrix imports Foundry fixture
+state for individual scenarios and rejects changes to deployed code. The
+wallet walks, combined cut and main pool lifecycle use transaction setup.
+Local snapshot restores isolate cases without starting another Anvil or
+repeating the upgrade. The gate requires the conversion and wallet evidence
+to agree on the post-upgrade block number and hash. The release has one
+`combined-contracts.json` inventory and a single `rehearsal` entry in
+`manifest.json`. Only the final manifest indicates that the entire run passed.
+
+The combined cut setup funds ordinary local actors with real Genesis STATICS and WETH,
 deploys Phase 2 candidates with the release compiler profile, and checks their
-runtime and the basket-token creation code embedded in the factory. It then executes the reviewed Safe upgrade payload,
+runtime and the basket-token creation code embedded in the factory. It then
+executes the combined Safe upgrade with 51 facets and 359 selectors,
 creates General pools on the new General V2 hook and baskets on the Basket
 hook, tests the shared distributor registry and settlement boundaries, and
 checks legacy and new accounting. The candidate export records `generalHook`
 for V1 and `generalHookV2` for the new deployment. The rehearsal verifies the
 pinned V1 runtime and preserves the legacy PoolKeys and managed LP legs. It also
 creates a V2 pool using an existing V1 pool's trading parameters and checks that
-both PoolIds retain their respective hook bindings. A separate later-activation
-branch exercises pinned upstream Morpho and is reverted before Phase 2
+both PoolIds retain their respective hook bindings. The late rollback compares
+Diamond state and the V1, V2 and Basket fee policies, registrations and claim
+books before the clean retry. Mixed-source funding reconciles the V1 and V2
+native claims and Basket WETH claims against the same WETH book. A first bounded
+conversion buy and sell checks the unseeded conversion market on that Diamond.
+A separate later-activation branch exercises pinned upstream Morpho and is reverted before Phase 2
 retirement.
 
 The pinned run also creates a maximum 16-asset basket without POL or a seed,
@@ -70,9 +135,41 @@ mandatory case passes. `case-evidence.jsonl` ties each named case to its receipt
 transaction, trace, and block; `case-requirements.json` records exact expected
 calldata and error data. Failed runs retain their artifacts for diagnosis. Run
 `python3 -m unittest discover -s test/rehearsal -v` for the offline corruption
-tests. The pre-deployment `scripts/public-hooks/release.py` gate repeats this
-rehearsal on a clean committed candidate and compares deployed roots to its
-frozen compiler artifacts.
+tests. The gate compares the selector inventory against the frozen compiler
+artifacts and binds wallet evidence to the cut transaction, the last
+setup block and the original Diamond. The wallet cases have no standalone runner.
+
+### Selector coverage
+
+The format 3 release manifest binds `selector-coverage.json` to the commit,
+fork block and hash, original Diamond, successful cut and wallet checkpoint.
+Production preflight checks the digest, totals and installed selector map.
+The report includes every installed signature with its facet, address, ABI
+mutability and whether it existed before the cut. Coverage is a measurement.
+Unobserved methods remain visible while lifecycle coverage is being extended.
+
+Each selector keeps one example per source and outcome. For a transaction,
+follow the file, block hash, transaction hash and call path. For a standalone
+read, follow the journal line and block hash. Conversion paths are relative
+to the release directory. Other paths are relative to the rehearsal run.
+Wallet cases retain the first successful Diamond read per selector per case
+and the full mined transaction traces before restoring their snapshots.
+
+- `primarySuccessful` covers main lifecycle and wallet calls after the cut.
+- `successful` also includes the supplementary conversion receipt matrix and
+  the temporary Morpho branch. Only selectors in the Phase 2 inventory qualify.
+- A mined external call must dispatch to the installed facet. A nested call
+  counts once. The delegatecall is evidence of dispatch. A child rolled back
+  by a parent cannot count as a success or as an independent rejection.
+- `reverted` counts selectors with observed EVM errors. Mandatory rejection
+  cases separately require their expected error and rollback checks.
+- `revertOnly`, `successful` and `unobserved` partition the inventory.
+  Installation activity stays separate. Only view and pure methods receive
+  coverage from standalone calls.
+
+Foundry strategy results retain a representative execution trace per passing
+test, including one representative trace for the fuzz test. These simulations
+do not contribute to mined coverage.
 
 Run the real-PoolManager stateful settlement hammer separately:
 
@@ -90,8 +187,8 @@ unable to move tokens.
 ## Current-head production preflight
 
 After the production candidates exist and before the Safe executes the upgrade,
-run `scripts/phase-two-rehearsal/run-production-preflight.sh`. This is deliberately
-separate from the historical pinned gate. It captures the then-current production
+run `scripts/phase-two-rehearsal/run-production-preflight.sh`. This deployment-specific
+check is separate from release qualification. It captures the then-current production
 block and forks that exact hash, validates every candidate deployment transaction
 and runtime against a frozen release, executes the exact Safe cut, then
 executes the reviewed production General-pool and basket smoke payloads. All writes
@@ -198,10 +295,10 @@ Safe JSON, and smoke calldata have been reviewed. Its presence alone is not
 current-head evidence; only a passing `summary.json` tied to the captured block
 hash and input digests is evidence.
 
-The production preflight also requires the conversion hook, zap, router and facet
-as frozen deployment roles. Use the combined cut from
-`PrepareStaticsPublicHookUpgrade.buildCombined` for production. The basket-only
-rehearsal remains a narrower regression gate.
+The production preflight requires the conversion hook, zap, router and facet
+as frozen deployment roles and consumes all three checked combined selector
+inventories. Use the cut from `PrepareStaticsPublicHookUpgrade.buildCombined`.
+The standalone basket-only Forge simulation remains a separate regression.
 
 Add a `conversion` object to the reviewed smoke JSON. It contains `buyer`,
 `quote`, `basketToken`, `basketId`, `poolId`, `shares`, `deadline`, two Safe
