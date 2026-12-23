@@ -1,0 +1,129 @@
+"""Exercise the deployed Safe's governance and configuration paths."""
+
+from execution_evidence import require
+from phase_two_runtime import POOL, data
+
+GUARDIAN = "guardian()(address)"
+PAUSED_ACTIONS = "pausedActions()(uint256)"
+SWAPS_PAUSED = "protocolSwapsPaused()(bool)"
+QUARANTINED = "isProtocolPoolQuarantined(bytes32)(bool)"
+SWAPS_BLOCKED = "protocolPoolSwapsBlocked(bytes32)(bool)"
+GAUGE_RESERVE = (
+    "gaugeReserve()((bool,uint16,uint16,uint40,uint40,uint40,uint40,uint40,uint40,uint64,uint40,"
+    "uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256))"
+)
+PAUSE_ACTIONS = (("liquidity", 1 << 5), ("treasury", 1 << 6), ("stake", 1 << 7))
+SETTINGS = (
+    ("position-fee", "setPositionCreationFee(uint256)", "positionCreationFee()(uint256)", 2 * 10**15, 3 * 10**15),
+    ("non-swap-share", "setNonSwapStakerShareBps(uint16)", "nonSwapStakerShareBps()(uint16)", 6000, 6001),
+    ("pol-fee", "setProtocolPolActivationFee(uint256)", "protocolPolActivationFee()(uint256)", 2 * 10**17, 3 * 10**17),
+    ("gauge-duration", "setGaugeRewardDuration(uint40)", "gaugeRewardDuration()(uint40)", 8 * 86400, 9 * 86400),
+    ("gauge-cooldown", "setGaugeAllocationCooldown(uint40)", "gaugeAllocationCooldown()(uint40)", 7200, 3600),
+)
+MANDATORY = {
+    "config-guardian", "config-guardian-restore", "config-swap-pause", "config-swap-resume",
+    "config-pool-quarantine", "config-pool-release", "config-maintenance", "config-treasury", "config-gauge-release",
+    *(f"config-{verb}-{action}" for action, _ in PAUSE_ACTIONS for verb in ("pause", "resume")),
+    *(f"config-{name}" for name, *_ in SETTINGS),
+}
+
+
+def _expect_swaps(run, pool_id, paused, quarantined):
+    diamond = run.diamond
+    require(run.scalar(diamond, SWAPS_PAUSED) is paused, "global swap pause readback mismatch")
+    require(run.scalar(diamond, QUARANTINED, pool_id) is quarantined, "pool quarantine readback mismatch")
+    require(run.scalar(diamond, SWAPS_BLOCKED, pool_id) is (paused or quarantined),
+            "pool swap availability readback mismatch")
+
+
+def controls(run, pool_id):
+    """Exercise the guardian and Safe while the owned General V2 position is active."""
+    diamond = run.diamond
+    registered_id, key, kind, decommissioned, *_ = run.scalar(diamond, POOL, pool_id)
+    require(registered_id.lower() == pool_id.lower() and int(kind) == 2 and not decommissioned
+            and {asset.lower() for asset in key[:2]} == {run.weth.lower(), run.statics.lower()}
+            and key[4].lower() == run.candidate["generalHookV2"].lower(),
+            "governance controls need the active WETH/STATICS General V2 pool")
+    require(int(run.scalar(run.state_view, "getLiquidity(bytes32)(uint128)", pool_id)) > 0,
+            "governance controls need live pool liquidity")
+    _expect_swaps(run, pool_id, paused=False, quarantined=False)
+
+    baseline = int(run.scalar(diamond, PAUSED_ACTIONS))
+    require(all(baseline & mask == 0 for _, mask in PAUSE_ACTIONS),
+            "governance controls need liquidity, treasury and stake actions available")
+    previous_guardian = run.scalar(diamond, GUARDIAN)
+    guardian = next(actor for actor in (run.executor, run.alice, run.bob)
+                    if actor.lower() not in (previous_guardian.lower(), run.owner.lower()))
+    run.govern("config-guardian", "setGuardian(address)", guardian)
+    require(run.scalar(diamond, GUARDIAN).lower() == guardian.lower(), "guardian update missing")
+
+    for action, mask in PAUSE_ACTIONS:
+        run.send(f"config-pause-{action}", diamond, data("pause(uint256)", mask), sender=guardian)
+        require(run.scalar(diamond, "isPaused(uint256)(bool)", mask) is True
+                and int(run.scalar(diamond, PAUSED_ACTIONS)) == baseline | mask,
+                f"{action} action pause readback mismatch")
+        run.govern(f"config-resume-{action}", "unpause(uint256)", mask)
+        require(run.scalar(diamond, "isPaused(uint256)(bool)", mask) is False
+                and int(run.scalar(diamond, PAUSED_ACTIONS)) == baseline,
+                f"{action} action pause remains set")
+
+    run.send("config-pool-quarantine", diamond, data("quarantineProtocolPool(bytes32)", pool_id), sender=guardian)
+    _expect_swaps(run, pool_id, paused=False, quarantined=True)
+    run.govern("config-pool-release", "releaseProtocolPoolQuarantine(bytes32)", pool_id)
+    _expect_swaps(run, pool_id, paused=False, quarantined=False)
+
+    run.send("config-swap-pause", diamond, data("pauseProtocolSwaps()"), sender=guardian)
+    _expect_swaps(run, pool_id, paused=True, quarantined=False)
+    run.govern("config-swap-resume", "unpauseProtocolSwaps()")
+    _expect_swaps(run, pool_id, paused=False, quarantined=False)
+
+    run.govern("config-guardian-restore", "setGuardian(address)", previous_guardian)
+    require(run.scalar(diamond, GUARDIAN).lower() == previous_guardian.lower(), "guardian restore missing")
+
+
+def configure(run):
+    """Verify setter readbacks after settlement, before the wrapper restores the fork."""
+    diamond = run.diamond
+    for name, setter, getter, preferred, alternative in SETTINGS:
+        updated = alternative if int(run.scalar(diamond, getter)) == preferred else preferred
+        run.govern(f"config-{name}", setter, updated)
+        require(int(run.scalar(diamond, getter)) == updated, f"{name} configuration readback mismatch")
+
+    maintenance = "protocolPoolMaintenanceConfig()((uint16))"
+    tip = 751 if int(run.scalar(diamond, maintenance)[0]) == 750 else 750
+    run.govern("config-maintenance", "setProtocolPoolMaintenanceConfig((uint16))", (tip,))
+    require(int(run.scalar(diamond, maintenance)[0]) == tip, "maintenance tip readback mismatch")
+
+    previous_treasury = run.scalar(diamond, "treasury()(address)")
+    treasury = run.bob if previous_treasury.lower() == run.alice.lower() else run.alice
+    run.govern("config-treasury", "setTreasury(address)", treasury)
+    require(run.scalar(diamond, "treasury()(address)").lower() == treasury.lower(), "treasury update missing")
+
+    reward_limit = "maxRewardAssetsPerPosition()(uint256)"
+    current_limit = int(run.scalar(diamond, reward_limit))
+    hard_limit = int(run.scalar(diamond, "hardMaxRewardAssetsPerPosition()(uint256)"))
+    require(current_limit <= hard_limit, "position reward asset limit exceeds its hard cap")
+    if current_limit < hard_limit:
+        run.govern(None, "increaseMaxRewardAssetsPerPosition(uint8)", current_limit + 1)
+        require(int(run.scalar(diamond, reward_limit)) == current_limit + 1, "position reward asset limit did not grow")
+
+    hook, router, _, _, installed = run.call(diamond, "permissionedLiquidityIntegration()(address,address,address,address,bool)")
+    if installed:
+        trusted = run.scalar(hook, "trustedPeriphery(address)(bool)", router)
+        run.govern(None, "setPermissionedTrustedPeriphery(address,bool)", router, not trusted)
+        require(run.scalar(hook, "trustedPeriphery(address)(bool)", router) is (not trusted),
+                "permissioned periphery trust readback mismatch")
+
+    # An active schedule applies the new rate at the next period boundary.
+    active, current_bps, pending_bps, *_ = run.scalar(diamond, GAUGE_RESERVE)
+    maximum = int(run.scalar(diamond, "maxWeeklyGaugeReleaseBps()(uint16)"))
+    updated = next(rate for rate in (maximum // 2, maximum, 0) if rate not in (int(current_bps), int(pending_bps)))
+    run.govern("config-gauge-release", "scheduleGaugeReleaseBps(uint16)", updated)
+    reserve = run.scalar(diamond, GAUGE_RESERVE)
+    require(reserve[0] is active, "gauge schedule activation changed")
+    if active:
+        require(int(reserve[2]) == updated and int(reserve[3]) == int(reserve[8]) > int(reserve[6]),
+                "gauge release was not scheduled at the next period boundary")
+    else:
+        require(int(reserve[1]) == updated and int(reserve[2]) == int(reserve[3]) == 0,
+                "pre-activation gauge release readback mismatch")
