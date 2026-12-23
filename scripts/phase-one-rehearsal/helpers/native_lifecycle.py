@@ -2,8 +2,8 @@
 from execution_evidence import require
 from phase_two_runtime import (
     ALLOCATIONS, DAY, FEE_ACCOUNT, FEES_COLLECTED, GENERAL, KEY, LP_CHANGED, LP_LEG, LP_REWARDS,
-    MAX, OWNER, POL_POSITION, POOL, Q96, RESERVED, REVENUE, STAKE_POSITION, UNIT, ZERO, abi, command,
-    data, event_words,
+    MAX, OWNER, POL_POSITION, POOL, Q96, RESERVED, REVENUE, STAKE_POSITION, UNFUNDED, UNIT, ZERO,
+    abi, command, data, event_words, swap_reward,
 )
 
 GAUGE = "gaugePool(bytes32)((bool,bool,uint40,int24,uint128,uint64,uint64))"
@@ -12,6 +12,9 @@ WEIGHT = "gaugePoolWeight(bytes32)((uint256,bytes32,bytes32,uint64,uint256,uint2
 TIMING = "rewardSelectionWithTiming(uint256,address)((bool,uint256,uint256,uint256,uint256,uint40),uint40)"
 SUPPLY = "totalSupply()(uint256)"
 TREASURY = "treasuryAccrued(address)(uint256)"
+OUTSTANDING = "outstandingGlobalRewardLiability(address)(uint256)"
+WETH_WRAPPED = "NativeRevenueWrappedToWeth(address,uint256)"
+WETH_FUNDED = "SwapRewardFunded(address,uint256,uint256)"
 PENDING_POL = "pendingProtocolPol(bytes32,address)(uint256)"
 MOVEMENT = "(uint128,uint128,address,address,uint256,uint256,uint256,uint256)"
 REBALANCE = (
@@ -27,10 +30,10 @@ AGGREGATE = (
 )
 NATIVE = (
     "native-pool-create", "native-position", "native-provide", "native-pol-activate", "native-allocate",
-    "native-reward-slot", "native-reward-fund",
+    "native-reward-slot", "native-reward-fund", "native-attached-position",
     "native-swap-in-eth", "native-swap-in-statics", "native-swap-out-statics", "native-swap-out-eth",
     "native-lp-fees", "native-lp-increase", "native-lp-decrease", "native-lp-rebalance",
-    "native-attached-position", "native-posm-mint", "native-posm-approve", "native-attach",
+    "native-posm-mint", "native-posm-approve", "native-attach",
     "native-pol-settle-eth", "native-pol-settle-statics", "native-pol-open", "native-pol-increase",
     "native-pol-swap-eth", "native-pol-swap-statics", "native-pol-harvest", "native-pol-decrease",
     "native-pol-rebalance", "native-pol-close", "native-revenue-settle", "native-creator-claim",
@@ -52,6 +55,11 @@ def check_statement(statement, position_amounts, payer, receiver, paid, wallet_d
             "native gross liquidity statement does not match funding and wallet movements")
 
 
+def check_mined_range(words, lower, upper):
+    expected = [lower % 2**256, upper % 2**256]
+    require(words == expected, "native liquidity receipt has unexpected signed ticks")
+
+
 class NativeLifecycle:
     def __init__(self, run):
         self.run = run
@@ -66,6 +74,7 @@ class NativeLifecycle:
         self.pol_account = self.view("protocolPolCustodyAccount(bytes32)(bytes32)", self.pool)
         self.eth_accounts = (run.diamond, self.manager, self.posm, self.router)
         self.initial_eth = tuple(self.balance(ZERO, account) for account in self.eth_accounts)
+        self.swap_receipts = []
 
     def view(self, signature, *args):
         return self.run.call(self.run.diamond, signature, *args)[0]
@@ -138,6 +147,8 @@ class NativeLifecycle:
         event = self.event(receipt, "ManagedLiquidityProvided(uint256,bytes32,uint256,address,int24,int24," + MOVEMENT + ")",
                            indexed, 11)
         delta = self.wallet_delta(receipt, before)
+        require(event[0] == int(self.manager, 16), "native LP provision receipt has the wrong manager")
+        check_mined_range(event[1:3], -1200, 1200)
         check_statement(event[3:], (0, initial), self.owner, self.owner, (maximum, maximum), delta)
         require(all(-maximum < amount < 0 for amount in delta),
                 "native LP funding or refund disagrees with the mined statement")
@@ -172,6 +183,30 @@ class NativeLifecycle:
         if int(run.call(self.weth, allowance_sig, self.owner, run.diamond)[0]) != allowance:
             run.approve(self.weth, run.diamond, amount=allowance)
 
+    def staker_entitlement(self):
+        return int(self.view("pendingRewards(uint256,address[])(uint256[])", self.stake_position, [self.weth])[0])
+
+    def staker_source(self):
+        source = self.run.reward_source_state(self.hook, ZERO)
+        require(source["claims"] == source["liability"] >= source["pending"],
+                "native hook staker claims are not backed by ERC-6909")
+        return source
+
+    def start_staker_accrual(self):
+        require(int(self.view(UNFUNDED, self.weth)) == self.staker_source()["pending"] == 0,
+                "native staker accrual requires an empty WETH funding queue and ETH source")
+        self.staker_baseline = self.staker_entitlement()
+        self.staker_liability = int(self.view(OUTSTANDING, self.weth))
+
+    def confirm_staker_accrual(self):
+        earned = swap_reward(self.swap_receipts, self.hook, self.pool, ZERO)
+        require(earned > 0 and self.staker_source()["pending"] == earned == int(self.view(UNFUNDED, self.weth))
+                and int(self.view(OUTSTANDING, self.weth)) - self.staker_liability == earned,
+                "native swap fee receipts do not match the WETH reward liability")
+        self.staker_earned = self.staker_entitlement() - self.staker_baseline
+        require(0 < self.staker_earned <= earned, "native swap fees did not increase the legacy staker WETH entitlement")
+        self.native_staker_fees = earned
+
     def swap(self, label, direction, amount):
         before, supply = self.balances(self.owner), self.supply()
         limit = 4295128740 if direction else 1461446703485210103287273052203988822378723970341
@@ -182,6 +217,7 @@ class NativeLifecycle:
         spent, received = (-eth, statics) if direction else (-statics, eth)
         require(spent > 0 and received > 0 and (spent == -amount if amount < 0 else received == amount)
                 and self.supply() == supply, "native swap did not realize its amount with deferred wrapping")
+        self.swap_receipts.append(receipt)
 
     def managed(self):
         run = self.run
@@ -218,6 +254,7 @@ class NativeLifecycle:
         new_id = self.leg(self.position, -1800, 1800, 10 * UNIT)
         words = self.event(receipt, REBALANCE, indexed, 18)
         delta = self.wallet_delta(receipt, before)
+        check_mined_range(words[2:4], -1800, 1800)
         check_statement(words[4:12], (100 * UNIT, 10 * UNIT), self.owner, self.owner, (UNIT, UNIT), delta)
         require(new_id != self.token_id and words[:2] == [new_id, int(self.manager, 16)]
                 and int(self.view("posmBinding(uint256)(bytes32)", self.token_id), 16) == 0
@@ -232,7 +269,6 @@ class NativeLifecycle:
             return command("cast", "abi-encode", signature, *map(abi, args))
 
         run = self.run
-        self.attached = self.new_position("native-attached-position")
         permit2 = run.call(self.manager, "permit2()(address)")[0]
         maximum = UNIT
         run.approve(self.statics, permit2, amount=maximum)
@@ -255,8 +291,11 @@ class NativeLifecycle:
         self.send("native-posm-approve", "approve(address,uint256)", self.manager, token_id, target=self.posm)
         active = int(self.view(GAUGE, self.pool)[4])
         receipt = self.send("native-attach", "attachLiquidity(uint256,bytes32,uint256)", self.attached, self.pool, token_id)
-        self.event(receipt, "ManagedLiquidityAttached(uint256,bytes32,uint256,address,int24,int24,uint128)",
-                   [hex(self.attached), self.pool, hex(token_id)], 4)
+        terms = self.event(receipt, "ManagedLiquidityAttached(uint256,bytes32,uint256,address,int24,int24,uint128)",
+                           [hex(self.attached), self.pool, hex(token_id)], 4)
+        check_mined_range(terms[1:3], 600, 1200)
+        require(terms[0] == int(self.manager, 16) and terms[3] == UNIT,
+                "native attachment receipt has the wrong manager or liquidity")
         require(self.leg(self.attached, 600, 1200, UNIT) == token_id
                 and active > 0 and int(self.view(GAUGE, self.pool)[4]) == active,
                 "native out-of-range POSM attachment changed active weight")
@@ -302,7 +341,9 @@ class NativeLifecycle:
         indexed = [self.pool, hex(position)]
         opened = self.event(receipt, OPENED, [*indexed, self.manager], 6)
         self.check_pol_custody(before, tuple(-value for value in opened[-2:]))
-        require(opened[0] == token_id and all(value > 0 for value in opened[-2:]), "native POL did not fund both assets")
+        check_mined_range(opened[1:3], -600, 600)
+        require(opened[0] == token_id and opened[3] == liquidity and all(value > 0 for value in opened[-2:]),
+                "native POL open receipt disagrees with custody, liquidity or funding")
 
         before = self.pol_custody()
         receipt = run.govern("native-pol-increase", "increaseProtocolPolPosition" + POL_LIQUIDITY,
@@ -315,6 +356,7 @@ class NativeLifecycle:
 
         self.swap("native-pol-swap-eth", True, -UNIT // 10)
         self.swap("native-pol-swap-statics", False, -UNIT // 10)
+        self.confirm_staker_accrual()
         reserves, supply = self.reserves(), self.supply()
         treasury = tuple(int(self.view(TREASURY, token)) for token in (self.weth, self.statics))
         receipt = run.govern("native-pol-harvest", "collectProtocolPolFees(uint256,uint256)", position, run.deadline())
@@ -342,10 +384,14 @@ class NativeLifecycle:
         require(len(ids) == 2 and ids[0] == position and not self.view(POL_POSITION, position)[7]
                 and int(self.view("posmBinding(uint256)(bytes32)", token_id), 16) == 0, "native POL old leg did not retire")
         replacement = ids[1]
-        self.pol_leg(replacement, -1200, 1200, liquidity)
+        replacement_token = self.pol_leg(replacement, -1200, 1200, liquidity)
         returned = self.event(receipt, CLOSED, indexed, 2)
-        spent = self.event(receipt, OPENED, [self.pool, hex(replacement), self.manager], 6)[-2:]
-        self.check_pol_custody(before, tuple(receipt_amount - debit for receipt_amount, debit in zip(returned, spent)))
+        opened = self.event(receipt, OPENED, [self.pool, hex(replacement), self.manager], 6)
+        check_mined_range(opened[1:3], -1200, 1200)
+        require(opened[0] == replacement_token and opened[3] == liquidity
+                and all(value > 0 for value in (*returned, *opened[-2:])),
+                "native POL replacement receipt disagrees with custody, liquidity or funding")
+        self.check_pol_custody(before, tuple(receipt_amount - debit for receipt_amount, debit in zip(returned, opened[-2:])))
 
         before = self.pol_custody()
         receipt = run.govern("native-pol-close", "closeProtocolPolPosition(uint256,uint256,uint256,uint256)",
@@ -369,21 +415,36 @@ class NativeLifecycle:
         require(self.balance(self.weth, self.owner) - before == credit
                 and int(self.view(creator, self.pool, self.weth)) == 0, "native creator credit did not pay in WETH")
 
-        pending_sig = "pendingStakerRewards(address)(uint256)"
-        pending = int(run.call(self.hook, pending_sig, ZERO)[0])
-        require(pending > 0, "native swaps did not accrue deferred ETH staker fees")
+        self.fund_staker_rewards()
+
+    def fund_staker_rewards(self):
+        run = self.run
+        pending = self.native_staker_fees
+        source = self.staker_source()
+        require(source["pending"] == int(self.view(UNFUNDED, self.weth)) == pending > 0,
+                "native staker attribution changed before funding")
         reserves, supply = self.reserves(), self.supply()
         fee_account = self.view(FEE_ACCOUNT)
-        fee_reserve = int(self.view(RESERVED, fee_account, self.weth))
+        entitlement = self.staker_entitlement()
+        require(entitlement == self.staker_baseline + self.staker_earned,
+                "legacy staker WETH entitlement changed before funding")
+
+        def custody():
+            return (self.balance(self.weth, run.diamond),
+                    int(self.view("globalReservedByToken(address)(uint256)", self.weth)),
+                    int(self.view(RESERVED, fee_account, self.weth)))
+
+        before = custody()
         receipt = self.send("native-staker-fund", "settlePublicSwapRewards(address,uint256)", self.weth, MAX)
-        wrapped = sum(words[0] for words in event_words(
-            receipt, run.diamond, "NativeRevenueWrappedToWeth(address,uint256)", [self.weth], 1))
-        funded = sum(words[0] for words in event_words(
-            receipt, run.diamond, "SwapRewardFunded(address,uint256,uint256)", [self.weth], 2))
-        require(self.reserves() == reserves and int(run.call(self.hook, pending_sig, ZERO)[0]) == 0
-                and self.supply() - supply == wrapped >= pending and funded >= wrapped
-                and int(self.view(RESERVED, fee_account, self.weth)) - fee_reserve == funded,
-                "native staker funding did not wrap fees independently of POL")
+        wrapped, = self.event(receipt, WETH_WRAPPED, [self.weth], 1)
+        funded, remaining = self.event(receipt, WETH_FUNDED, [self.weth], 2)
+        settled = self.staker_source()
+        require(settled["pending"] == remaining == int(self.view(UNFUNDED, self.weth)) == 0
+                and source["claims"] - settled["claims"] == pending
+                and self.supply() - supply == wrapped == funded == pending
+                and custody() == tuple(amount + pending for amount in before)
+                and self.staker_entitlement() == entitlement and self.reserves() == reserves,
+                "native staker funding does not reconcile the ETH source, WETH custody, and staker entitlement")
 
     def exit(self, label, position, token_id, liquidity):
         before = self.balances(self.owner)
@@ -408,8 +469,9 @@ class NativeLifecycle:
         self.exit("native-attached-exit", self.attached, self.attached_token_id, UNIT)
 
         tokens = (self.statics, self.weth)
-        global_reward = int(self.view("pendingRewards(uint256,address[])(uint256[])", self.stake_position, [self.weth])[0])
-        require(global_reward > 0, "native WETH staker entitlement is empty")
+        global_reward = self.staker_entitlement()
+        require(global_reward == self.staker_baseline + self.staker_earned > 0,
+                "native staker entitlement changed before the aggregate claim")
         batch = []
         expected = [0, global_reward]
         for position in (self.position, self.attached):
@@ -474,6 +536,9 @@ class NativeLifecycle:
 def exercise(run):
     cycle = NativeLifecycle(run)
     cycle.open()
+    # PositionNFT creation fees enter the WETH reward book before the swap baseline.
+    cycle.attached = cycle.new_position("native-attached-position")
+    cycle.start_staker_accrual()
     cycle.managed()
     cycle.attach()
     cycle.pol()
