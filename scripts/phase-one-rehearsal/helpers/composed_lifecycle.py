@@ -222,14 +222,23 @@ class ComposedLifecycle:
         paid = [self.balance(asset, receiver) - prior for asset, prior in zip(assets, before)]
         require(paid == amounts, f"{label} payout did not match the accrued amounts")
 
-    def unwind_position(self):
+    def fund_global_rewards(self):
         run = self.run
+        pending_staker_rewards = "pendingStakerRewards(address)(uint256)"
         for index, token in enumerate(self.assets):
             unfunded = self.amount(UNFUNDED, token)
             require(unfunded > self.unfunded_baseline[index], "composed swap did not create a global funding liability")
+            require(int(run.scalar(self.hook, pending_staker_rewards, token)) > 0,
+                    "composed General V2 hook has no pending staker fees")
             self.send(f"composed-global-fund-currency{index}", "settlePublicSwapRewards(address,uint256)",
                       token, MAX, sender=run.liquidator)
             require(self.amount(UNFUNDED, token) <= self.unfunded_baseline[index], "composed swap rewards remain unfunded")
+            require(int(run.scalar(self.hook, pending_staker_rewards, token)) == 0,
+                    "composed General V2 hook staker fees remain unsettled")
+
+    def unwind_position(self):
+        run = self.run
+        self.fund_global_rewards()
         self.send("composed-deallocate", "setGaugeAllocations(uint256,bytes32[],uint256[])",
                   self.position, [], [], sender=run.bob)
         run.govern("composed-decommission-start", "beginGeneralPoolDecommission(bytes32)", self.pool)

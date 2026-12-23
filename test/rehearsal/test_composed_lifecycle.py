@@ -123,6 +123,34 @@ class ComposedLifecycleTest(unittest.TestCase):
         self.assertEqual(send.call_args_list[2].args[0], "composed-gauge-fund")
         self.run.govern.assert_not_called()
 
+    def test_global_funding_drains_the_new_hook_in_both_currencies(self):
+        self.cycle.unfunded_baseline = [100, 200]
+        self.run.scalar = Mock(side_effect=[12, 0, 24, 0])
+        with (
+            patch.object(self.cycle, "amount", side_effect=[112, 0, 224, 0]),
+            patch.object(self.cycle, "send") as send,
+        ):
+            self.cycle.fund_global_rewards()
+        pending = "pendingStakerRewards(address)(uint256)"
+        self.assertEqual(self.run.scalar.call_args_list,
+                         [call(self.cycle.hook, pending, token) for token in self.cycle.assets for _ in range(2)])
+        self.assertEqual(send.call_args_list, [
+            call(f"composed-global-fund-currency{index}", "settlePublicSwapRewards(address,uint256)",
+                 token, composed.MAX, sender=self.run.liquidator)
+            for index, token in enumerate(self.cycle.assets)
+        ])
+
+    def test_legacy_funding_cannot_mask_a_pending_new_hook_balance(self):
+        self.cycle.unfunded_baseline = [100, 200]
+        self.run.scalar = Mock(side_effect=[12, 12])
+        # The aggregate fell as legacy debt drained, while the V2 hook still owes its fees.
+        with (
+            patch.object(self.cycle, "amount", side_effect=[112, 12]),
+            patch.object(self.cycle, "send"),
+            self.assertRaisesRegex(ValueError, "General V2 hook staker fees remain unsettled"),
+        ):
+            self.cycle.fund_global_rewards()
+
     def test_credit_requires_exact_wallet_delta_after_the_mined_claim(self):
         sender, receiver, token = self.run.liquidator, self.run.bob, self.run.weth
         args = ("0x" + "21" * 32, token, receiver, 12)
