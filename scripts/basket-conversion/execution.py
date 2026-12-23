@@ -10,10 +10,14 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import time
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from packed_amounts import pack_amounts_hex
+
 spec = importlib.util.spec_from_file_location("conversion_fork", Path(__file__).with_name("run-fork.py"))
 fork = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fork)
@@ -320,8 +324,7 @@ def run_wallet_round_trip(directory, profile, endpoint, pin):
             assert liquidation["after"]["buyerPositions"] == 0
             for old, new in zip(purchase["after"]["assets"], liquidation["after"]["assets"]):
                 assert new["basketRewards"]["buyerEarned"] == old["basketRewards"]["buyerEarned"]
-            claim_asset = fixture["assets"][0]
-            claim_data = calldata("claimBasketHolderReward(uint256,address)", fixture["basketId"], claim_asset)
+            claim_data = calldata("claimBasketHolderRewards(uint256,uint32)", fixture["basketId"], 2)
             claim = wallet_receipt(
                 local, directory, fixture, profile, path, "claim", fixture["core"], claim_data, timestamp + 2)
             assert liquidation["after"] == claim["before"], "post-exit claim state is discontinuous"

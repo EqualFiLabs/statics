@@ -31,7 +31,7 @@ class PreDeploymentGateTest(unittest.TestCase):
             (root / "case-evidence.jsonl").write_text("\n".join(map(json.dumps, rows)))
             state = dict(before=dict(impairment=dict(asset="0x" + "a" * 40, flagged=True, frozen=True)))
             r.save(root / "state.json", state)
-            r.save(root / "trace.json", dict(to="0x" + "b" * 40, output="0x" + "00" * 32))
+            r.save(root / "trace.json", dict(to="0x" + "b" * 40, output="0x" + "".join(f"{n:064x}" for n in (32, 3, 0, 0, 0))))
             r.check_impairment_evidence(root, requirements)
             r.save(root / "trace.json", dict(to="0x" + "b" * 40, calls=[dict(type="STATICCALL", to=state["before"]["impairment"]["asset"])]))
             with self.assertRaisesRegex(ValueError, "impaired asset called"):
@@ -56,7 +56,7 @@ class PreDeploymentGateTest(unittest.TestCase):
         tx, block = word(20), word(21)
         event = dict(address=diamond, topics=[r.keccak(b"BasketHolderRewardClaimed(uint256,address,address,uint256)"),
                      word(basket), word(int(token, 16)), word(int(wallet, 16))], data=word(healthy))
-        row = dict(to=diamond, sender=wallet, calldata=data("claimBasketHolderReward(uint256,address)", basket, token),
+        row = dict(to=diamond, sender=wallet, calldata=data("claimBasketHolderRewards(uint256,uint32)", basket, 1),
                    receiptFile="receipt.json", traceFile="trace.json", callPath=[])
         receipt = dict(transactionHash=tx, blockHash=block, blockNumber="0x2", logs=[event])
         frozen_earned = data("basketHolderEarned(uint256,address,address)", basket, wallet, bad)
@@ -73,7 +73,9 @@ class PreDeploymentGateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
 
-            def write(observed_receipt=receipt, observed_evidence=evidence, observed_views=views, observed_output=word(healthy)):
+            expected_output = "0x" + "".join(f"{n:064x}" for n in (32, 3, healthy, 0, 0))
+
+            def write(observed_receipt=receipt, observed_evidence=evidence, observed_views=views, observed_output=expected_output):
                 r.save(root / "receipt.json", observed_receipt)
                 r.save(root / "trace.json", dict(output=observed_output))
                 r.save(root / "impaired-reward-claim.json", observed_evidence)

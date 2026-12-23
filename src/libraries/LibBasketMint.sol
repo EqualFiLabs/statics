@@ -14,6 +14,7 @@ import {LibBasket} from "./LibBasket.sol";
 import {LibBasketHolderRewards} from "./LibBasketHolderRewards.sol";
 import {LibCustody} from "./LibCustody.sol";
 import {LibGovernance} from "./LibGovernance.sol";
+import {LibPackedAmounts} from "./LibPackedAmounts.sol";
 
 library LibBasketMint {
     error InvalidReceiver();
@@ -33,6 +34,15 @@ library LibBasketMint {
     struct MintQuote {
         uint256[] amountsIn;
         uint256[] backing;
+    }
+
+    function mintFromPacked(uint256 basketId, uint256 shares, address payer, address receiver, bytes calldata packed)
+        internal
+        returns (uint256[] memory amountsIn)
+    {
+        LibBasket.Basket storage configured = _validateMint(basketId, shares, receiver, false);
+        uint256[] memory maximums = LibPackedAmounts.decode(packed, configured.assets.length);
+        return _settleMint(configured, basketId, shares, payer, receiver, maximums);
     }
 
     function mintFromPayer(
@@ -60,17 +70,20 @@ library LibBasketMint {
         uint256[] memory maxAmountsIn,
         bool launch
     ) private returns (uint256[] memory amountsIn) {
-        if (LibGovernance.governanceStorage().pausedActions & LibGovernance.PAUSE_MINT != 0) {
-            revert ActionPaused(LibGovernance.PAUSE_MINT);
-        }
-        if (shares == 0) revert InvalidShares();
-        if (receiver == address(0)) revert InvalidReceiver();
-        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
-        if (!launch || configured.status != IStaticsBasket.BasketStatus.Pending) {
-            LibBasket.enforceActive(configured, basketId);
-        }
+        LibBasket.Basket storage configured = _validateMint(basketId, shares, receiver, launch);
+        if (maxAmountsIn.length != configured.assets.length) revert InvalidAmountsLength();
+        return _settleMint(configured, basketId, shares, payer, receiver, maxAmountsIn);
+    }
+
+    function _settleMint(
+        LibBasket.Basket storage configured,
+        uint256 basketId,
+        uint256 shares,
+        address payer,
+        address receiver,
+        uint256[] memory maxAmountsIn
+    ) private returns (uint256[] memory amountsIn) {
         uint256 length = configured.assets.length;
-        if (maxAmountsIn.length != length) revert InvalidAmountsLength();
         MintQuote memory quoted = quote(configured, shares, IERC20(configured.token).totalSupply(), true);
         MintSettlement memory settlement = MintSettlement(basketId, payer, LibCustody.basketAccount(basketId));
 
@@ -109,13 +122,23 @@ library LibBasketMint {
         view
         returns (LibBasket.Basket storage configured)
     {
+        return _validateMint(basketId, shares, receiver, false);
+    }
+
+    function _validateMint(uint256 basketId, uint256 shares, address receiver, bool launch)
+        private
+        view
+        returns (LibBasket.Basket storage configured)
+    {
         if (LibGovernance.governanceStorage().pausedActions & LibGovernance.PAUSE_MINT != 0) {
             revert ActionPaused(LibGovernance.PAUSE_MINT);
         }
         if (shares == 0) revert InvalidShares();
         if (receiver == address(0)) revert InvalidReceiver();
         configured = LibBasket.requireBasket(basketId);
-        LibBasket.enforceActive(configured, basketId);
+        if (!launch || configured.status != IStaticsBasket.BasketStatus.Pending) {
+            LibBasket.enforceActive(configured, basketId);
+        }
     }
 
     /// @dev Consume a same-state internal quote after validating the mint and covering every input.

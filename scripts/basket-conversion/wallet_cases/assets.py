@@ -16,7 +16,7 @@ calldata = conversion.calldata
 
 LAUNCH = "createBasket((string,string,address[],uint256[],(uint256,uint256)[],(uint256,uint256)[],uint16,uint16,uint16,uint16,uint16,uint40),(uint24,int24,uint160,uint256,bool)[],uint256[],uint256)"
 FUND = "fundBasketHolderRewards(uint256,address,uint256)"
-CLAIM = "claimBasketHolderReward(uint256,address)"
+CLAIM = "claimBasketHolderRewards(uint256,uint32)"
 CLAIM_FOR = "claimBasketHolderRewardFor(uint256,address,address)"
 CLAIMED = "BasketHolderRewardClaimed(uint256,address,address,uint256)"
 FUNDED = "BasketHolderRewardsFunded(uint256,address,address,uint256)"
@@ -155,11 +155,11 @@ class Rehearsal:
             "mint-wallet-basket",
             self.wallet,
             self.core,
-            "mint(uint256,uint256,address,uint256[])",
+            "mint(uint256,uint256,address,bytes)",
             self.id,
             E18,
             self.wallet,
-            f"[{E18},{E6}]",
+            conversion.pack_amounts_hex([E18, E6]),
         )
         pending = read_words(self.local, self.ledger, "walletEligibility(address)", self.wallet)
         assert pending[0:2] == [0, E18]
@@ -229,7 +229,7 @@ class Rehearsal:
     def claim_once(self, name, key, *, direct=False, callback=False):
         asset = self.probe if key == "probe" else self.quote
         sender, signature, args = (
-            (self.wallet, CLAIM, (self.id, asset))
+            (self.wallet, CLAIM, (self.id, 2 if key == "probe" else 4))
             if direct
             else (SUBMITTER, CLAIM_FOR, (self.id, self.wallet, asset))
         )
@@ -261,7 +261,7 @@ class Rehearsal:
     def rejects_payout(self, name, error, *args):
         before = self.state()
         self.typed(
-            name, self.wallet, self.core, CLAIM, self.id, self.probe, expected_error=calldata(error, *args)
+            name, self.wallet, self.core, CLAIM, self.id, 2, expected_error=calldata(error, *args)
         )
         after = self.state()
         assert after == before, name

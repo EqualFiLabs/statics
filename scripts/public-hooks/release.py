@@ -387,6 +387,11 @@ def check_gas_evidence(run, summary):
     return {"cases": len(REQUIRED_PHASE_TWO_GAS_CASES), "minimumObservedHeadroomBps": min(observed)}
 
 
+def _impaired_claim_return(healthy_credit):
+    # The rehearsal basket has the BasketToken and two constituents.
+    return "0x" + "".join(f"{value:064x}" for value in (32, 3, healthy_credit, 0, 0))
+
+
 def check_impairment_evidence(run, requirements):
     """Require frozen-asset rollback, token-free exits, and preserved wallet rewards."""
     from execution_evidence import at_path, calls, read_inside, require
@@ -408,7 +413,7 @@ def check_impairment_evidence(run, requirements):
                         for _, call, _ in calls(trace)), "impaired asset called during settlement")
     replay = rows["impaired-reward-replay"]
     call, _ = at_path(read_inside(run, replay["traceFile"]), replay["callPath"])
-    require(call.get("output") == "0x" + "00" * 32, "repeated healthy reward claim paid twice")
+    require(call.get("output") == _impaired_claim_return(0), "repeated healthy reward claim paid twice")
     check_impaired_reward_evidence(run, rows, state["asset"])
 
 
@@ -422,7 +427,7 @@ def check_impaired_reward_evidence(run, rows, asset):
             and evidence["blockHash"] == receipt["blockHash"], "reward claim receipt binding differs")
     basket, reward_token, wallet = evidence["basket"], evidence["rewardToken"], evidence["wallet"]
     require(row["sender"].lower() == wallet.lower()
-            and row["calldata"].lower() == data("claimBasketHolderReward(uint256,address)", basket, reward_token).lower(),
+            and row["calldata"].lower() == data("claimBasketHolderRewards(uint256,uint32)", basket, 1).lower(),
             "direct wallet reward terms differ")
     healthy, frozen, reserve = (int(evidence[k]) for k in ("healthyCredit", "frozenCredit", "frozenReserve"))
     require(healthy > 0 and 0 < frozen <= reserve and reward_token.lower() != asset.lower(),
@@ -432,7 +437,7 @@ def check_impaired_reward_evidence(run, rows, asset):
                 and list(map(lambda x: int(x, 16), log["topics"][1:])) == [basket, int(reward_token, 16), int(wallet, 16)]
                 and int(log["data"], 16) == healthy for log in receipt["logs"]), "healthy wallet reward event missing")
     call, _ = at_path(read_inside(run, row["traceFile"]), row["callPath"])
-    require(call.get("output") == "0x" + f"{healthy:064x}", "wallet reward claim return differs")
+    require(call.get("output") == _impaired_claim_return(healthy), "wallet reward claim return differs")
     views = list(map(json.loads, (run / "observed-views.jsonl").read_text().splitlines()))
 
     def observed(calldata, value, before=False):

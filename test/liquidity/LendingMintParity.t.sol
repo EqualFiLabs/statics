@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
@@ -28,7 +29,7 @@ contract LendingMintParityTest is StaticsTestBase {
         uint256[] memory mintQuote = baskets.quoteMint(basketId, mintShares);
         _fundAndApprove(alice, mintQuote[0], mintQuote[1]);
         vm.prank(alice);
-        uint256[] memory actualInputs = baskets.mint(basketId, mintShares, alice, mintQuote);
+        uint256[] memory actualInputs = baskets.mint(basketId, mintShares, alice, LibPackedAmounts.pack(mintQuote));
         assertEq(actualInputs, mintQuote);
 
         IStaticsLending.BorrowQuote memory quoted = lending.quoteBorrow(basketId, borrowShares);
@@ -95,7 +96,7 @@ contract LendingMintParityTest is StaticsTestBase {
             MockERC20(assets[i]).mint(alice, mintQuote[i]);
             IERC20(assets[i]).approve(address(diamond), type(uint256).max);
         }
-        uint256[] memory actualInputs = baskets.mint(basketId, 20 ether, alice, mintQuote);
+        uint256[] memory actualInputs = baskets.mint(basketId, 20 ether, alice, LibPackedAmounts.pack(mintQuote));
         vm.stopPrank();
         assertEq(actualInputs, mintQuote);
     }

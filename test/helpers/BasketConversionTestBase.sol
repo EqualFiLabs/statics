@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
@@ -169,14 +170,18 @@ abstract contract BasketConversionTestBase is StaticsTestBase {
     {
         r.deadline = block.timestamp;
         r.limit = buying ? 1_000_000 ether : 0;
-        r.routeLimits = new uint256[](f.routes.length);
-        if (buying) {
-            for (uint256 i; i < f.routes.length; ++i) {
-                r.routeLimits[i] = r.limit;
-            }
-        }
-        r.preset = usePreset;
+        r.routeLimits = _uniformRouteLimits(f.routes.length, r.limit);
+        if (usePreset) r.expectedPresetHash = keccak256(abi.encode(f.routes));
         r.routes = usePreset ? new BasketConversionRoute[](0) : f.routes;
+    }
+
+    function _uniformRouteLimits(uint256 count, uint256 limit) internal pure returns (bytes memory) {
+        if (limit == 0) return LibPackedAmounts.zeros(count);
+        uint256[] memory limits = new uint256[](count);
+        for (uint256 i; i < count; ++i) {
+            limits[i] = limit;
+        }
+        return LibPackedAmounts.pack(limits);
     }
 
     function _step(PoolKey memory k, address input, int256 amount, bytes memory data)

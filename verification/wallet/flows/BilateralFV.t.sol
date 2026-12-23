@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
@@ -92,7 +93,7 @@ contract BilateralFV is CanonicalPoolTestBase {
     function _mintTradeShares(uint256 basketId) private {
         uint256[] memory quote = baskets.quoteMint(basketId, 100 ether);
         vm.startPrank(alice);
-        baskets.mint(basketId, 100 ether, alice, quote);
+        baskets.mint(basketId, 100 ether, alice, LibPackedAmounts.pack(quote));
         IERC20(tokens[basketId]).approve(address(v4Router), type(uint256).max);
         vm.stopPrank();
     }
@@ -252,7 +253,7 @@ contract BilateralFV is CanonicalPoolTestBase {
     function _leave(uint256 i) private {
         uint256 q = IERC20(tokens[i]).balanceOf(alice);
         vm.prank(alice);
-        baskets.redeem(i, q, alice, new uint256[](2));
+        baskets.redeem(i, q, alice, LibPackedAmounts.zeros(2));
     }
 
     function _collateral(uint256 i) private view returns (bytes32) {
