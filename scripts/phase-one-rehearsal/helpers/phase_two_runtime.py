@@ -28,6 +28,17 @@ ALLOCATOR_REWARDS = "previewGaugeAllocatorRewards(uint256,bytes32,uint8[])((uint
 POSITION_STATE = "positionState(uint256)((bool,uint256,uint256,uint256))"
 OWNER = "ownerOf(uint256)(address)"
 STAKE_POSITION = "stakePosition(uint256)((uint256,uint16,uint256,uint256))"
+UNIT = 10**18
+DAY = 86400
+POL_POSITION = "protocolPolPosition(uint256)((uint256,bytes32,address,uint256,int24,int24,uint128,bool))"
+REVENUE = "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256))"
+RESERVED = "reservedByAccount(bytes32,address)(uint256)"
+UNFUNDED = "unfundedSwapRewards(address)(uint256)"
+FEE_ACCOUNT = "feeCustodyAccount()(bytes32)"
+FEES_COLLECTED = "ManagedLiquidityFeesCollected(uint256,bytes32,uint256,address,uint256,uint256)"
+LP_CHANGED = (
+    "ManagedLiquidityChanged(uint256,bytes32,uint256,(uint128,uint128,address,address,uint256,uint256,uint256,uint256))"
+)
 FIELDS = ["topology", "custody", "tokens", "pools", "identities", "positions"]
 
 

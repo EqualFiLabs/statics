@@ -1,6 +1,6 @@
 """Check fee policy and public revenue on the funded General V2 market."""
 from execution_evidence import require
-from phase_two_runtime import OWNER, POOL, data, event_words
+from phase_two_runtime import FEE_ACCOUNT, OWNER, POOL, RESERVED, REVENUE, UNFUNDED, data, event_words
 
 FEE_RATE = "defaultProtocolPoolFeeRate"
 ALLOCATION = "generalFeeAllocation"
@@ -8,8 +8,6 @@ POOL_RATE = "protocolPoolFeeRate(bytes32)((uint16,uint16,bool))"
 POOL_POL = "protocolPolFundingConfig(bytes32)(bool,bool,uint16)"
 SET_POOL_POL = "setProtocolPoolPolShare(bytes32,uint16)"
 CLEAR_POOL_POL = "clearProtocolPoolPolShare(bytes32)"
-REVENUE = "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256))"
-UNFUNDED = "unfundedSwapRewards(address)(uint256)"
 OUTSTANDING = "outstandingGlobalRewardLiability(address)(uint256)"
 ACCRUAL = "canAccrueStakerRewards(address)(bool)"
 RESTRICTED = "rewardRestricted(address)(bool)"
@@ -17,10 +15,9 @@ NONCE = "rewardRestrictionNonce(address)(uint64)"
 RESTRICTION_TIME = "rewardRestrictionTimestamp(address,uint64)(uint40)"
 GLOBAL_PENDING = "pendingRewards(uint256,address[])(uint256[])"
 TOTAL_STAKE = "totalStaked()(uint256)"
-RESERVED = "globalReservedByToken(address)(uint256)"
+GLOBAL_RESERVED = "globalReservedByToken(address)(uint256)"
 MAINTENANCE = "protocolPoolMaintenanceConfig()((uint16))"
 SET_MAINTENANCE = "setProtocolPoolMaintenanceConfig((uint16))"
-FEE_ACCOUNT = "feeCustodyAccount()(bytes32)"
 FEE_SETTLED = "ProtocolPoolRevenueSettled(bytes32,address,address,uint256,uint256)"
 FEE_ACCRUED = "SwapLegFeeAccrued(bytes32,address,bool," + ",".join(["uint256"] * 7) + ")"
 
@@ -98,7 +95,7 @@ def verify_public_rewards(cycle):
         require(cycle.view(ACCRUAL, token) and not cycle.view("rewardBookNeedsCheckpoint(address)(bool)", token),
                 "public reward book must have eligible stake after its checkpoint")
         require(cycle.amount("unreservedBalance(address)(uint256)", token)
-                == cycle.balance(token, cycle.run.diamond) - cycle.amount(RESERVED, token),
+                == cycle.balance(token, cycle.run.diamond) - cycle.amount(GLOBAL_RESERVED, token),
                 "public pool custody does not reconcile reserved and unreserved balances")
 
 
@@ -242,15 +239,14 @@ def settle_revenue(cycle, label, token):
     creator_before = cycle.creator_credit(token)
     unfunded_before = cycle.amount(UNFUNDED, token)
     fee_account = cycle.view(FEE_ACCOUNT)
-    reserved = "reservedByAccount(bytes32,address)(uint256)"
-    held_before = cycle.amount(reserved, fee_account, token)
+    held_before = cycle.amount(RESERVED, fee_account, token)
     wallet_before = cycle.balance(token, caller)
     receipt = cycle.send(label, "settleProtocolPoolRevenue(bytes32,address)", cycle.pool, token, sender=caller)
     require(list(event_words(receipt, run.diamond, FEE_SETTLED, [cycle.pool, token, caller], 2)) == [[sum(pending), tip]]
             and cycle.balance(token, caller) - wallet_before == tip
             and cycle.creator_credit(token) - creator_before == creator
             and cycle.amount("treasuryAccrued(address)(uint256)", token) - treasury_before == treasury - tip
-            and cycle.amount(reserved, fee_account, token) - held_before == sum(pending) - tip
+            and cycle.amount(RESERVED, fee_account, token) - held_before == sum(pending) - tip
             and cycle.amount(UNFUNDED, token) == unfunded_before
             and tuple(map(int, run.scalar(cycle.hook, REVENUE, cycle.pool, token))) == (0, 0, 0, 0),
             f"{label} did not reconcile gross public revenue, maintenance tip, and fee custody")
