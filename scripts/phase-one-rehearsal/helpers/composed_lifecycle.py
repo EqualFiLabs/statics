@@ -1,14 +1,15 @@
 """Exercise a live WETH/STATICS General V2 position inside the caller's snapshot."""
 from execution_evidence import require
 from phase_two_runtime import (
-    ALLOCATIONS, ALLOCATOR_REWARDS, GAUGE_RESERVE, GENERAL, LP_LEG, LP_REWARDS, MAX, OWNER, POOL,
-    POSITION_STATE, Q96, STAKE_POSITION, ZERO, command, data, keccak,
+    ALLOCATIONS, ALLOCATOR_REWARDS, GAUGE_RESERVE, GENERAL, KEY, LP_LEG, LP_REWARDS, MAX, OWNER, POOL,
+    POSITION_STATE, Q96, STAKE_POSITION, ZERO, command, data, event_words, keccak,
 )
 
 UNIT = 10**18
 DAY = 86400
 STAKE = 1000 * UNIT
 REWARD_FUNDING = 7 * UNIT
+GAUGE_FUNDING = 100 * UNIT
 ALLOCATOR_SHARE_BPS = 2500
 ALLOCATOR_STREAM = (
     "gaugeAllocatorReward(bytes32,uint8)((address,bytes32,uint64,uint40,uint40,uint40,"
@@ -18,6 +19,15 @@ POL_POSITION = "protocolPolPosition(uint256)((uint256,bytes32,address,uint256,in
 REVENUE = "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256))"
 RESERVED = "reservedByAccount(bytes32,address)(uint256)"
 UNFUNDED = "unfundedSwapRewards(address)(uint256)"
+QUOTE = f"quotePool({GENERAL})(({KEY},bytes32,uint160,uint256,uint256,uint256,bytes32))"
+REGISTERED = "isProtocolPool(bytes32)(bool)"
+FEE_ACCOUNT = "feeCustodyAccount()(bytes32)"
+GAUGE_ACCOUNT = "gaugeReserveCustodyAccount()(bytes32)"
+NATIVE_FEES = "previewNativeLpFees(uint256,bytes32)(uint256,uint256)"
+FEES_COLLECTED = "ManagedLiquidityFeesCollected(uint256,bytes32,uint256,address,uint256,uint256)"
+LP_CHANGED = (
+    "ManagedLiquidityChanged(uint256,bytes32,uint256,(uint128,uint128,address,address,uint256,uint256,uint256,uint256))"
+)
 
 OPEN = (
     "composed-pool-create", "composed-stake", "composed-gauge-fund", "composed-gauge-schedule",
@@ -29,6 +39,7 @@ OPEN = (
 )
 SETTLE = (
     "composed-creator-propose", "composed-creator-accept",
+    "composed-lp-fees", "composed-lp-increase", "composed-lp-decrease",
     "composed-global-fund-currency0", "composed-global-fund-currency1", "composed-deallocate",
     "composed-decommission-start", "composed-lp-exit", "composed-lp-claim", "composed-allocator-claim",
     "composed-allocator-dust", "composed-global-claim", "composed-slot-reconcile-0",
@@ -79,7 +90,7 @@ class ComposedLifecycle:
         run = self.run
         limit = self.amount("maxGaugeCatchupPeriods()(uint16)")
         reserve = self.checkpoint_overdue_schedule(self.view(GAUGE_RESERVE), limit)
-        self.send("composed-gauge-fund", "fundGaugeReserve(uint256)", 100 * UNIT)
+        self.send("composed-gauge-fund", "fundGaugeReserve(uint256)", GAUGE_FUNDING)
         if not reserve[0]:
             if int(reserve[1]) == 0:
                 run.govern(None, "scheduleGaugeReleaseBps(uint16)", 400)
@@ -93,20 +104,35 @@ class ComposedLifecycle:
         reserve = self.view(GAUGE_RESERVE)
         require(reserve[0] and int(reserve[14]) > 0, "composed gauge has no active STATICS budget")
 
-    def open(self):
+    def create_pool(self):
         run = self.run
         fee = self.amount("poolCreationFee()(uint256)")
         require(fee > 0, "composed pool creation must be permissionless")
         lp_fee, spacing = 3000, 60
-        params = (*self.assets, lp_fee, spacing, Q96, (500, 500), run.alice, False, 9401, run.deadline())
+        params = (*reversed(self.assets), lp_fee, spacing, Q96, (500, 500), run.alice, False, 9401, run.deadline())
         self.key = (*self.assets, lp_fee, spacing, self.hook)
         self.pool = run.pool_id(self.key)
-        self.send("composed-pool-create", f"createPool({GENERAL},bytes)", params, "0x", value=fee)
+        key, pool_id, price, creation_fee, pol_fee, total, digest = self.view(QUOTE, params)
+        quoted_key = (key[0].lower(), key[1].lower(), int(key[2]), int(key[3]), key[4].lower())
+        expected_key = tuple(value.lower() if isinstance(value, str) else value for value in self.key)
+        require(quoted_key == expected_key and pool_id.lower() == self.pool.lower() and int(price) == Q96
+                and (int(creation_fee), int(pol_fee), int(total)) == (fee, 0, fee) and int(digest, 16) != 0,
+                "composed pool quote disagrees with the requested market or fee")
+        require(not self.view(REGISTERED, self.pool), "composed pool was already registered before creation")
+        self.send("composed-pool-create", f"createPool({GENERAL},bytes)", params, "0x", value=int(total))
+        require(self.view(REGISTERED, self.pool), "quoted composed pool did not register")
         pool = self.view(POOL, self.pool)
+        sqrt_price, tick, _, _ = run.call(run.state_view, "getSlot0(bytes32)(uint160,int24,uint24,uint24)", self.pool)
         require(pool[0].lower() == self.pool.lower() and pool[1][4].lower() == self.hook.lower()
-                and int(pool[2]) == 2 and not pool[3] and pool[6].lower() == run.alice.lower(),
-                "composed pool was not registered as Alice's active General V2 pool")
+                and int(pool[2]) == 2 and not pool[3] and pool[6].lower() == run.alice.lower()
+                and int(sqrt_price) == int(price) and int(tick) == 0,
+                "composed pool did not initialize as quoted")
 
+    def open(self):
+        run = self.run
+        self.create_pool()
+        self.fee_baseline = self.fee_custody_difference()
+        self.gauge_baseline = self.gauge_custody()
         for token in self.assets:
             run.approve(token, run.diamond)
             run.approve(token, run.candidate["router"])
@@ -163,8 +189,7 @@ class ComposedLifecycle:
         require(all(amount > 0 for amount in self.lp_rewards()), "composed LP slot rewards not live")
         require(self.allocator_reward() > 0, "composed allocator reward not live")
         require(all(amount > 0 for amount in self.global_rewards()), "composed global rewards not live")
-        native_fees = run.call(run.diamond, "previewNativeLpFees(uint256,bytes32)(uint256,uint256)",
-                               self.position, self.pool)
+        native_fees = run.call(run.diamond, NATIVE_FEES, self.position, self.pool)
         require(all(int(amount) > 0 for amount in native_fees), "composed native v4 LP fees not live")
 
     def settle_pool_fees(self):
@@ -220,9 +245,59 @@ class ComposedLifecycle:
     def pay(self, label, sender, signature, args, receiver, assets, amounts):
         require(all(amount > 0 for amount in amounts), f"{label} requires a positive payout in every currency")
         before = [self.balance(asset, receiver) for asset in assets]
-        self.send(label, signature, *args, sender=sender)
+        receipt = self.send(label, signature, *args, sender=sender)
         paid = [self.balance(asset, receiver) - prior for asset, prior in zip(assets, before)]
         require(paid == amounts, f"{label} payout did not match the accrued amounts")
+        return receipt
+
+    def check_liquidity_change(self, receipt, indexed, original_leg, liquidity_before, liquidity_after, payer, deltas):
+        bob = self.run.bob
+        rows = list(event_words(receipt, self.run.diamond, LP_CHANGED, indexed, 8))
+        require(len(rows) == 1, "composed liquidity change receipt is missing its movement")
+        before, after, event_payer, receiver, paid0, received0, paid1, received1 = rows[0]
+        require((before, after, event_payer, receiver)
+                == (liquidity_before, liquidity_after, int(payer, 16), int(bob, 16))
+                and [received0 - paid0, received1 - paid1] == deltas,
+                "composed liquidity movement disagrees with the wallet or leg")
+        leg = self.view(LP_LEG, self.position, self.pool)
+        require(leg[:4] == original_leg[:4] and int(leg[4]) == liquidity_after,
+                "composed liquidity update changed the underlying POSM or range")
+
+    def adjust_managed_liquidity(self):
+        run = self.run
+        bob = run.bob
+        indexed = [hex(self.position), self.pool, hex(self.posm_id)]
+        original_leg = self.view(LP_LEG, self.position, self.pool)
+        original_liquidity = int(original_leg[4])
+        expected = list(map(int, run.call(run.diamond, NATIVE_FEES, self.position, self.pool)))
+        receipt = self.pay("composed-lp-fees", bob, "collectNativeFees(uint256,bytes32,uint256,uint256,uint256)",
+                           (self.position, self.pool, *expected, run.deadline()), bob, self.assets, expected)
+        require(list(event_words(receipt, run.diamond, FEES_COLLECTED, indexed, 3)) == [[int(bob, 16), *expected]]
+                and list(map(int, run.call(run.diamond, NATIVE_FEES, self.position, self.pool))) == [0, 0]
+                and self.view(LP_LEG, self.position, self.pool) == original_leg,
+                "composed native LP fee collection changed the managed leg or left fees uncollected")
+
+        delta, cap = 10 * UNIT, UNIT
+        for token in self.assets:
+            run.send(None, token, data("transfer(address,uint256)", bob, cap))
+            run.approve(token, run.diamond, sender=bob, amount=cap)
+        before = self.balances(bob)
+        receipt = self.send("composed-lp-increase", "increaseLiquidity(uint256,bytes32,(uint128,uint256,uint256,uint256))",
+                            self.position, self.pool, (delta, cap, cap, run.deadline()), sender=bob)
+        increased = self.balances(bob)
+        debit = [initial - updated for initial, updated in zip(before, increased)]
+        require(all(0 < paid <= cap for paid in debit), "composed liquidity addition did not debit both capped inputs")
+        self.check_liquidity_change(receipt, indexed, original_leg, original_liquidity, original_liquidity + delta,
+                                    bob, [-paid for paid in debit])
+
+        receipt = self.send("composed-lp-decrease", "decreaseLiquidity(uint256,bytes32,(uint128,uint256,uint256,uint256))",
+                            self.position, self.pool, (delta, 1, 1, run.deadline()), sender=bob)
+        withdrawn = [updated - prior for updated, prior in zip(self.balances(bob), increased)]
+        # v4 rounds the two deposit amounts up and the same withdrawal amounts down.
+        require(all(amount > 0 and 0 <= paid - amount <= 1 for amount, paid in zip(withdrawn, debit)),
+                "composed liquidity withdrawal did not return the added principal within rounding")
+        self.check_liquidity_change(receipt, indexed, original_leg, original_liquidity + delta, original_liquidity,
+                                    ZERO, withdrawn)
 
     def fund_global_rewards(self):
         run = self.run
@@ -240,6 +315,7 @@ class ComposedLifecycle:
 
     def unwind_position(self):
         run = self.run
+        self.adjust_managed_liquidity()
         self.fund_global_rewards()
         self.send("composed-deallocate", "setGaugeAllocations(uint256,bytes32[],uint256[])",
                   self.position, [], [], sender=run.bob)
@@ -253,6 +329,7 @@ class ComposedLifecycle:
         lp = self.lp_rewards()
         self.pay("composed-lp-claim", run.bob, "claimLpRewards(uint256,bytes32,uint8[],uint256[],address)",
                  (self.position, self.pool, [0, 1], lp, run.bob), run.bob, [run.statics, run.weth], lp)
+        self.protocol_reward_paid = lp[0]
         allocator = [self.allocator_reward()]
         self.pay("composed-allocator-claim", run.bob, "claimGaugeAllocatorRewards(uint256,bytes32,uint8[],uint256[],address)",
                  (self.position, self.pool, [1], allocator, run.bob), run.bob, [run.weth], allocator)
@@ -308,6 +385,7 @@ class ComposedLifecycle:
                     and self.amount("globalReservedByToken(address)(uint256)", token) <= self.balance(token, run.diamond),
                     "composed terminal pool fee or custody accounting mismatch")
         self.reconcile_gauge()
+        self.reconcile_custody()
         pool = self.view(POOL, self.pool)
         require(pool[3] and pool[6].lower() == run.bob.lower() and int(pool[10]) == 0
                 and not self.view(POL_POSITION, self.pol_id)[7]
@@ -333,6 +411,39 @@ class ComposedLifecycle:
                 and int(allocator[9]) == int(allocator[10]) == 0
                 and self.amount(RESERVED, account, self.run.weth) == 0,
                 "composed allocator stream has residual liability")
+
+    def fee_custody_difference(self):
+        account = self.view(FEE_ACCOUNT)
+        differences = []
+        for token in self.assets:
+            custody = self.amount(RESERVED, account, token)
+            # Funded rewards include the Treasury balance and exclude hook claims awaiting settlement.
+            booked = (self.amount("fundedGlobalRewards(address)(uint256)", token)
+                      + self.amount("totalCreatorRevenue(address)(uint256)", token))
+            require(booked <= custody <= self.amount("globalReservedByToken(address)(uint256)", token),
+                    "composed fee custody does not cover the funded reward and creator books")
+            differences.append(custody - booked)
+        return differences
+
+    def gauge_custody(self):
+        token = self.run.statics
+        reserve = self.view(GAUGE_RESERVE)
+        available, deferred, committed = map(int, reserve[11:14])
+        custody = self.amount(RESERVED, self.view(GAUGE_ACCOUNT), token)
+        tracked = available + deferred + committed
+        require(custody <= min(tracked, self.amount("globalReservedByToken(address)(uint256)", token)),
+                "composed gauge custody exceeds the STATICS reserve book")
+        return tracked, custody
+
+    def reconcile_custody(self):
+        require(self.fee_custody_difference() == self.fee_baseline,
+                "composed fee custody did not reconcile to the funded reward and creator books")
+        booked, custody = self.gauge_custody()
+        booked_before, custody_before = self.gauge_baseline
+        # Other gauge pools can hold part of the committed reserve in their own reward accounts.
+        retained = GAUGE_FUNDING - self.protocol_reward_paid
+        require(booked == booked_before + retained and custody == custody_before + retained,
+                "composed gauge custody did not reconcile funding, routed rewards and payouts")
 
 
 def exercise(run, handover):

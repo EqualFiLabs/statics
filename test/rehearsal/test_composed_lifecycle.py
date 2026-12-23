@@ -79,6 +79,52 @@ class ComposedLifecycleTest(unittest.TestCase):
             self.cycle.prepare_schedule()
         return warp, send
 
+    def test_pool_uses_the_verified_quote_and_checks_registration(self):
+        pool = "0x" + "21" * 32
+        key = (*self.cycle.assets, 3000, 60, self.cycle.hook)
+        digest = "0x" + "12" * 32
+        self.run.deadline = Mock(return_value=250)
+        self.run.pool_id = Mock(return_value=pool)
+        self.run.state_view = address(8)
+        self.run.call = Mock(return_value=[composed.Q96, 0, 0, 0])
+        responses = [
+            [key, pool, composed.Q96, 7, 0, 7, digest], False, True,
+            [pool, key, 2, False, 0, composed.ZERO, self.run.alice],
+        ]
+        with (
+            patch.object(self.cycle, "amount", return_value=7),
+            patch.object(self.cycle, "view", side_effect=responses) as view,
+            patch.object(self.cycle, "send") as send,
+        ):
+            self.cycle.create_pool()
+        params = (*reversed(self.cycle.assets), 3000, 60, composed.Q96,
+                  (500, 500), self.run.alice, False, 9401, 250)
+        self.run.pool_id.assert_called_once_with(key)
+        self.run.call.assert_called_once_with(
+            self.run.state_view, "getSlot0(bytes32)(uint160,int24,uint24,uint24)", pool,
+        )
+        self.assertEqual(view.call_args_list, [
+            call(composed.QUOTE, params), call(composed.REGISTERED, pool),
+            call(composed.REGISTERED, pool), call(composed.POOL, pool),
+        ])
+        send.assert_called_once_with("composed-pool-create", f"createPool({composed.GENERAL},bytes)",
+                                     params, "0x", value=7)
+
+    def test_pool_creation_rejects_a_quote_with_different_terms(self):
+        pool = "0x" + "21" * 32
+        key = (*self.cycle.assets, 3000, 60, self.cycle.hook)
+        self.run.deadline = Mock(return_value=250)
+        self.run.pool_id = Mock(return_value=pool)
+        bad_quote = [key, pool, composed.Q96, 7, 0, 8, "0x" + "12" * 32]
+        with (
+            patch.object(self.cycle, "amount", return_value=7),
+            patch.object(self.cycle, "view", return_value=bad_quote),
+            patch.object(self.cycle, "send") as send,
+            self.assertRaisesRegex(ValueError, "pool quote disagrees"),
+        ):
+            self.cycle.create_pool()
+        send.assert_not_called()
+
     def test_inactive_schedule_funds_the_reserve_and_activates(self):
         steps = Mock()
         steps.attach_mock(self.run.govern, "govern")
@@ -122,6 +168,77 @@ class ComposedLifecycleTest(unittest.TestCase):
                          [call(None, "checkpointGaugeSchedule(uint16)", 52, sender=self.run.liquidator)] * 2)
         self.assertEqual(send.call_args_list[2].args[0], "composed-gauge-fund")
         self.run.govern.assert_not_called()
+
+    def test_bob_collects_fees_and_restores_liquidity_via_the_same_posm(self):
+        bob = self.run.bob
+        self.run.deadline = Mock(return_value=250)
+        self.run.call = Mock(side_effect=[[9, 8], [0, 0]])
+        self.run.send = Mock()
+        self.run.approve = Mock()
+        self.cycle.position, self.cycle.posm_id = 17, 42
+        self.cycle.pool = "0x" + "21" * 32
+        leg = [address(8), self.cycle.posm_id, -1200, 1200, 100 * composed.UNIT]
+        increased = [*leg[:4], 110 * composed.UNIT]
+        cap = composed.UNIT
+        event_data = [
+            [[int(bob, 16), 9, 8]],
+            [[leg[4], increased[4], int(bob, 16), int(bob, 16), cap, cap - 10, cap, cap - 11]],
+            [[increased[4], leg[4], 0, int(bob, 16), 0, 9, 0, 10]],
+        ]
+        with (
+            patch.object(self.cycle, "view", side_effect=[leg, leg, increased, leg]),
+            patch.object(self.cycle, "balances", side_effect=[[cap, cap], [cap - 10, cap - 11], [cap - 1, cap - 1]]),
+            patch.object(self.cycle, "pay", return_value="collect-receipt") as pay,
+            patch.object(self.cycle, "send", side_effect=["increase-receipt", "decrease-receipt"]) as send,
+            patch.object(composed, "data", side_effect=lambda signature, *args: (signature, *args)),
+            patch.object(composed, "event_words", side_effect=event_data) as events,
+        ):
+            self.cycle.adjust_managed_liquidity()
+        self.assertEqual(pay.call_args.args[:2], ("composed-lp-fees", bob))
+        self.assertEqual(pay.call_args.args[3], (self.cycle.position, self.cycle.pool, 9, 8, 250))
+        self.assertEqual(self.run.approve.call_args_list,
+                         [call(token, self.run.diamond, sender=bob, amount=cap) for token in self.cycle.assets])
+        self.assertEqual([entry.args[0] for entry in send.call_args_list],
+                         ["composed-lp-increase", "composed-lp-decrease"])
+        self.assertEqual([entry.kwargs["sender"] for entry in send.call_args_list], [bob, bob])
+        indexed = [hex(self.cycle.position), self.cycle.pool, hex(self.cycle.posm_id)]
+        self.assertEqual(events.call_args_list, [
+            call("collect-receipt", self.run.diamond, composed.FEES_COLLECTED, indexed, 3),
+            call("increase-receipt", self.run.diamond, composed.LP_CHANGED, indexed, 8),
+            call("decrease-receipt", self.run.diamond, composed.LP_CHANGED, indexed, 8),
+        ])
+
+    def test_fee_account_covers_funded_rewards_and_creator_revenue(self):
+        account = "0x" + "21" * 32
+        with (
+            patch.object(self.cycle, "view", return_value=account) as view,
+            patch.object(self.cycle, "amount", side_effect=[51, 30, 9, 62, 76, 42, 0, 90]) as amount,
+        ):
+            self.assertEqual(self.cycle.fee_custody_difference(), [12, 34])
+        view.assert_called_once_with(composed.FEE_ACCOUNT)
+        self.assertEqual([entry for entry in amount.call_args_list if entry.args[0] == composed.RESERVED],
+                         [call(composed.RESERVED, account, token) for token in self.cycle.assets])
+        with (
+            patch.object(self.cycle, "view", return_value=account),
+            patch.object(self.cycle, "amount", side_effect=[38, 30, 9, 62]),
+            self.assertRaisesRegex(ValueError, "fee custody does not cover"),
+        ):
+            self.cycle.fee_custody_difference()
+
+    def test_custody_reconciles_without_zeroing_background_balances(self):
+        self.cycle.fee_baseline = [12, 34]
+        self.cycle.gauge_baseline = (90, 83)
+        self.cycle.protocol_reward_paid = 3
+        retained = composed.GAUGE_FUNDING - self.cycle.protocol_reward_paid
+        with (
+            patch.object(self.cycle, "fee_custody_difference", return_value=[12, 34]),
+            patch.object(self.cycle, "gauge_custody", side_effect=[
+                (90 + retained, 83 + retained), (90 + retained, 83 + retained - 1),
+            ]),
+        ):
+            self.cycle.reconcile_custody()
+            with self.assertRaisesRegex(ValueError, "gauge custody did not reconcile"):
+                self.cycle.reconcile_custody()
 
     def test_global_funding_drains_the_new_hook_in_both_currencies(self):
         self.cycle.unfunded_baseline = [100, 200]
