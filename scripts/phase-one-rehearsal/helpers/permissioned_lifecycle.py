@@ -177,9 +177,8 @@ class Venue:
                 "venue controller status did not take effect")
 
     def permit(self, asset, spender, payer, amount):
-        self.run.approve(asset, self.permit2, sender=payer, amount=amount)
-        self.send(None, self.permit2, payer, "approve(address,address,uint160,uint48)",
-                  asset, spender, amount, self.deadline)
+        self.run.approve_permit2(asset, self.permit2, spender, payer=payer,
+                                 amount=amount, expiry=self.deadline)
 
     def mint(self):
         cap = 3 * 10**18

@@ -271,9 +271,8 @@ class NativeLifecycle:
         run = self.run
         permit2 = run.call(self.manager, "permit2()(address)")[0]
         maximum = UNIT
-        run.approve(self.statics, permit2, amount=maximum)
-        self.send(None, "approve(address,address,uint160,uint48)", self.statics, self.posm, maximum,
-                  run.deadline(), target=permit2)
+        run.approve_permit2(self.statics, permit2, self.posm, payer=self.owner,
+                            amount=maximum, expiry=run.deadline())
         token_id = int(run.call(self.posm, "nextTokenId()(uint256)")[0])
         actions = "0x02121214"  # MINT_POSITION, CLOSE_CURRENCY twice, SWEEP
         plan = encode("f(bytes,bytes[])", actions, [

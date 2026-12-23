@@ -8,6 +8,7 @@ from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/phase-one-rehearsal/helpers"))
 import permissioned_lifecycle as venue
+import phase_two_runtime as runtime
 
 
 def address(number):
@@ -21,6 +22,54 @@ def word(number):
 def log(emitter, signature, indexed, values):
     return {"address": emitter, "topics": [venue._hash(signature.encode()), *indexed],
             "data": "0x" + "".join(word(value)[2:] for value in values)}
+
+
+class Permit2ApprovalTests(unittest.TestCase):
+    def setUp(self):
+        self.run = Mock()
+        self.token, self.permit2, self.spender, self.payer = map(address, range(1, 5))
+        self.amount, self.expiry = 100, 500
+        self.run.call.return_value = [str(self.amount), str(self.expiry), "9"]
+        self.token_read = call.scalar(self.token, "allowance(address,address)(uint256)", self.payer, self.permit2)
+        self.permit_read = call.call(self.permit2, "allowance(address,address,address)(uint160,uint48,uint48)",
+                                     self.payer, self.token, self.spender)
+        self.permit_write = call.send(None, self.permit2,
+                                      ("approve(address,address,uint160,uint48)", self.token, self.spender,
+                                       self.amount, self.expiry), sender=self.payer)
+
+    def approve(self):
+        with patch.object(runtime, "data", side_effect=lambda signature, *args: (signature, *args)):
+            runtime.Rehearsal.approve_permit2(self.run, self.token, self.permit2, self.spender, payer=self.payer,
+                                            amount=self.amount, expiry=self.expiry)
+
+    def test_fixed_unlimited_token_allowance_is_left_intact(self):
+        self.run.scalar.return_value = str(runtime.MAX)
+        self.approve()
+        self.assertEqual(self.run.mock_calls, [self.token_read, self.permit_write, self.permit_read])
+
+    def test_insufficient_token_allowance_sets_and_verifies_a_finite_allowance(self):
+        self.run.scalar.side_effect = ["10", str(self.amount)]
+        self.approve()
+        self.assertEqual(self.run.mock_calls, [
+            self.token_read,
+            call.send(None, self.token, ("approve(address,uint256)", self.permit2, self.amount), sender=self.payer),
+            self.token_read, self.permit_write, self.permit_read,
+        ])
+
+    def test_inadequate_token_readback_stops_before_granting_spender_allowance(self):
+        self.run.scalar.side_effect = ["0", str(self.amount - 1)]
+        with self.assertRaisesRegex(ValueError, "ERC-20 allowance"):
+            self.approve()
+        self.assertEqual(self.run.send.call_args.args[1], self.token)
+        self.run.call.assert_not_called()
+
+    def test_inexact_permit2_amount_or_expiry_fails(self):
+        for amount, expiry in ((self.amount + 1, self.expiry), (self.amount, self.expiry - 1)):
+            with self.subTest(amount=amount, expiry=expiry):
+                self.run.scalar.return_value = str(self.amount)
+                self.run.call.return_value = [str(amount), str(expiry), "9"]
+                with self.assertRaisesRegex(ValueError, "Permit2 allowance or expiry"):
+                    self.approve()
 
 
 class PermissionedLifecycleTests(unittest.TestCase):
