@@ -48,10 +48,11 @@ def hook_fee_state(cycle, token):
 
     basket, pool_staker, creator, treasury = map(int, hook(REVENUE, cycle.pool, token))
     require(basket == pool_staker == 0, "General V2 unexpectedly holds pool-level staker fees")
+    source = cycle.run.reward_source_state(cycle.hook, token)
     return (
         int(hook("pendingProtocolPol(bytes32,address)(uint256)", cycle.pool, token)),
-        int(hook("pendingStakerRewards(address)(uint256)", token)),
-        cycle.amount(UNFUNDED, token), cycle.amount(OUTSTANDING, token), creator, treasury,
+        source["pending"], cycle.amount(UNFUNDED, token), cycle.amount(OUTSTANDING, token), creator, treasury,
+        source["liability"], source["claims"],
     )
 
 
@@ -82,8 +83,10 @@ def swap_and_check(cycle, label, direction, rates, shares, restricted=None):
             expected_pol, 0, expected_staker, expected_creator, charged - expected_pol - expected_staker - expected_creator,
         ), f"{label} fee allocation mismatch")
         deltas = tuple(current - prior for current, prior in zip(hook_fee_state(cycle, token), before[index]))
-        require(deltas == (pol, staker, staker, staker, creator, treasury),
+        require(deltas[:6] == (pol, staker, staker, staker, creator, treasury),
                 f"{label} fee credits or global reward books disagree with the receipt")
+        require(deltas[6:] == (charged, charged),
+                f"{label} hook claim liability or PoolManager inventory disagrees with the receipt")
 
 
 def verify_public_rewards(cycle):

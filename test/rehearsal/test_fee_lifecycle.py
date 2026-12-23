@@ -27,12 +27,13 @@ def log(emitter, signature, indices, words):
 class FeeLifecycleTest(unittest.TestCase):
     def setUp(self):
         self.run = SimpleNamespace(alice=address(1), liquidator=address(2), diamond=address(3),
-                                   legacy_hook=address(4), scalar=Mock(), govern=Mock(), call=Mock(), swap=Mock())
+                                   legacy_hook=address(4), scalar=Mock(), govern=Mock(), call=Mock(), swap=Mock(),
+                                   reward_source_state=Mock())
         self.cycle = Mock(run=self.run, assets=[address(5), address(6)], hook=address(7), pool="0x" + "bb" * 32)
         self.cycle.key = (*self.cycle.assets, 3000, 60, self.cycle.hook)
 
-    def run_swap(self, direction, *, wrong_event=None, wrong_wallet=False, wrong_book=False):
-        before = (100, 200, 300, 400, 500, 600)
+    def run_swap(self, direction, *, wrong_event=None, wrong_wallet=False, wrong_book=False, wrong_claim=None):
+        before = (100, 200, 300, 400, 500, 600, 2100, 2100)
         currencies = self.cycle.assets
         restricted = currencies[1]
         rates, shares = (1000, 2000), (3000, 4000)
@@ -62,14 +63,20 @@ class FeeLifecycleTest(unittest.TestCase):
             if wrong_event == "wrong-leg":
                 records.append(log(self.cycle.hook, fees.FEE_ACCRUED,
                                    [self.cycle.pool, token, hex(int(not specified))], words))
-            deltas = (pol, staker, staker, staker if not wrong_book else staker + 1, creator, treasury)
+            deltas = (pol, staker, staker, staker if not wrong_book else staker + 1, creator, treasury,
+                      charged - int(wrong_claim == "liability"), charged - int(wrong_claim == "inventory"))
             after.append(tuple(prior + delta for prior, delta in zip(before, deltas)))
         if wrong_wallet:
             end_wallet[0] += 1
         self.run.swap.return_value = {"logs": records}
         self.cycle.balances.side_effect = [[10**19, 10**19], end_wallet]
-        with patch.object(fees, "hook_fee_state", side_effect=[before, before, *after]):
-            fees.swap_and_check(self.cycle, "fees-test", direction, rates, shares, restricted=restricted)
+        states = [before, before, *after]
+        self.run.reward_source_state.side_effect = [
+            dict(pending=state[1], liability=state[6], claims=state[7]) for state in states
+        ]
+        self.run.scalar.side_effect = [value for state in states for value in ((0, 0, state[4], state[5]), state[0])]
+        self.cycle.amount.side_effect = [value for state in states for value in state[2:4]]
+        fees.swap_and_check(self.cycle, "fees-test", direction, rates, shares, restricted=restricted)
         self.run.swap.assert_called_with("fees-test", self.cycle.key, direction, -fees.TRADE)
 
     def test_bilateral_receipts_check_fee_rates_rounding_allocation_and_books(self):
@@ -89,6 +96,12 @@ class FeeLifecycleTest(unittest.TestCase):
             with self.subTest(changes=changes):
                 with self.assertRaisesRegex(ValueError, failure):
                     self.run_swap(True, **changes)
+
+    def test_rejects_claim_inventory_or_liability_that_does_not_match_fee(self):
+        for wrong_claim in ("liability", "inventory"):
+            with self.subTest(wrong_claim=wrong_claim):
+                with self.assertRaisesRegex(ValueError, "hook claim liability or PoolManager inventory"):
+                    self.run_swap(True, wrong_claim=wrong_claim)
 
     def run_settlement(self, original_rate, *, wrong_tip=False, wrong_unfunded=False):
         token = self.cycle.assets[0]
