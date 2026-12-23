@@ -87,24 +87,21 @@ def _portfolio(run, position_id, pool_id, assets):
     posm = run.scalar(manager, "positionManager()(address)")
     require(run.scalar(posm, OWNER, token_id).lower() == manager.lower(), "managed liquidity NFT custody drift")
 
-    slot_count, reward_assets, lp_amounts = run.scalar(
-        diamond, LP_REWARDS, position_id, pool_id)
-    weth_slots = [slot for slot in range(int(slot_count)) if reward_assets[slot].lower() == run.weth.lower()]
-    require(len(weth_slots) == 1, "managed pool WETH reward slot missing")
-    slot = weth_slots[0]
-    lp_reward = int(lp_amounts[slot])
-    allocator, = run.scalar(
-        diamond, ALLOCATOR_REWARDS,
-        position_id, pool_id, [slot])
-    require(int(allocator[0]) == slot and allocator[1].lower() == run.weth.lower()
+    slot_count, reward_assets, lp_amounts = run.scalar(diamond, LP_REWARDS, position_id, pool_id)
+    require(int(slot_count) == 2 and [asset.lower() for asset in reward_assets[:2]]
+            == [run.statics.lower(), run.weth.lower()], "managed pool must expose STATICS then WETH LP reward slots")
+    statics_lp_reward, weth_lp_reward = map(int, lp_amounts[:2])
+    require(statics_lp_reward > 0 and weth_lp_reward > 0, "position needs positive STATICS and WETH LP rewards")
+    weth_slot = 1
+    allocator, = run.scalar(diamond, ALLOCATOR_REWARDS, position_id, pool_id, [weth_slot])
+    require(int(allocator[0]) == weth_slot and allocator[1].lower() == run.weth.lower()
             and int(allocator[2]) == int(allocations[1]), "allocator preview differs from the WETH allocation")
     allocator_reward = int(allocator[3])
     native_fees = list(map(int, run.call(diamond, "previewNativeLpFees(uint256,bytes32)(uint256,uint256)",
                                          position_id, pool_id)))
-    require(lp_reward > 0 and allocator_reward > 0 and sum(native_fees) > 0,
-            "position needs positive LP, allocator and native LP fee previews")
-    return (stake, selected_assets, selections, pending_global, allocations, leg, posm, native_fees, slot), (
-        lp_reward, allocator_reward)
+    require(allocator_reward > 0 and sum(native_fees) > 0, "position needs positive allocator and native LP fee previews")
+    return (stake, selected_assets, selections, pending_global, allocations, leg, posm, native_fees), (
+        statics_lp_reward, weth_lp_reward, allocator_reward)
 
 
 def _check_royalty(run, position_id, receiver, bps):

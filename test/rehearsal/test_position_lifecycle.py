@@ -77,7 +77,8 @@ class HandoverRun:
                        ["1"] * 5, ["2"] * 5, ["3"] * 5]],
             "positionManager": [self.posm],
             "previewLpRewards": [["2", [self.statics, self.weth] + [lifecycle.ZERO] * 3,
-                                  ["0", "52" if moved else "51", "0", "0", "0"]]],
+                                  ["60" if moved and self.defect == "statics-lp" else "61",
+                                   "52" if moved else "51", "0", "0", "0"]]],
             "previewGaugeAllocatorRewards": [[["1", self.weth, "1000",
                                                "40" if moved and self.defect == "allocator" else "41"]]],
             "previewNativeLpFees": ["43", "47"],
@@ -144,6 +145,11 @@ class PositionHandoverTests(TestCase):
                 run = HandoverRun(defect)
                 with self.assertRaisesRegex(ValueError, message):
                     lifecycle.handover(run, MAIN, POOL, run.key)
+
+    def test_rejects_falling_statics_lp_rewards_with_weth_rewards_intact(self):
+        run = HandoverRun("statics-lp")
+        with self.assertRaisesRegex(ValueError, "position accrued rewards fell"):
+            lifecycle.handover(run, MAIN, POOL, run.key)
 
     def test_rejects_nonadvancing_reward_pagination(self):
         run = HandoverRun("reward-cursor")
