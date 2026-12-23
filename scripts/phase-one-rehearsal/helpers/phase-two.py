@@ -4,7 +4,10 @@ import json
 import os
 import sys
 from pathlib import Path
-from phase_two_runtime import BASKET, GENERAL, KEY, LAUNCH, MAX, POOL, Q96, ZERO, Rehearsal, abi, command, data, decoded, event_words, keccak, selector, validate_reward_funding
+from phase_two_runtime import (
+    BASKET, GENERAL, KEY, LAUNCH, LP_LEG, MAX, POOL, Q96, Rehearsal, STAKE_POSITION, ZERO, abi, command,
+    data, decoded, event_words, keccak, selector, validate_reward_funding,
+)
 from execution_evidence import isolated, require, save
 import composed_lifecycle
 import configuration_lifecycle
@@ -151,9 +154,7 @@ class PhaseTwo(Rehearsal):
         self.send("legacy-managed-ingress", self.diamond, data(
             "provideLiquidity(uint256,(bytes32,int24,int24,uint128,uint256,uint256,uint256))",
             self.legacy_position, (self.legacy_pool, lower, upper, 10**8, 10**17, 10**22, self.deadline())), value=10**17)
-        self.old_leg = self.scalar(self.diamond,
-            "lpLeg(uint256,bytes32)((address,uint256,int24,int24,uint128,uint256[5],uint256[5],uint256[5]))",
-            self.legacy_position, self.legacy_pool)
+        self.old_leg = self.scalar(self.diamond, LP_LEG, self.legacy_position, self.legacy_pool)
 
     def reward_source_state(self, hook, currency):
         return dict(
@@ -245,9 +246,7 @@ class PhaseTwo(Rehearsal):
         require(self.scalar(self.diamond, "owner()(address)").lower() == self.owner.lower(), "owner changed")
         require(self.scalar(self.diamond, "liquidityManager()(address,bool)").lower() == self.candidate["manager"].lower(),
                 "replacement manager disconnected")
-        require(self.scalar(self.diamond,
-            "lpLeg(uint256,bytes32)((address,uint256,int24,int24,uint128,uint256[5],uint256[5],uint256[5]))",
-            self.legacy_position, self.legacy_pool) == self.old_leg, "legacy LP manager/state changed")
+        require(self.scalar(self.diamond, LP_LEG, self.legacy_position, self.legacy_pool) == self.old_leg, "legacy LP manager/state changed")
         for signature in ("morpho()", "weth()"):
             require(self.scalar(self.diamond, "facetAddress(bytes4)(address)", selector(signature)) == ZERO,
                     "deferred module activated")
@@ -679,7 +678,7 @@ class PhaseTwo(Rehearsal):
             "provideLiquidity(uint256,(bytes32,int24,int24,uint128,uint256,uint256,uint256))",
             position, (pool, -887220, 887220, 10**10, 10**18, 10**18, self.deadline())))
         leg = self.scalar(self.diamond,
-            "lpLeg(uint256,bytes32)((address,uint256,int24,int24,uint128,uint256[5],uint256[5],uint256[5]))", position, pool)
+            LP_LEG, position, pool)
         require(leg[0].lower() == self.candidate["manager"].lower(), "new restricted LP uses old manager")
         self.send("basket-managed-exit", self.diamond,
                   data("exitLiquidity(uint256,bytes32,uint256,uint256,uint256)", position, pool, 0, 0, self.deadline()))
@@ -714,7 +713,7 @@ class PhaseTwo(Rehearsal):
         for asset in self.assets:
             require(int(self.scalar(self.diamond, "globalReservedByToken(address)(uint256)", asset))
                     <= int(self.scalar(asset, "balanceOf(address)(uint256)", self.diamond)), "custody shortfall")
-        require(int(self.scalar(self.diamond, "stakePosition(uint256)((uint256,uint16,uint256,uint256))", self.legacy_position)[0])
+        require(int(self.scalar(self.diamond, STAKE_POSITION, self.legacy_position)[0])
                 == 10**18, "legacy principal changed")
 
     def funding_state(self):

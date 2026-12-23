@@ -17,6 +17,17 @@ GENERAL = "(address,address,uint24,int24,uint160,(uint16,uint16),address,bool,ui
 BASKET = "(string,string,address[],uint256[],(uint256,uint256)[],(uint256,uint256)[],uint16,uint16,uint16,uint16,uint16,uint40)"
 LAUNCH = "(uint24,int24,uint160,uint256,bool)[]"
 POOL = "protocolPool(bytes32)((bytes32," + KEY + ",uint8,bool,uint256,address,address,bool,bool,uint16,uint256))"
+ALLOCATIONS = "gaugePositionAllocations(uint256)(uint40,uint256,(bytes32,uint256,bytes32)[],uint256)"
+GAUGE_RESERVE = (
+    "gaugeReserve()((bool,uint16,uint16,uint40,uint40,uint40,uint40,uint40,uint40,uint64,"
+    "uint40,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256))"
+)
+LP_LEG = "lpLeg(uint256,bytes32)((address,uint256,int24,int24,uint128,uint256[5],uint256[5],uint256[5]))"
+LP_REWARDS = "previewLpRewards(uint256,bytes32)((uint8,address[5],uint256[5]))"
+ALLOCATOR_REWARDS = "previewGaugeAllocatorRewards(uint256,bytes32,uint8[])((uint8,address,uint256,uint256)[])"
+POSITION_STATE = "positionState(uint256)((bool,uint256,uint256,uint256))"
+OWNER = "ownerOf(uint256)(address)"
+STAKE_POSITION = "stakePosition(uint256)((uint256,uint16,uint256,uint256))"
 FIELDS = ["topology", "custody", "tokens", "pools", "identities", "positions"]
 
 
@@ -298,11 +309,9 @@ class Rehearsal:
             state["identities"][address] = self.code(address)
         for position in self.positions:
             state["positions"][str(position)] = self.scalar(self.diamond,
-                "stakePosition(uint256)((uint256,uint16,uint256,uint256))", position)
+                STAKE_POSITION, position)
             state["positions"][str(position)] = dict(stake=state["positions"][str(position)],
-                legs={pool: self.scalar(self.diamond,
-                    "lpLeg(uint256,bytes32)((address,uint256,int24,int24,uint128,uint256[5],uint256[5],uint256[5]))",
-                    position, pool) for pool in self.pools})
+                legs={pool: self.scalar(self.diamond, LP_LEG, position, pool) for pool in self.pools})
         for basket_id, token in self.baskets:
             state["tokens"][token]["status"] = self.scalar(self.diamond, "basketStatus(uint256)(uint8)", basket_id)
             state["tokens"][token]["launchProgress"] = self.call(self.diamond, "basketLaunchProgress(uint256)(uint256,uint256,uint256[])", basket_id)
@@ -318,7 +327,7 @@ class Rehearsal:
             state["morpho"] = dict(
                 position=self.scalar(self.diamond, "morphoPositionMarket(uint256,bytes32)((uint256,uint256,uint256,uint256,bool))",
                                      context["position"], context["market"]),
-                stake=self.scalar(self.diamond, "stakePosition(uint256)((uint256,uint16,uint256,uint256))",
+                stake=self.scalar(self.diamond, STAKE_POSITION,
                                   context["position"]),
                 wallet=self.wallet_state(self.token, self.alice),
                 rewards={asset: self.holder_earned(self.basket_id, self.alice, asset)

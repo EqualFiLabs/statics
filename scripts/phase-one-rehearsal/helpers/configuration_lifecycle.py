@@ -1,17 +1,13 @@
 """Exercise the deployed Safe's governance and configuration paths."""
 
 from execution_evidence import require
-from phase_two_runtime import POOL, data
+from phase_two_runtime import GAUGE_RESERVE, POOL, data
 
 GUARDIAN = "guardian()(address)"
 PAUSED_ACTIONS = "pausedActions()(uint256)"
 SWAPS_PAUSED = "protocolSwapsPaused()(bool)"
 QUARANTINED = "isProtocolPoolQuarantined(bytes32)(bool)"
 SWAPS_BLOCKED = "protocolPoolSwapsBlocked(bytes32)(bool)"
-GAUGE_RESERVE = (
-    "gaugeReserve()((bool,uint16,uint16,uint40,uint40,uint40,uint40,uint40,uint40,uint64,uint40,"
-    "uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256))"
-)
 PAUSE_ACTIONS = (("liquidity", 1 << 5), ("treasury", 1 << 6), ("stake", 1 << 7))
 SETTINGS = (
     ("position-fee", "setPositionCreationFee(uint256)", "positionCreationFee()(uint256)", 2 * 10**15, 3 * 10**15),

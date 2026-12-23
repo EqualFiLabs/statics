@@ -1,29 +1,21 @@
 """Exercise a live WETH/STATICS General V2 position inside the caller's snapshot."""
 from execution_evidence import require
-from phase_two_runtime import GENERAL, MAX, POOL, Q96, ZERO, command, data, keccak
+from phase_two_runtime import (
+    ALLOCATIONS, ALLOCATOR_REWARDS, GAUGE_RESERVE, GENERAL, LP_LEG, LP_REWARDS, MAX, OWNER, POOL,
+    POSITION_STATE, Q96, STAKE_POSITION, ZERO, command, data, keccak,
+)
 
 UNIT = 10**18
 DAY = 86400
 STAKE = 1000 * UNIT
 REWARD_FUNDING = 7 * UNIT
 ALLOCATOR_SHARE_BPS = 2500
-ALLOCATIONS = "gaugePositionAllocations(uint256)(uint40,uint256,(bytes32,uint256,bytes32)[],uint256)"
-GAUGE_RESERVE = (
-    "gaugeReserve()((bool,uint16,uint16,uint40,uint40,uint40,uint40,uint40,uint40,uint64,"
-    "uint40,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256))"
-)
-LP_LEG = "lpLeg(uint256,bytes32)((address,uint256,int24,int24,uint128,uint256[5],uint256[5],uint256[5]))"
-LP_REWARDS = "previewLpRewards(uint256,bytes32)((uint8,address[5],uint256[5]))"
-ALLOCATOR_REWARDS = "previewGaugeAllocatorRewards(uint256,bytes32,uint8[])((uint8,address,uint256,uint256)[])"
 ALLOCATOR_STREAM = (
     "gaugeAllocatorReward(bytes32,uint8)((address,bytes32,uint64,uint40,uint40,uint40,"
     "uint256,uint256,uint256,uint256,uint256,bool))"
 )
 POL_POSITION = "protocolPolPosition(uint256)((uint256,bytes32,address,uint256,int24,int24,uint128,bool))"
 REVENUE = "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256))"
-POSITION_STATE = "positionState(uint256)((bool,uint256,uint256,uint256))"
-OWNER = "ownerOf(uint256)(address)"
-STAKE_POSITION = "stakePosition(uint256)((uint256,uint16,uint256,uint256))"
 RESERVED = "reservedByAccount(bytes32,address)(uint256)"
 UNFUNDED = "unfundedSwapRewards(address)(uint256)"
 

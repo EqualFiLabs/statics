@@ -1,7 +1,10 @@
 """Exercise the transfer of a funded PositionNFT inside the Phase 2 rehearsal."""
 
 from execution_evidence import require
-from phase_two_runtime import POOL, ZERO, data
+from phase_two_runtime import (
+    ALLOCATIONS, ALLOCATOR_REWARDS, LP_LEG, LP_REWARDS, OWNER, POOL, POSITION_STATE, STAKE_POSITION, ZERO,
+    data,
+)
 
 
 MANDATORY = {
@@ -11,14 +14,10 @@ MANDATORY = {
     "position-royalty-max", "position-royalty-zero", "position-royalty-restore",
 }
 
-OWNER = "ownerOf(uint256)(address)"
 OPERATOR = "isApprovedForAll(address,address)(bool)"
 APPROVED = "getApproved(uint256)(address)"
 ROYALTY = "positionRoyalty()(address,uint16)"
 SET_ROYALTY = "setPositionRoyalty(address,uint16)"
-STATE = "positionState(uint256)((bool,uint256,uint256,uint256))"
-ALLOCATIONS = "gaugePositionAllocations(uint256)(uint40,uint256,(bytes32,uint256,bytes32)[],uint256)"
-LP_LEG = "lpLeg(uint256,bytes32)((address,uint256,int24,int24,uint128,uint256[5],uint256[5],uint256[5]))"
 GLOBAL_PAGE = "globalRewardAssetsOfPosition(uint256,uint256,uint256)(address[],uint256)"
 ALLOCATOR_PAGE = "positionGaugeAllocatorPools(uint256,uint256,uint256)(bytes32[],uint256)"
 RANGE_PAGE = "positionGaugePools(uint256,uint256,uint256)(bytes32[],uint256)"
@@ -46,7 +45,7 @@ def _owner_positions(run, account):
 
 def _portfolio(run, position_id, pool_id, assets):
     diamond = run.diamond
-    stake = run.scalar(diamond, "stakePosition(uint256)((uint256,uint16,uint256,uint256))", position_id)
+    stake = run.scalar(diamond, STAKE_POSITION, position_id)
     require(int(stake[0]) > 0 and int(stake[3]) == len(assets), "position needs stake and both reward opt-ins")
     selected_assets = run.scalar(diamond, "positionRewardAssets(uint256)(address[])", position_id)
     counts = run.scalar(diamond, "positionPortfolioCounts(uint256)((uint256,uint256,uint256))", position_id)
@@ -89,13 +88,13 @@ def _portfolio(run, position_id, pool_id, assets):
     require(run.scalar(posm, OWNER, token_id).lower() == manager.lower(), "managed liquidity NFT custody drift")
 
     slot_count, reward_assets, lp_amounts = run.scalar(
-        diamond, "previewLpRewards(uint256,bytes32)((uint8,address[5],uint256[5]))", position_id, pool_id)
+        diamond, LP_REWARDS, position_id, pool_id)
     weth_slots = [slot for slot in range(int(slot_count)) if reward_assets[slot].lower() == run.weth.lower()]
     require(len(weth_slots) == 1, "managed pool WETH reward slot missing")
     slot = weth_slots[0]
     lp_reward = int(lp_amounts[slot])
     allocator, = run.scalar(
-        diamond, "previewGaugeAllocatorRewards(uint256,bytes32,uint8[])((uint8,address,uint256,uint256)[])",
+        diamond, ALLOCATOR_REWARDS,
         position_id, pool_id, [slot])
     require(int(allocator[0]) == slot and allocator[1].lower() == run.weth.lower()
             and int(allocator[2]) == int(allocations[1]), "allocator preview differs from the WETH allocation")
@@ -135,7 +134,7 @@ def handover(run, position_id, pool_id, key):
             and run.scalar(diamond, "symbol()(string)") == "STXPOS", "PositionNFT collection identity drift")
     require(run.scalar(diamond, "tokenURI(uint256)(string)", position_id).startswith("data:application/json;base64,"),
             "PositionNFT metadata URI is missing")
-    state = run.scalar(diamond, STATE, position_id)
+    state = run.scalar(diamond, POSITION_STATE, position_id)
     require(state[0] is True and int(state[2]) > 0, "funded position must have active legs")
     for signature in ("positionInitializing(uint256)(bool)", "isPositionClosable(uint256)(bool)", "locked(uint256)(bool)"):
         require(run.scalar(diamond, signature, position_id) is False, f"unexpected live position state for {signature}")
@@ -181,7 +180,7 @@ def handover(run, position_id, pool_id, key):
     require(_owner_positions(run, alice) == alice_positions - {position_id}
             and _owner_positions(run, bob) == bob_positions | {position_id, *empty_positions},
             "position owner index failed to move funded and empty positions exactly once")
-    require(run.scalar(diamond, STATE, position_id) == state, "position state changed across the transfer")
+    require(run.scalar(diamond, POSITION_STATE, position_id) == state, "position state changed across the transfer")
     after, pending_after = _portfolio(run, position_id, pool_id, assets)
     require(after == before, "position stake, allocation, managed liquidity or reward state changed across the transfer")
     require(all(after_amount >= before_amount for before_amount, after_amount in zip(pending_before, pending_after)),
