@@ -27,7 +27,6 @@ RUN = "run(" + KEY + ",uint256,int256,bool,uint160)"
 BASKET_PENDING_DISTRIBUTION = "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256,uint256))"
 MARKET = "(address,address,uint24,int24,uint160,uint256,uint256,bool)"
 CONVERSION_REQUEST = "(uint256,uint256,uint256[],bool,(address[]," + KEY + "[],bytes[])[])"
-QUOTE = "quotePool(" + GENERAL + ")(((address,address,uint24,int24,address),bytes32,uint160,uint256,uint256,uint256,bytes32))"
 
 # The runner cannot silently complete after deleting or skipping a scenario.
 LIFECYCLE = (

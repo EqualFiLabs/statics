@@ -26,22 +26,28 @@ The existing Safe executes the upgrade on the deployed Diamond. The rollback
 case first checks that a rejected batch preserves state. Only the clean retry
 installs the combined cut. There is no replacement Diamond.
 
-The first post-upgrade lifecycle creates a paid WETH/STATICS General V2 pool.
-A holder stakes STATICS, allocates gauge weight and provides managed liquidity.
-Swaps accrue fees before an approved operator transfers the funded PositionNFT.
-The runner checks portfolio pages, approval clearance, reward previews, LP custody
-and creator authority across the transfer. The PositionNFT represents the
-staked STATICS and managed LP position. BasketToken holder rewards continue to
-use wallet balances.
+The first post-upgrade lifecycle compares a WETH/STATICS General V2 pool quote
+with the paid creation and initialized pool. A holder stakes STATICS, allocates
+gauge weight and provides managed liquidity. Swaps accrue fees before an
+approved operator transfers the funded PositionNFT. The runner checks both
+owners' balances and portfolio pages, approval clearance, active legs, reward
+previews, LP custody and creator authority across the transfer. The PositionNFT
+represents staked STATICS and managed liquidity. BasketToken holder rewards
+continue to use wallet balances.
 
 The guardian and Safe exercise pause, quarantine and recovery controls while
-that position is live. The new owner exits and claims, and the runner checks
-creator and Treasury distributions, pool retirement, gauge balances and
-custody against the pre-existing books. The Safe then changes configuration
-and the runner checks each readback. One snapshot isolates the entire sequence,
-including its time advances and governance changes. The existing receipt
-journal survives restoration. Qualification requires successful lifecycle
-receipts after the same post-upgrade checkpoint used by the wallet cases.
+the position is live. The new owner collects native LP fees, adds and removes
+liquidity, exits and claims. The runner compares the LP receipts against wallet
+movements and checks creator and Treasury distributions, pool retirement and
+fee and gauge custody against the pre-existing books. After the Safe changes
+configuration, the new owner uses an empty position to enroll in rewards and
+stake. The runner checks that opting out and withdrawing during a reward
+restriction returns the principal and preserves existing liabilities.
+
+One snapshot isolates this sequence, including its time advances and governance
+changes. The receipt journal survives restoration. Qualification requires
+ordered successful lifecycle receipts after the same post-upgrade checkpoint
+used by the wallet cases.
 
 The wallet cases branch from the mined post-upgrade state before the first
 ordinary basket launch. Each branch must restore its starting block. They
