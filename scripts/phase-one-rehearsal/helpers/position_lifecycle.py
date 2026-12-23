@@ -7,12 +7,12 @@ from phase_two_runtime import (
 )
 
 
-MANDATORY = {
+HANDOVER = (
     "position-sync-owner-index", "position-create-empty-a", "position-create-empty-b",
     "position-operator-approve", "position-safe-transfer", "position-safe-transfer-data",
-    "position-operator-revoke", "position-token-approve", "position-live-transfer",
-    "position-royalty-max", "position-royalty-zero", "position-royalty-restore",
-}
+    "position-operator-revoke", "position-royalty-max", "position-token-approve", "position-live-transfer",
+    "position-royalty-zero", "position-royalty-restore",
+)
 
 OPERATOR = "isApprovedForAll(address,address)(bool)"
 APPROVED = "getApproved(uint256)(address)"

@@ -19,21 +19,23 @@ REVENUE = "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint
 RESERVED = "reservedByAccount(bytes32,address)(uint256)"
 UNFUNDED = "unfundedSwapRewards(address)(uint256)"
 
-MANDATORY = {
+OPEN = (
     "composed-pool-create", "composed-stake", "composed-gauge-fund", "composed-gauge-schedule",
     "composed-allocate", "composed-lp-open", "composed-slot-append", "composed-allocator-share",
     "composed-direct-fund", "composed-pol-activate", "composed-staker-checkpoint",
     "composed-swap-currency0", "composed-swap-currency1", "composed-gauge-checkpoint",
-    "composed-pol-open", "composed-creator-propose", "composed-creator-accept", "composed-deallocate",
+    *(f"composed-{step}-currency{i}" for i in (0, 1) for step in ("pol-settle", "revenue-settle")),
+    "composed-pol-open",
+)
+SETTLE = (
+    "composed-creator-propose", "composed-creator-accept",
+    "composed-global-fund-currency0", "composed-global-fund-currency1", "composed-deallocate",
     "composed-decommission-start", "composed-lp-exit", "composed-lp-claim", "composed-allocator-claim",
     "composed-allocator-dust", "composed-global-claim", "composed-slot-reconcile-0",
     "composed-slot-reconcile-1", "composed-unstake", "composed-position-close",
     "composed-pol-close", "composed-decommission-finish",
-} | {
-    f"composed-{step}-currency{index}"
-    for step in ("pol-settle", "revenue-settle", "global-fund", "creator-claim", "treasury-distribute")
-    for index in (0, 1)
-}
+    *(f"composed-{step}-currency{i}" for i in (0, 1) for step in ("creator-claim", "treasury-distribute")),
+)
 
 
 class ComposedLifecycle:

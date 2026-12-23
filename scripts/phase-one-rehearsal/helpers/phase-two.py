@@ -30,10 +30,10 @@ CONVERSION_REQUEST = "(uint256,uint256,uint256[],bool,(address[]," + KEY + "[],b
 QUOTE = "quotePool(" + GENERAL + ")(((address,address,uint24,int24,address),bytes32,uint160,uint256,uint256,uint256,bytes32))"
 
 # The runner cannot silently complete after deleting or skipping a scenario.
-LIFECYCLE = {
-    "lifecycle-pool-creation-fee", *composed_lifecycle.MANDATORY, *position_lifecycle.MANDATORY,
-    *configuration_lifecycle.MANDATORY,
-}
+LIFECYCLE = (
+    "lifecycle-pool-creation-fee", *composed_lifecycle.OPEN, *position_lifecycle.HANDOVER,
+    *configuration_lifecycle.CONTROLS, *composed_lifecycle.SETTLE, *configuration_lifecycle.CONFIGURE,
+)
 MANDATORY = {
     *LIFECYCLE,
     "legacy-stake", "legacy-managed-ingress", "upgrade-late-rollback", "upgrade-cut",
@@ -92,7 +92,8 @@ def check_lifecycle(cases, anchor):
     for name in LIFECYCLE:
         row = cases.get(name)
         require(row and row["status"] == "0x1" and int(row["blockNumber"], 16) > height,
-                "missing successful post-upgrade lifecycle receipt: " + name)
+                "missing or out-of-order successful post-upgrade lifecycle receipt: " + name)
+        height = int(row["blockNumber"], 16)
 
 
 def retained_lifecycle(run):
@@ -110,8 +111,8 @@ def retained_lifecycle(run):
         run.govern("lifecycle-pool-creation-fee", "setPoolCreationFee(uint256)", 1)
         composed_lifecycle.exercise(run, transfer_and_exercise_controls)
         configuration_lifecycle.configure(run)
-        observed = set(run.required) - prior
-        require(observed == LIFECYCLE, "incomplete successful lifecycle evidence: " + str(sorted(observed ^ LIFECYCLE)))
+        observed = tuple(name for name in run.required if name not in prior)
+        require(observed == LIFECYCLE, "incomplete or out-of-order lifecycle evidence")
         for name in observed:
             require(run.required[name]["status"] == "0x1", "unsuccessful lifecycle case: " + name)
     return start

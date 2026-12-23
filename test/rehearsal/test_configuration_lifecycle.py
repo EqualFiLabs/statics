@@ -144,8 +144,7 @@ class ConfigurationLifecycleTests(unittest.TestCase):
                          {run.alice})
         lifecycle.configure(run)
         named = [label for label, _, _, _ in run.calls if label]
-        self.assertEqual(len(named), len(lifecycle.MANDATORY))
-        self.assertEqual(set(named), lifecycle.MANDATORY)
+        self.assertEqual(tuple(named), lifecycle.CONTROLS + lifecycle.CONFIGURE)
         self.assertEqual(run.settings["treasury()(address)"], run.bob)
         self.assertEqual(run.settings["maxRewardAssetsPerPosition()(uint256)"], 18)
         self.assertFalse(run.trusted)

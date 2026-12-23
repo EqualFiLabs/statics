@@ -17,27 +17,34 @@ class RetainedLifecycleTest(unittest.TestCase):
     def setUp(self):
         self.start = {"number": "0x12", "hash": "0x1234"}
         self.case = dict(status="0x1", blockNumber="0x13")
-        self.cases = {name: self.case.copy() for name in phase.LIFECYCLE}
+        self.cases = {name: dict(self.case, blockNumber=hex(height))
+                      for height, name in enumerate(phase.LIFECYCLE, 0x13)}
         self.cases.update({
             "upgrade-cut": dict(status="0x1", blockNumber="0x10"),
             "pol-zero-activation-fee": dict(status="0x1", blockNumber="0x12", blockHash="0x1234"),
         })
 
     def test_release_requires_success_after_the_exact_checkpoint(self):
-        self.assertLessEqual(phase.LIFECYCLE, phase.MANDATORY)
+        self.assertLessEqual(set(phase.LIFECYCLE), phase.MANDATORY)
         phase.check_lifecycle(self.cases, self.start)
         with self.assertRaisesRegex(ValueError, "checkpoint drift"):
             phase.check_lifecycle(self.cases, self.start | {"hash": "0x4567"})
-        for group in (phase.composed_lifecycle, phase.position_lifecycle, phase.configuration_lifecycle):
-            name = next(iter(group.MANDATORY))
+        for name in ("composed-pool-create", "position-live-transfer", "config-treasury"):
             for changes in ({"blockNumber": "0x12"}, {"status": "0x0"}, None):
                 rows = dict(self.cases)
                 if changes:
-                    rows[name] = self.case | changes
+                    rows[name] = rows[name] | changes
                 else:
                     del rows[name]
                 with self.subTest(name=name, changes=changes), self.assertRaisesRegex(ValueError, name):
                     phase.check_lifecycle(rows, self.start)
+
+    def test_release_rejects_shared_heights_or_transfer_after_exit(self):
+        transfer = "position-live-transfer"
+        for other in ("position-token-approve", "composed-lp-exit"):
+            cases = self.cases | {transfer: self.cases[other]}
+            with self.subTest(other=other), self.assertRaisesRegex(ValueError, "out-of-order"):
+                phase.check_lifecycle(cases, self.start)
 
     def test_transfer_and_controls_share_the_live_pool_before_settlement(self):
         events = []
@@ -47,20 +54,20 @@ class RetainedLifecycleTest(unittest.TestCase):
 
         def record(group, event):
             events.append(event)
-            run.required.update(dict.fromkeys(group.MANDATORY, self.case))
+            run.required.update(dict.fromkeys(group, self.case))
 
         def exercise(active, transfer):
-            events.append("open")
+            record(phase.composed_lifecycle.OPEN, "open")
             transfer(active, 19, "pool", "key")
-            record(phase.composed_lifecycle, "settle")
+            record(phase.composed_lifecycle.SETTLE, "settle")
 
         with (patch.object(phase.composed_lifecycle, "exercise", side_effect=exercise),
               patch.object(phase.position_lifecycle, "handover",
-                           side_effect=lambda *_: record(phase.position_lifecycle, "transfer")) as handover,
+                           side_effect=lambda *_: record(phase.position_lifecycle.HANDOVER, "transfer")) as handover,
               patch.object(phase.configuration_lifecycle, "controls",
-                           side_effect=lambda *_: events.append("controls")) as controls,
+                           side_effect=lambda *_: record(phase.configuration_lifecycle.CONTROLS, "controls")) as controls,
               patch.object(phase.configuration_lifecycle, "configure",
-                           side_effect=lambda *_: record(phase.configuration_lifecycle, "configure"))):
+                           side_effect=lambda *_: record(phase.configuration_lifecycle.CONFIGURE, "configure"))):
             self.assertEqual(phase.retained_lifecycle(run), self.start)
         handover.assert_called_once_with(run, 19, "pool", "key")
         controls.assert_called_once_with(run, "pool")
@@ -78,6 +85,6 @@ class RetainedLifecycleTest(unittest.TestCase):
         run = Mock(required={"upgrade-cut": {"status": "0x1"}})
         run.rpc.side_effect = [self.start, "0x1", True, self.start]
         with (patch.object(phase.composed_lifecycle, "exercise"), patch.object(phase.configuration_lifecycle, "configure"),
-              self.assertRaisesRegex(ValueError, "incomplete successful lifecycle")):
+              self.assertRaisesRegex(ValueError, "incomplete or out-of-order lifecycle")):
             phase.retained_lifecycle(run)
         self.assertEqual(run.rpc.call_args_list[-2].args, ("evm_revert", ["0x1"]))

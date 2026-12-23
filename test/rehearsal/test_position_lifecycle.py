@@ -118,8 +118,7 @@ class PositionHandoverTests(TestCase):
         run = HandoverRun()
         lifecycle.handover(run, MAIN, POOL, run.key)
         transactions = {row[0]: row[1:] for row in run.transactions}
-        self.assertEqual(set(transactions), lifecycle.MANDATORY)
-        self.assertEqual(len(run.transactions), len(lifecycle.MANDATORY))
+        self.assertEqual(tuple(row[0] for row in run.transactions), lifecycle.HANDOVER)
         self.assertEqual(transactions["position-live-transfer"], (
             run.diamond, "transferFrom(address,address,uint256)", (run.alice, run.bob, MAIN), run.liquidator, 0))
         self.assertEqual(transactions["position-safe-transfer"], (

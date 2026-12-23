@@ -16,12 +16,16 @@ SETTINGS = (
     ("gauge-duration", "setGaugeRewardDuration(uint40)", "gaugeRewardDuration()(uint40)", 8 * 86400, 9 * 86400),
     ("gauge-cooldown", "setGaugeAllocationCooldown(uint40)", "gaugeAllocationCooldown()(uint40)", 7200, 3600),
 )
-MANDATORY = {
-    "config-guardian", "config-guardian-restore", "config-swap-pause", "config-swap-resume",
-    "config-pool-quarantine", "config-pool-release", "config-maintenance", "config-treasury", "config-gauge-release",
+CONTROLS = (
+    "config-guardian",
     *(f"config-{verb}-{action}" for action, _ in PAUSE_ACTIONS for verb in ("pause", "resume")),
+    "config-pool-quarantine", "config-pool-release", "config-swap-pause", "config-swap-resume",
+    "config-guardian-restore",
+)
+CONFIGURE = (
     *(f"config-{name}" for name, *_ in SETTINGS),
-}
+    "config-maintenance", "config-treasury", "config-gauge-release",
+)
 
 
 def _expect_swaps(run, pool_id, paused, quarantined):
