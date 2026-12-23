@@ -16,6 +16,8 @@ def address(number):
 
 POOL_ID = f"0x{9:064x}"
 PERMISSIONED = "permissionedLiquidityIntegration()(address,address,address,address,bool)"
+POSITION = 34
+STAKE = 10**18
 SCALAR_SETTERS = {
     "setGuardian(address)": "guardian()(address)",
     "setTreasury(address)": "treasury()(address)",
@@ -45,6 +47,14 @@ class LocalRun:
         self.permissioned = permissioned
         self.permissioned_hook, self.permissioned_router = address(11), address(12)
         self.trusted = True
+        self.position_owner = self.bob
+        self.bob_balance, self.diamond_balance, self.reserved, self.total_staked = (100 * STAKE,) * 4
+        self.stake_balance = self.allowance = 0
+        self.reward_assets = []
+        self.restrictions = {self.weth: False, self.statics: False}
+        self.restriction_nonce = 7
+        self.reward_liability = 700
+        self.staking_account = f"0x{31:064x}"
         self.settings = {
             "guardian()(address)": self.executor,
             "treasury()(address)": self.alice,
@@ -63,6 +73,11 @@ class LocalRun:
         self.calls = []
 
     def scalar(self, target, signature, *args):
+        if target == self.statics:
+            if signature == "balanceOf(address)(uint256)":
+                return {self.bob: self.bob_balance, self.diamond: self.diamond_balance}[args[0]]
+            assert signature == "allowance(address,address)(uint256)" and args == (self.bob, self.diamond)
+            return self.allowance
         if signature == "getLiquidity(bytes32)(uint128)" and target == self.state_view and args == (POOL_ID,):
             return self.live_liquidity
         if signature == "trustedPeriphery(address)(bool)" and target == self.permissioned_hook:
@@ -83,6 +98,38 @@ class LocalRun:
             return self.global_pause or self.quarantine or (self.pool_released and self.stuck_blocked_after_release)
         if signature == lifecycle.GAUGE_RESERVE:
             return self.reserve.copy()
+        if signature == "nextPositionId()(uint256)":
+            return POSITION + 1
+        if signature == "ownerOf(uint256)(address)" and args == (POSITION,):
+            return self.position_owner
+        if signature == "isPositionClosable(uint256)(bool)" and args == (POSITION,):
+            return self.stake_balance == 0 and not self.reward_assets
+        if signature == "stakingCustodyAccount()(bytes32)":
+            return self.staking_account
+        if signature == "reservedByAccount(bytes32,address)(uint256)" and args == (self.staking_account, self.statics):
+            return self.reserved
+        if signature == "totalStaked()(uint256)":
+            return self.total_staked
+        if signature == "outstandingGlobalRewardLiability(address)(uint256)" and args[0] in self.restrictions:
+            return self.reward_liability
+        if signature == "unfundedSwapRewards(address)(uint256)" and args[0] in self.restrictions:
+            return 100
+        if signature == "globalReservedByToken(address)(uint256)" and args[0] in self.restrictions:
+            return self.reserved + self.reward_liability if args[0] == self.statics else self.reward_liability
+        if signature == "rewardRestricted(address)(bool)":
+            return self.restrictions[args[0]]
+        if signature == "rewardRestrictionNonce(address)(uint64)" and args == (self.weth,):
+            return self.restriction_nonce
+        if signature == "canAccrueStakerRewards(address)(bool)" and args == (self.weth,):
+            return not self.restrictions[self.weth]
+        if signature == "stakePosition(uint256)((uint256,uint16,uint256,uint256))" and args == (POSITION,):
+            return (self.stake_balance, 10000, 0, len(self.reward_assets))
+        if signature == "rewardSelection(uint256,address)((bool,uint256,uint256,uint256,uint256,uint40))":
+            position, asset = args
+            assert position == POSITION and asset in self.reward_assets
+            return (True, 0, 0, self.stake_balance, self.stake_balance, 90000)
+        if signature == "positionRewardAssets(uint256)(address[])" and args == (POSITION,):
+            return self.reward_assets.copy()
         return self.settings[signature]
 
     def call(self, target, signature):
@@ -110,19 +157,56 @@ class LocalRun:
                 self.reserve[1:4] = [args[0], 0, 0]
         elif signature == "setPermissionedTrustedPeriphery(address,bool)" and args[0] == self.permissioned_router:
             self.trusted = args[1]
+        elif signature == "addRewardRestriction(address)" and args == (self.weth,):
+            assert not self.restrictions[self.weth]
+            self.restrictions[self.weth] = True
+            self.restriction_nonce += 1
+        elif signature == "removeRewardRestriction(address)" and args == (self.weth,):
+            assert self.restrictions[self.weth]
+            self.restrictions[self.weth] = False
         else:
             raise AssertionError(signature)
 
+    def approve(self, token, spender, *, sender, amount):
+        assert (token, spender, sender, amount) == (self.statics, self.diamond, self.bob, STAKE)
+        self.allowance = amount
+
     def send(self, label, target, calldata, *, sender):
         signature, *args = calldata
-        assert target == self.diamond and sender == self.settings["guardian()(address)"] and sender != self.owner
+        assert target == self.diamond and sender != self.owner
+        if signature.startswith(("pause", "quarantine")):
+            assert sender == self.settings["guardian()(address)"]
+        else:
+            assert sender == self.bob and args[0] == POSITION
         self.calls.append((label, sender, signature, tuple(args)))
+        if signature in self.writes_ignored:
+            return
         if signature == "pause(uint256)":
             self.paused |= args[0]
         elif signature == "pauseProtocolSwaps()":
             self.global_pause = True
         elif signature == "quarantineProtocolPool(bytes32)" and args == [POOL_ID]:
             self.quarantine = True
+        elif signature == "optInRewardAssets(uint256,address[])" and args[1] == [self.weth, self.statics]:
+            assert not any(self.restrictions.values())
+            self.reward_assets = args[1].copy()
+        elif signature == "stake(uint256,uint256)" and args[1] == self.allowance == STAKE:
+            self.allowance = 0
+            self.stake_balance += STAKE
+            self.bob_balance -= STAKE
+            self.diamond_balance += STAKE
+            self.reserved += STAKE
+            self.total_staked += STAKE
+        elif signature == "optOutRewardAssets(uint256,address[])" and args[1] == self.reward_assets:
+            assert self.restrictions[self.weth] and self.stake_balance == STAKE
+            self.reward_assets.clear()
+        elif signature == "unstake(uint256,uint256,address)" and args[1:] == [STAKE, self.bob]:
+            assert self.restrictions[self.weth] and self.stake_balance == STAKE and not self.reward_assets
+            self.stake_balance -= STAKE
+            self.bob_balance += STAKE
+            self.diamond_balance -= STAKE
+            self.reserved -= STAKE
+            self.total_staked -= STAKE
         else:
             raise AssertionError(signature)
 
@@ -149,6 +233,13 @@ class ConfigurationLifecycleTests(unittest.TestCase):
         self.assertEqual(run.settings["maxRewardAssetsPerPosition()(uint256)"], 18)
         self.assertFalse(run.trusted)
         self.assertEqual(run.reserve[1:4], [500, 1000, 900])
+        self.assertEqual(run.bob_balance, 100 * STAKE)
+        self.assertEqual(run.reserved, 100 * STAKE)
+        self.assertEqual(run.stake_balance, 0)
+        self.assertEqual(run.reward_assets, [])
+        self.assertFalse(run.restrictions[run.weth])
+        self.assertEqual(run.restriction_nonce, 8)
+        self.assertEqual(run.reward_liability, 700)
 
     def test_inactive_gauge_at_reward_limit_without_permissioned_integration(self):
         run = LocalRun(activated=False, at_limit=True, permissioned=False)
@@ -195,3 +286,39 @@ class ConfigurationLifecycleTests(unittest.TestCase):
                 run.writes_ignored.add(signature)
                 with self.assertRaisesRegex(ValueError, message):
                     lifecycle.configure(run)
+
+    def test_reward_policy_requires_bobs_empty_position(self):
+        for field, replacement in (("position_owner", address(99)), ("stake_balance", STAKE)):
+            with self.subTest(field=field):
+                run = LocalRun()
+                setattr(run, field, replacement)
+                with self.assertRaisesRegex(ValueError, "Bob's last issued empty position"):
+                    lifecycle.configure(run)
+                self.assertFalse(any(label == "config-reward-opt-in" for label, *_ in run.calls))
+
+    def test_reward_policy_checks_stake_opt_out_unstake_and_restriction_readbacks(self):
+        for signature, message in (
+            ("stake(uint256,uint256)", "reserve Bob's exact principal"),
+            ("addRewardRestriction(address)", "restriction did not take effect"),
+            ("optOutRewardAssets(uint256,address[])", "did not clear selections"),
+            ("unstake(uint256,uint256,address)", "did not return Bob's principal"),
+            ("removeRewardRestriction(address)", "restriction was not removed"),
+        ):
+            with self.subTest(signature=signature):
+                run = LocalRun()
+                run.writes_ignored.add(signature)
+                with self.assertRaisesRegex(ValueError, message):
+                    lifecycle.configure(run)
+
+    def test_reward_policy_checks_existing_liabilities_after_restoration(self):
+        run = LocalRun()
+        govern = run.govern
+
+        def record_liability_change(label, signature, *args):
+            govern(label, signature, *args)
+            if signature == "removeRewardRestriction(address)":
+                run.reward_liability -= 1
+
+        with patch.object(run, "govern", side_effect=record_liability_change):
+            with self.assertRaisesRegex(ValueError, "changed existing liabilities"):
+                lifecycle.configure(run)

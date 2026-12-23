@@ -1,7 +1,7 @@
 """Exercise the deployed Safe's governance and configuration paths."""
 
 from execution_evidence import require
-from phase_two_runtime import GAUGE_RESERVE, POOL, data
+from phase_two_runtime import GAUGE_RESERVE, OWNER, POOL, STAKE_POSITION, data
 
 GUARDIAN = "guardian()(address)"
 PAUSED_ACTIONS = "pausedActions()(uint256)"
@@ -25,6 +25,8 @@ CONTROLS = (
 CONFIGURE = (
     *(f"config-{name}" for name, *_ in SETTINGS),
     "config-maintenance", "config-treasury", "config-gauge-release",
+    "config-reward-opt-in", "config-stake", "config-reward-restriction-add",
+    "config-reward-opt-out", "config-unstake", "config-reward-restriction-remove",
 )
 
 
@@ -127,3 +129,74 @@ def configure(run):
     else:
         require(int(reserve[1]) == updated and int(reserve[2]) == int(reserve[3]) == 0,
                 "pre-activation gauge release readback mismatch")
+
+    _exercise_reward_policy(run)
+
+
+def _exercise_reward_policy(run):
+    diamond, bob, statics, weth = run.diamond, run.bob, run.statics, run.weth
+    assets = [weth, statics]
+    # Handover minted two empty positions for Bob. Settlement closed the original funded position.
+    position = int(run.scalar(diamond, "nextPositionId()(uint256)")) - 1
+    closable = "isPositionClosable(uint256)(bool)"
+    require(position > 0 and run.scalar(diamond, OWNER, position).lower() == bob.lower()
+            and run.scalar(diamond, closable, position) is True,
+            "reward policy rehearsal needs Bob's last issued empty position")
+    restricted = "rewardRestricted(address)(bool)"
+    nonce_view = "rewardRestrictionNonce(address)(uint64)"
+    require(all(run.scalar(diamond, restricted, asset) is False for asset in assets),
+            "reward policy rehearsal needs both reward assets available")
+    nonce = int(run.scalar(diamond, nonce_view, weth))
+    staking = run.scalar(diamond, "stakingCustodyAccount()(bytes32)")
+
+    def principal():
+        return (
+            int(run.scalar(statics, "balanceOf(address)(uint256)", bob)),
+            int(run.scalar(statics, "balanceOf(address)(uint256)", diamond)),
+            int(run.scalar(diamond, "reservedByAccount(bytes32,address)(uint256)", staking, statics)),
+            int(run.scalar(diamond, "totalStaked()(uint256)")),
+        )
+
+    def liabilities():
+        return tuple(int(run.scalar(diamond, signature, asset)) for asset in assets for signature in (
+            "outstandingGlobalRewardLiability(address)(uint256)", "unfundedSwapRewards(address)(uint256)",
+            "globalReservedByToken(address)(uint256)",
+        ))
+
+    before = principal()
+    reward_baseline = liabilities()
+    amount = 10**18
+    require(before[0] >= amount, "Bob has insufficient STATICS returned from settlement")
+    run.approve(statics, diamond, sender=bob, amount=amount)
+    allowance = "allowance(address,address)(uint256)"
+    require(int(run.scalar(statics, allowance, bob, diamond)) == amount, "stake approval readback mismatch")
+    run.send("config-reward-opt-in", diamond, data("optInRewardAssets(uint256,address[])", position, assets), sender=bob)
+    run.send("config-stake", diamond, data("stake(uint256,uint256)", position, amount), sender=bob)
+    balance, _, claims, selected = map(int, run.scalar(diamond, STAKE_POSITION, position))
+    require((balance, claims, selected) == (amount, 0, len(assets))
+            and principal() == (before[0] - amount, before[1] + amount, before[2] + amount, before[3] + amount)
+            and int(run.scalar(statics, allowance, bob, diamond)) == 0,
+            "stake did not consume the allowance and reserve Bob's exact principal")
+    for asset in assets:
+        selected, eligible, _, pending, *_ = run.scalar(
+            diamond, "rewardSelection(uint256,address)((bool,uint256,uint256,uint256,uint256,uint40))", position, asset)
+        require(selected is True and int(eligible) + int(pending) == amount, "stake did not enroll the reward asset")
+
+    run.govern("config-reward-restriction-add", "addRewardRestriction(address)", weth)
+    require(run.scalar(diamond, restricted, weth) is True
+            and int(run.scalar(diamond, nonce_view, weth)) == nonce + 1
+            and run.scalar(diamond, "canAccrueStakerRewards(address)(bool)", weth) is False,
+            "reward restriction did not take effect")
+    run.send("config-reward-opt-out", diamond, data("optOutRewardAssets(uint256,address[])", position, assets), sender=bob)
+    balance, _, claims, selected = map(int, run.scalar(diamond, STAKE_POSITION, position))
+    require((balance, claims, selected) == (amount, 0, 0)
+            and not run.scalar(diamond, "positionRewardAssets(uint256)(address[])", position),
+            "reward opt-out did not clear selections while preserving stake")
+    run.send("config-unstake", diamond, data("unstake(uint256,uint256,address)", position, amount, bob), sender=bob)
+    require(principal() == before and run.scalar(diamond, closable, position) is True,
+            "unstake did not return Bob's principal and restore the empty position")
+
+    run.govern("config-reward-restriction-remove", "removeRewardRestriction(address)", weth)
+    require(run.scalar(diamond, restricted, weth) is False
+            and int(run.scalar(diamond, nonce_view, weth)) == nonce + 1, "reward restriction was not removed")
+    require(liabilities() == reward_baseline, "reward policy rehearsal changed existing liabilities")
