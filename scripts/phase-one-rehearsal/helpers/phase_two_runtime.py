@@ -7,6 +7,7 @@ import subprocess
 import time
 from chain_gas_policy import transaction_limit, validate as validate_gas_policy
 from execution_evidence import view_block, append, calls, capture, local_rpc, require, save, validate_cases
+from phase_two_pin import CANDIDATE_ROLES, FACET_COUNT, SELECTOR_COUNT, fork_pin
 
 ZERO = "0x" + "00" * 20
 MAX = 2**256 - 1
@@ -16,6 +17,28 @@ GENERAL = "(address,address,uint24,int24,uint160,(uint16,uint16),address,bool,ui
 BASKET = "(string,string,address[],uint256[],(uint256,uint256)[],(uint256,uint256)[],uint16,uint16,uint16,uint16,uint16,uint40)"
 LAUNCH = "(uint24,int24,uint160,uint256,bool)[]"
 POOL = "protocolPool(bytes32)((bytes32," + KEY + ",uint8,bool,uint256,address,address,bool,bool,uint16,uint256))"
+ALLOCATIONS = "gaugePositionAllocations(uint256)(uint40,uint256,(bytes32,uint256,bytes32)[],uint256)"
+GAUGE_RESERVE = (
+    "gaugeReserve()((bool,uint16,uint16,uint40,uint40,uint40,uint40,uint40,uint40,uint64,"
+    "uint40,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256))"
+)
+LP_LEG = "lpLeg(uint256,bytes32)((address,uint256,int24,int24,uint128,uint256[5],uint256[5],uint256[5]))"
+LP_REWARDS = "previewLpRewards(uint256,bytes32)((uint8,address[5],uint256[5]))"
+ALLOCATOR_REWARDS = "previewGaugeAllocatorRewards(uint256,bytes32,uint8[])((uint8,address,uint256,uint256)[])"
+POSITION_STATE = "positionState(uint256)((bool,uint256,uint256,uint256))"
+OWNER = "ownerOf(uint256)(address)"
+STAKE_POSITION = "stakePosition(uint256)((uint256,uint16,uint256,uint256))"
+UNIT = 10**18
+DAY = 86400
+POL_POSITION = "protocolPolPosition(uint256)((uint256,bytes32,address,uint256,int24,int24,uint128,bool))"
+REVENUE = "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256))"
+RESERVED = "reservedByAccount(bytes32,address)(uint256)"
+UNFUNDED = "unfundedSwapRewards(address)(uint256)"
+FEE_ACCOUNT = "feeCustodyAccount()(bytes32)"
+FEES_COLLECTED = "ManagedLiquidityFeesCollected(uint256,bytes32,uint256,address,uint256,uint256)"
+LP_CHANGED = (
+    "ManagedLiquidityChanged(uint256,bytes32,uint256,(uint128,uint128,address,address,uint256,uint256,uint256,uint256))"
+)
 FIELDS = ["topology", "custody", "tokens", "pools", "identities", "positions"]
 
 
@@ -54,6 +77,72 @@ def keccak(value):
     return ethereum_keccak.new(digest_bits=256, data=value).digest()
 
 
+REWARD_SWAPS = {
+    "generalFirst": ("general-swap-in", "general-swap-out"),
+    "generalSecond": ("general-second-swap",),
+    "basket": ("basket-swap-in", "basket-swap-out", "basket-exact-output"),
+}
+
+
+def event_words(receipt, emitter, signature, indexed, count):
+    topic = "0x" + keccak(signature.encode()).hex()
+    topics = ["0x" + value.removeprefix("0x").lower().zfill(64) for value in indexed]
+    for log in receipt["logs"]:
+        if (log["address"].lower() == emitter.lower()
+                and [value.lower() for value in log["topics"]] == [topic, *topics]):
+            raw = log["data"].removeprefix("0x")
+            require(len(raw) == 64 * count, "unexpected event data length: " + signature)
+            yield [int(raw[start:start + 64], 16) for start in range(0, len(raw), 64)]
+
+
+def swap_reward(receipts, hook, pool, currency):
+    signature = "SwapLegFeeAccrued(bytes32,address,bool," + ",".join(["uint256"] * 7) + ")"
+    return sum(words[4] for receipt in receipts for specified in ("0x00", "0x01")
+               for words in event_words(receipt, hook, signature, [pool, currency, specified], 7))
+
+
+def validate_reward_funding(evidence, receipt, source_receipts, candidate):
+    diamond, weth, before, after = (evidence[name] for name in ("diamond", "weth", "before", "after"))
+    require(diamond.lower() == candidate["diamond"].lower()
+            and weth.lower() == candidate.get("weth", weth).lower(), "funding Diamond or WETH binding drift")
+    sources = evidence["poolIds"]
+    require(set(sources) == set(REWARD_SWAPS) and len(set(sources.values())) == len(REWARD_SWAPS),
+            "funding requires two distinct General pools and one Basket pool")
+    earned = {name: swap_reward((source_receipts[label] for label in labels),
+                                candidate["basketHook" if name == "basket" else "generalHookV2"],
+                                sources[name], weth if name == "basket" else ZERO)
+              for name, labels in REWARD_SWAPS.items()}
+    initial = before["sources"]
+    legacy_native, legacy_weth = (initial[name]["pending"] for name in ("legacyNative", "legacyWeth"))
+    require(legacy_native > 0 and all(value > 0 for value in earned.values()),
+            "reward funding must cover every source")
+    amounts = {"legacyNative": legacy_native, "legacyWeth": legacy_weth,
+               "generalNative": earned["generalFirst"] + earned["generalSecond"], "basketWeth": earned["basket"]}
+    total = sum(amounts.values())
+    require(evidence["transactionHash"] == receipt["transactionHash"], "funding receipt mismatch")
+    require(before["unfunded"] == total and after["unfunded"] == 0, "unfunded WETH does not equal the source total")
+    for name, amount in amounts.items():
+        old, new = initial[name], after["sources"][name]
+        require(old["pending"] == amount and new["pending"] == 0 and old["claims"] == old["liability"]
+                and new["claims"] == new["liability"] == old["liability"] - amount,
+                "funding source claims do not reconcile: " + name)
+    for name in ("balance", "globalReserve", "feeReserve"):
+        require(after[name] - before[name] == total, "funded WETH delta drift: " + name)
+    for name in ("nativeBalance", "rewardBook", "positionRewards"):
+        require(after[name] == before[name], "funding changed reward ownership or native custody: " + name)
+    remaining = total
+    expected_funded = []
+    for amount in (legacy_native + legacy_weth, earned["generalFirst"], earned["generalSecond"], earned["basket"]):
+        remaining -= amount
+        expected_funded.append([amount, remaining])
+    actual_funded = list(event_words(receipt, diamond, "SwapRewardFunded(address,uint256,uint256)", [weth], 2))
+    require(actual_funded == expected_funded, "funding receipt does not match the source order and amounts")
+    wraps = list(event_words(receipt, diamond, "NativeRevenueWrappedToWeth(address,uint256)", [weth], 1))
+    require(wraps == [[legacy_native], [earned["generalFirst"]], [earned["generalSecond"]]],
+            "funding receipt does not reconcile the native-to-WETH wrap amounts")
+    return dict(earned, legacyNative=legacy_native, legacyWeth=legacy_weth, funded=total)
+
+
 def create3(factory, salt):
     create_x = bytes.fromhex("ba5ed099633d3b313e4d5f7bdc1305d3c28ba5ed")
     proxy_hash = bytes.fromhex("21c35dbe1b344a2488cf3321d6ce542f8e9f305544ff09e4993a62319a497c1f")
@@ -82,6 +171,9 @@ class Rehearsal:
         self.repo = Path(__file__).resolve().parents[3]
         self.candidate = json.loads((self.root / "candidate.json").read_text())
         self.fixture = json.loads((self.repo / "test/fixtures/immutable-hooks-phase-one.json").read_text())
+        self.fork_block, self.fork_hash = fork_pin(os.environ)
+        require((int(os.environ["FORK_BLOCK"]), os.environ["FORK_BLOCK_HASH"]) == (self.fork_block, self.fork_hash),
+                "rehearsal process pin differs from the exported Anvil pin")
         self.diamond = self.fixture["diamond"]
         self.owner = self.fixture["owner"]
         self.rpc("anvil_nodeInfo", [])
@@ -106,7 +198,7 @@ class Rehearsal:
         self.baskets = []
         self.pools = {}
         self.identities = [self.candidate[role] for role in
-                           ("generalHook", "generalHookV2", "basketHook", "basketTokenFactory", "manager", "initializer")]
+                           ("generalHook", *CANDIDATE_ROLES)]
         self.preparations = []
         self.positions = []
         self.required = {}
@@ -115,8 +207,9 @@ class Rehearsal:
         self.threshold = int(self.scalar(self.owner, "getThreshold()(uint256)"))
         require(0 < self.threshold <= len(self.owners), "invalid Safe threshold")
         self.verify_old()
-        require(self.rpc("eth_getBlockByNumber", [hex(self.fixture["block"]), False])["hash"] == self.fixture["blockHash"],
-                "original fork block hash changed")
+        header = self.rpc("eth_getBlockByNumber", [hex(self.fork_block), False])
+        require(header["number"] == hex(self.fork_block) and header["hash"] == self.fork_hash,
+                "local Anvil does not match the reviewed fork block")
         for account in [self.owner, self.executor, self.liquidator, *self.owners]:
             if int(self.rpc("eth_getBalance", [account, "latest"]), 16) < 100 * 10**18:
                 self.rpc("anvil_setBalance", [account, hex(10000 * 10**18)])
@@ -136,6 +229,19 @@ class Rehearsal:
     def scalar(self, *args):
         return self.call(*args)[0]
 
+    def approve_permit2(self, token, permit2, spender, *, payer, amount, expiry):
+        token_allowance = "allowance(address,address)(uint256)"
+        # Some tokens expose a fixed unlimited allowance to Permit2.
+        if int(self.scalar(token, token_allowance, payer, permit2)) < amount:
+            self.send(None, token, data("approve(address,uint256)", permit2, amount), sender=payer)
+            require(int(self.scalar(token, token_allowance, payer, permit2)) >= amount,
+                    "ERC-20 allowance to Permit2 is below the requested amount")
+        self.send(None, permit2, data("approve(address,address,uint160,uint48)", token, spender, amount, expiry),
+                  sender=payer)
+        permitted, expiration, _ = self.call(permit2, "allowance(address,address,address)(uint160,uint48,uint48)",
+                                             payer, token, spender)
+        require((int(permitted), int(expiration)) == (amount, expiry), "Permit2 allowance or expiry readback mismatch")
+
     def code(self, address):
         return self.rpc("eth_getCode", [address, "latest"])
 
@@ -150,7 +256,7 @@ class Rehearsal:
         block = self.rpc("eth_getBlockByNumber", [receipt["blockNumber"], False])
         used = int(receipt["gasUsed"], 16)
         block_limit = int(block["gasLimit"], 16)
-        policy = validate_gas_policy(json.loads((self.root / "chain-gas-policy.json").read_text()), self.fixture["blockHash"])
+        policy = validate_gas_policy(json.loads((self.root / "chain-gas-policy.json").read_text()), self.fork_hash)
         transaction = self.rpc("eth_getTransactionByHash", [receipt["transactionHash"]])
         transaction_gas = int(transaction["gas"], 16)
         limit = min(block_limit, policy["transactionGasLimit"], policy["blockGasLimit"], transaction_gas)
@@ -227,11 +333,9 @@ class Rehearsal:
             state["identities"][address] = self.code(address)
         for position in self.positions:
             state["positions"][str(position)] = self.scalar(self.diamond,
-                "stakePosition(uint256)((uint256,uint16,uint256,uint256))", position)
+                STAKE_POSITION, position)
             state["positions"][str(position)] = dict(stake=state["positions"][str(position)],
-                legs={pool: self.scalar(self.diamond,
-                    "lpLeg(uint256,bytes32)((address,uint256,int24,int24,uint128,uint256[5],uint256[5],uint256[5]))",
-                    position, pool) for pool in self.pools})
+                legs={pool: self.scalar(self.diamond, LP_LEG, position, pool) for pool in self.pools})
         for basket_id, token in self.baskets:
             state["tokens"][token]["status"] = self.scalar(self.diamond, "basketStatus(uint256)(uint8)", basket_id)
             state["tokens"][token]["launchProgress"] = self.call(self.diamond, "basketLaunchProgress(uint256)(uint256,uint256,uint256[])", basket_id)
@@ -240,12 +344,14 @@ class Rehearsal:
             state["tokens"][token]["wallets"] = {
                 wallet: self.wallet_state(token, wallet) for wallet in (self.alice, self.bob)
             }
+        if getattr(self, "observe_upgrade_rollback", False):
+            state["upgradeHooks"] = self.upgrade_hook_state()
         if hasattr(self, "morpho_context"):
             context = self.morpho_context
             state["morpho"] = dict(
                 position=self.scalar(self.diamond, "morphoPositionMarket(uint256,bytes32)((uint256,uint256,uint256,uint256,bool))",
                                      context["position"], context["market"]),
-                stake=self.scalar(self.diamond, "stakePosition(uint256)((uint256,uint16,uint256,uint256))",
+                stake=self.scalar(self.diamond, STAKE_POSITION,
                                   context["position"]),
                 wallet=self.wallet_state(self.token, self.alice),
                 rewards={asset: self.holder_earned(self.basket_id, self.alice, asset)
@@ -302,7 +408,8 @@ class Rehearsal:
                 require(before == after, "financial rollback failed: " + label)
                 state_file = "execution/" + receipt["blockHash"] + "-" + tx_hash + "-state.json"
                 save(self.root / state_file, dict(before=before, after=after))
-                row.update(expectedError=error_data, stateFile=state_file, requiredState=FIELDS + (["morpho"] if hasattr(self, "morpho_context") else []) + (["impairment"] if hasattr(self, "impairment_context") else []),
+                row.update(expectedError=error_data, stateFile=state_file,
+                           requiredState=[*FIELDS, *(key for key in ("upgradeHooks", "morpho", "impairment") if key in before)],
                            requiredCalls=list(required_calls))
                 requirement.update(expectedError=error_data, requiredState=row["requiredState"], requiredCalls=list(required_calls))
             require(label not in self.required, "duplicate mandatory case")
@@ -363,24 +470,20 @@ class Rehearsal:
         spec = importlib.util.spec_from_file_location("release", self.repo / "scripts/public-hooks/release.py")
         release = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(release)
+        self.release_gate = release
         verified = []
-        for role, name in (("generalHookV2", "StaticsSwapFeeHookV2"),
-                           ("basketHook", "StaticsBasketHook"),
-                           ("basketTokenFactory", "StaticsBasketTokenFactory"),
-                           ("manager", "StaticsLiquidityManager"),
-                           ("initializer", "StaticsPublicHookReleaseInit")):
+        for role, name in CANDIDATE_ROLES.items():
             runtime = bytes.fromhex(self.code(self.candidate[role])[2:])
             matching = []
             for label, artifact in self.artifacts():
                 if label != name:
                     continue
                 try:
-                    if role == "generalHookV2":
-                        release.enforce_ipfs_metadata(
-                            artifact["metadata"]["settings"],
-                            release.hexbytes(artifact["bytecode"]["object"]),
-                            release.hexbytes(artifact["deployedBytecode"]["object"]),
-                        )
+                    release.enforce_ipfs_metadata(
+                        artifact["metadata"]["settings"],
+                        release.hexbytes(artifact["bytecode"]["object"]),
+                        release.hexbytes(artifact["deployedBytecode"]["object"]),
+                    )
                     release.check_runtime(artifact, runtime)
                 except ValueError:
                     continue
@@ -411,9 +514,9 @@ class Rehearsal:
         validate_cases(self.root, self.required)
         save(self.root / "case-requirements.json", self.required)
         save(self.root / "summary.json", dict(kind="local-anvil-fork", sourceCommit=os.environ["HEAD_COMMIT"],
-            forkBlock=self.fixture["block"], forkBlockHash=self.fixture["blockHash"],
-            phase=2, facetCount=50, selectorCount=353, mandatoryCases=len(self.required),
+            forkBlock=self.fork_block, forkBlockHash=self.fork_hash,
+            phase=2, facetCount=FACET_COUNT, selectorCount=SELECTOR_COUNT, mandatoryCases=len(self.required),
             candidateFile="candidate.json", candidateRuntimeChecks="candidate-runtime-checks.json",
             selectorInventory="phase-two-selector-inventory.json", gasEvidence="gas-evidence.jsonl",
-            laterMorpho="later-morpho/summary.json",
+            laterMorpho="later-morpho/summary.json", walletCases=self.wallet_evidence,
             status="pass"))

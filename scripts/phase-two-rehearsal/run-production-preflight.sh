@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-export STATICS_REHEARSAL_ARTIFACT_ROOT=${STATICS_REHEARSAL_ARTIFACT_ROOT:-"$SCRIPT_DIR/../../artifacts/phase-two-production-preflight"}
+export STATICS_REHEARSAL_ARTIFACT_ROOT=${STATICS_REHEARSAL_ARTIFACT_ROOT:-"$SCRIPT_DIR/../../artifacts/phase-two-rehearsal/production-preflight"}
 export STATICS_REHEARSAL_RPC_URL=${STATICS_REHEARSAL_RPC_URL:-http://127.0.0.1:18546}
 source "$SCRIPT_DIR/../phase-one-rehearsal/lib/common.sh"
 require_commands anvil cast forge jq git tmux python3
@@ -17,11 +17,13 @@ changed = [row for row in rows if not row[3:].startswith('.solidity-auditor/')]
 if changed:
     raise SystemExit('commit the complete source candidate before production preflight')
 PYTHON
-unset STATICS_REHEARSAL_FORK_BLOCK
+unset STATICS_REHEARSAL_FORK_BLOCK STATICS_REHEARSAL_FORK_HASH
 "$REHEARSAL_DIR/start-fork.sh"
 load_current_run
 export RUN_DIR RPC_URL HEAD_COMMIT FORK_BLOCK FORK_BLOCK_HASH
 export STATICS_PHASE_TWO_PREFLIGHT_HELPER="$RUN_DIR/helper.json"
+export FOUNDRY_BYTECODE_HASH=ipfs
+export FOUNDRY_CBOR_METADATA=true
 export PRIVATE_KEY=$(anvil_private_key 0)
 forge script script/DeployPhaseTwoPreflightHelper.s.sol:DeployPhaseTwoPreflightHelper \
     --rpc-url "$RPC_URL" --broadcast --slow --legacy \
