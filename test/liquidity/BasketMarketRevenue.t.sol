@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
@@ -78,7 +79,7 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
         uint256[] memory quote = baskets.quoteMint(parent, 4 ether);
         vm.startPrank(alice);
         IERC20(tokens[0]).approve(address(diamond), type(uint256).max);
-        baskets.mint(parent, 4 ether, alice, quote);
+        baskets.mint(parent, 4 ether, alice, LibPackedAmounts.pack(quote));
         IERC20(parentToken).approve(address(v4Router), type(uint256).max);
         vm.stopPrank();
         vm.warp(block.timestamp + 25 hours);
@@ -234,7 +235,7 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
     function _mintTradeShares(uint256 basketId) private {
         uint256[] memory quote = baskets.quoteMint(basketId, 100 ether);
         vm.startPrank(alice);
-        baskets.mint(basketId, 100 ether, alice, quote);
+        baskets.mint(basketId, 100 ether, alice, LibPackedAmounts.pack(quote));
         IERC20(tokens[basketId]).approve(address(v4Router), type(uint256).max);
         vm.stopPrank();
     }

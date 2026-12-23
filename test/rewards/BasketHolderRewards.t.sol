@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IStaticsBasketHolderRewards} from "../../src/interfaces/IStaticsBasketHolderRewards.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -272,13 +273,13 @@ contract BasketHolderRewardsTest is StaticsTestBase {
         uint256[] memory inputs = baskets.quoteMint(basketId, shares);
         _fundAndApprove(alice, inputs[0], inputs[1]);
         vm.prank(alice);
-        baskets.mint(basketId, shares, receiver, inputs);
+        baskets.mint(basketId, shares, receiver, LibPackedAmounts.pack(inputs));
     }
 
     function _exit(uint256 basketId, address owner, uint256 shares) private {
         uint256[] memory outputs = baskets.quoteRedeem(basketId, shares);
         vm.prank(owner);
-        baskets.redeem(basketId, shares, owner, outputs);
+        baskets.redeem(basketId, shares, owner, LibPackedAmounts.pack(outputs));
     }
 
     function _basketWithConstituent(MockERC20 asset) private returns (uint256 basketId) {
@@ -298,7 +299,7 @@ contract BasketHolderRewardsTest is StaticsTestBase {
         vm.startPrank(alice);
         assetA.approve(address(diamond), inputs[0]);
         asset.approve(address(diamond), inputs[1]);
-        baskets.mint(basketId, 1 ether, alice, inputs);
+        baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(inputs));
         vm.stopPrank();
     }
 }

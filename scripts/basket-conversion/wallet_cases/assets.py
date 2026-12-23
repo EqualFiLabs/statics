@@ -155,11 +155,11 @@ class Rehearsal:
             "mint-wallet-basket",
             self.wallet,
             self.core,
-            "mint(uint256,uint256,address,uint256[])",
+            "mint(uint256,uint256,address,bytes)",
             self.id,
             E18,
             self.wallet,
-            f"[{E18},{E6}]",
+            conversion.pack_amounts_hex([E18, E6]),
         )
         pending = read_words(self.local, self.ledger, "walletEligibility(address)", self.wallet)
         assert pending[0:2] == [0, E18]

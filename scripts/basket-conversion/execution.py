@@ -10,10 +10,14 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import time
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from packed_amounts import pack_amounts_hex
+
 spec = importlib.util.spec_from_file_location("conversion_fork", Path(__file__).with_name("run-fork.py"))
 fork = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fork)

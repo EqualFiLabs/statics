@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
@@ -75,7 +76,7 @@ contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
         assertEq(IERC721(address(positionManagerContract)).ownerOf(tokenIds[0]), carol);
         vm.prank(carol);
         vm.expectRevert(abi.encodeWithSelector(LendingFacet.UnauthorizedBorrower.selector, loanId, carol));
-        lending.extend(loanId, new uint256[](basketAssets.length));
+        lending.extend(loanId, LibPackedAmounts.zeros(basketAssets.length));
 
         for (uint256 i; i < basketAssets.length; ++i) {
             MockERC20(basketAssets[i]).mint(alice, expected.principals[i]);
@@ -119,7 +120,7 @@ contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
         MockERC20(basketAssets[0]).mint(alice, extensionFees[0]);
         vm.startPrank(alice);
         IERC20(basketAssets[0]).approve(address(diamond), extensionFees[0]);
-        lending.extend(loanId, extensionFees);
+        lending.extend(loanId, LibPackedAmounts.pack(extensionFees));
         vm.stopPrank();
         assertEq(IERC721(address(positionManagerContract)).ownerOf(tokenIds[0]), bob);
 

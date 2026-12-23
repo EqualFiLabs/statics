@@ -17,8 +17,9 @@ if the impaired token resumes operation.
 
 Burning returns the existing per-share healthy backing, less the configured
 redemption fee. It never substitutes another asset for impaired backing. Output
-arrays preserve constituent ordering; impaired outputs and their minimums are
-zero. If all constituents are impaired, an explicit zero-output burn is allowed.
+arrays preserve constituent order. Impaired outputs are zero and their entries
+in the [packed minimums](../integration.md#packed-basket-amounts) must be zero.
+If all constituents are impaired, an explicit zero-output burn is allowed.
 Skipped constituents receive no external token calls, including balance queries.
 
 Burning permanently forfeits all rights to the impaired backing. No recovery

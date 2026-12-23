@@ -49,7 +49,7 @@ REQUIRED_DIAMOND_SMOKE = {
     "general-create": "0x68bb0543",
     "basket-prepare": "0x5a9200ab",
     "basket-finalize": "0x1ee65d26",
-    "basket-mint": "0x6daf3848",
+    "basket-mint": "0x5ca5933a",
 }
 REQUIRED_SMOKE_VIEWS = {
     "general-pool-state", "general-swap-state", "basket-state",
@@ -91,8 +91,8 @@ REQUIRED_ACTIVE_INTERFACES = {
     "0x13cfa782": "IStaticsRewardSelectionTiming",
     "0xa34cbe08": "IStaticsPublicHookPolicy",
     "0xf4f8666d": "IStaticsGovernance",
-    "0xd07362bc": "IStaticsBasket",
-    "0xf2fea04a": "IStaticsBasketImpairment",
+    "0x5cf6b5a8": "IStaticsBasket",
+    "0xd993a8f8": "IStaticsBasketImpairment",
     "0x72a1534b": "IStaticsBasketPreparation",
     "0xac17e214": "IStaticsBasketMarkets",
     "0xfd185b43": "IStaticsBasketArbitrage",
@@ -101,7 +101,7 @@ REQUIRED_ACTIVE_INTERFACES = {
     "0x722cadd0": "IStaticsBasketHolderRewards",
     "0x2f79f7dc": "IStaticsGenesisIntegration",
     "0x7110d828": "IStaticsBorrowLiquidity",
-    "0xa5462319": "IStaticsLending",
+    "0x8918fecc": "IStaticsLending",
     "0xed883f85": "IStaticsFlashLoan",
     "0x7b22dee5": "IStaticsProtocolPools",
     "0x3722fbb1": "IStaticsProtocolRevenue",

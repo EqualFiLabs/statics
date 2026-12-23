@@ -17,8 +17,8 @@ CREATE = (
     "(uint256,uint256)[],uint16,uint16,uint16,uint16,uint16,uint40),"
     "(uint24,int24,uint160,uint256,bool)[],uint256[],uint256)"
 )
-MINT = "mint(uint256,uint256,address,uint256[])"
-REDEEM = "redeem(uint256,uint256,address,uint256[])"
+MINT = "mint(uint256,uint256,address,bytes)"
+REDEEM = "redeem(uint256,uint256,address,bytes)"
 FUND = "fundBasketHolderRewards(uint256,address,uint256)"
 BATCH = "claimForMany(uint256,address,address[])"
 CLAIM = "claimBasketHolderReward(uint256,address)"
@@ -247,7 +247,7 @@ class PayoutCases:
         return dust
 
     def mint(self, case, wallet):
-        self.send_core(case, self.funder, MINT, self.basket, UNIT, wallet, f"[{UNIT}]")
+        self.send_core(case, self.funder, MINT, self.basket, UNIT, wallet, execution.pack_amounts_hex([UNIT]))
         assert self.read(self.token, "balanceOf(address)", wallet) == UNIT, case
 
     def mature(self, wallet):
@@ -351,7 +351,7 @@ class PayoutCases:
         self.fund("fund-credit-before-all-exit", HOLDER_COUNT * credit + 1)
         for index, wallet in enumerate(self.holders, start=1):
             self.send_core(
-                f"redeem-holder-{index:02}", wallet, REDEEM, self.basket, UNIT, wallet, f"[{UNIT}]"
+                f"redeem-holder-{index:02}", wallet, REDEEM, self.basket, UNIT, wallet, execution.pack_amounts_hex([UNIT])
             )
             assert self.read(self.token, "balanceOf(address)", wallet) == 0
         closed = self.snapshot()

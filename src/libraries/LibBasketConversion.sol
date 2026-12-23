@@ -26,6 +26,7 @@ import {
     BasketConversionRequest,
     IStaticsBasketConversionRoutes
 } from "../interfaces/IStaticsBasketConversionRoutes.sol";
+import {LibPackedAmounts} from "./LibPackedAmounts.sol";
 
 /// @notice Unlock-compatible conversion execution; all balances remain in the calling adapter's account.
 library LibBasketConversion {
@@ -175,7 +176,7 @@ library LibBasketConversion {
             floors[i] = IERC20(c.assets[i]).balanceOf(address(this));
         }
         uint256[] memory amounts =
-            c.core.redeem(c.market.basketId, shares, address(this), new uint256[](c.assets.length));
+            c.core.redeem(c.market.basketId, shares, address(this), LibPackedAmounts.zeros(c.assets.length));
         for (uint256 i; i < c.assets.length; ++i) {
             address asset = c.assets[i];
             uint256 output = amounts[i];

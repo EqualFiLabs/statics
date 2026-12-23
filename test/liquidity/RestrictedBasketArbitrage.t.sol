@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
@@ -185,7 +186,7 @@ contract RestrictedBasketArbitrageTest is CanonicalPoolTestBase {
         uint256[] memory quote = baskets.quoteMint(id, 0.2 ether);
         _fundAndApprove(alice, quote[0], quote[1]);
         vm.prank(alice);
-        baskets.mint(id, 0.2 ether, address(receiver), quote);
+        baskets.mint(id, 0.2 ether, address(receiver), LibPackedAmounts.pack(quote));
     }
 
     function _fixture(bool underpriced) private returns (Fixture memory f) {
@@ -193,7 +194,7 @@ contract RestrictedBasketArbitrageTest is CanonicalPoolTestBase {
         uint256[] memory innerQuote = baskets.quoteMint(innerId, 1_000 ether);
         _fundAndApprove(alice, innerQuote[0], innerQuote[1]);
         vm.prank(alice);
-        baskets.mint(innerId, 1_000 ether, alice, innerQuote);
+        baskets.mint(innerId, 1_000 ether, alice, LibPackedAmounts.pack(innerQuote));
         _fundAndApprove(alice, 10_000 ether, 10_000 ether);
         f.nested = inner;
         IStaticsBasket.CreateBasketParams memory params = _defaultParams(0.01 ether, 0.01 ether);
@@ -207,7 +208,7 @@ contract RestrictedBasketArbitrageTest is CanonicalPoolTestBase {
         IERC20(inner).approve(address(diamond), type(uint256).max);
         (f.basketId, f.token) = baskets.createBasket{value: 1 ether}(params, launch, maximums, type(uint256).max);
         uint256[] memory quote = baskets.quoteMint(f.basketId, 100 ether);
-        baskets.mint(f.basketId, 100 ether, alice, quote);
+        baskets.mint(f.basketId, 100 ether, alice, LibPackedAmounts.pack(quote));
         f.pools = new PoolKey[](2);
         IStaticsProtocolPools protocol = IStaticsProtocolPools(address(diamond));
         for (uint256 i; i < 2; ++i) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
@@ -36,7 +37,7 @@ contract BasketImpairmentSettlementTest is BasketImpairmentTestBase {
         assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 0);
         uint256 shares = IERC20(token).balanceOf(alice);
         vm.prank(alice);
-        impairment.redeemImpaired(id, shares, alice, new uint256[](2));
+        impairment.redeemImpaired(id, shares, alice, LibPackedAmounts.zeros(2));
         assertEq(IERC20(token).balanceOf(alice), 0);
     }
 

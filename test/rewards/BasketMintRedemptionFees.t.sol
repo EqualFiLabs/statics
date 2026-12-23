@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {BasketAdminFacet} from "../../src/facets/BasketAdminFacet.sol";
 import {LibBasket} from "../../src/libraries/LibBasket.sol";
@@ -204,7 +205,7 @@ contract BasketMintRedemptionFeesTest is StaticsTestBase {
         uint256 beforeB = globalRewards.treasuryAccrued(address(assetB));
         uint256[] memory outputs = impairment.quoteRedeemImpaired(basketId, TRADE_SHARES);
         vm.prank(trader);
-        impairment.redeemImpaired(basketId, TRADE_SHARES, trader, outputs);
+        impairment.redeemImpaired(basketId, TRADE_SHARES, trader, LibPackedAmounts.pack(outputs));
         assertEq(globalRewards.treasuryAccrued(address(assetA)), beforeA);
         assertEq(globalRewards.treasuryAccrued(address(assetB)) - beforeB, ASSET_B_FEE - ASSET_B_FEE / 2);
         _assertRewards(alice, basketId, ASSET_A_FEE / 2, 2 * (ASSET_B_FEE / 2));
@@ -226,13 +227,13 @@ contract BasketMintRedemptionFeesTest is StaticsTestBase {
         uint256[] memory inputs = baskets.quoteMint(basketId, shares);
         _fundAndApprove(wallet, inputs[0], inputs[1]);
         vm.prank(wallet);
-        baskets.mint(basketId, shares, wallet, inputs);
+        baskets.mint(basketId, shares, wallet, LibPackedAmounts.pack(inputs));
     }
 
     function _redeemWallet(uint256 basketId, address wallet, uint256 shares) private {
         uint256[] memory outputs = baskets.quoteRedeem(basketId, shares);
         vm.prank(wallet);
-        baskets.redeem(basketId, shares, wallet, outputs);
+        baskets.redeem(basketId, shares, wallet, LibPackedAmounts.pack(outputs));
     }
 
     function _assertRewards(address account, uint256 basketId, uint256 amountA, uint256 amountB) private view {

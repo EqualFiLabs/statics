@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
@@ -110,7 +111,7 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
         uint256[] memory quote = baskets.quoteMint(basketId, 10 ether);
         assetA.mint(alice, quote[0]);
         vm.prank(alice);
-        baskets.mint(basketId, 10 ether, alice, quote);
+        baskets.mint(basketId, 10 ether, alice, LibPackedAmounts.pack(quote));
 
         vm.warp(block.timestamp + 25 hours);
         _swapCanonical(basketId, basketToken);
@@ -152,7 +153,7 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
         uint256[] memory mintQuote = baskets.quoteMint(basketId, 1 ether);
         assetA.mint(alice, mintQuote[0] + 1 ether);
         vm.prank(alice);
-        baskets.mint(basketId, 1 ether, alice, mintQuote);
+        baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(mintQuote));
 
         uint256 basketTreasuryBefore = globalRewards.treasuryAccrued(basketToken);
         uint256 assetTreasuryBefore = globalRewards.treasuryAccrued(address(assetA));
@@ -188,7 +189,7 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
         uint256[] memory quote = baskets.quoteMint(basketId, 20 ether);
         assetA.mint(alice, quote[0] + 20 ether);
         vm.startPrank(alice);
-        baskets.mint(basketId, 20 ether, alice, quote);
+        baskets.mint(basketId, 20 ether, alice, LibPackedAmounts.pack(quote));
         IERC20(basketToken).approve(address(staticsRouter), type(uint256).max);
         assetA.approve(address(staticsRouter), type(uint256).max);
         vm.stopPrank();
@@ -334,7 +335,7 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
         assetA.mint(alice, quote[0] + 100 ether);
         vm.startPrank(alice);
         assetA.approve(address(diamond), type(uint256).max);
-        baskets.mint(basketId, 100 ether, alice, quote);
+        baskets.mint(basketId, 100 ether, alice, LibPackedAmounts.pack(quote));
         vm.stopPrank();
     }
 
@@ -345,7 +346,7 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
         PoolSwapTest router = new PoolSwapTest(poolManager);
         uint256[] memory quote = baskets.quoteMint(basketId, 10 ether);
         vm.startPrank(alice);
-        baskets.mint(basketId, 10 ether, alice, quote);
+        baskets.mint(basketId, 10 ether, alice, LibPackedAmounts.pack(quote));
         IERC20(basketToken).approve(address(router), type(uint256).max);
         assetA.approve(address(router), type(uint256).max);
         bool basketIsCurrency0 = configured.currency0 == basketToken;
@@ -403,7 +404,7 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
             uint256[] memory mintBacking = baskets.quoteMint(basketId, amountIn);
             assetA.mint(alice, mintBacking[0]);
             vm.prank(alice);
-            baskets.mint(basketId, amountIn, swapper, mintBacking);
+            baskets.mint(basketId, amountIn, swapper, LibPackedAmounts.pack(mintBacking));
         } else {
             vm.prank(alice);
             IERC20(input).transfer(swapper, amountIn);

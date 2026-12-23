@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
@@ -43,7 +44,7 @@ contract NativeBasketRewardsTest is CanonicalPoolTestBase {
         impairment.markBasketAssetImpaired(market.basketId, address(wrappedNative));
         vm.mockCallRevert(address(wrappedNative), abi.encodeWithSelector(IERC20.transfer.selector), "frozen");
         vm.prank(alice);
-        impairment.redeemImpaired(market.basketId, 0.5 ether, alice, new uint256[](2));
+        impairment.redeemImpaired(market.basketId, 0.5 ether, alice, LibPackedAmounts.zeros(2));
 
         uint256 reserve = holderRewards.basketHolderRewardReserve(market.basketId, address(wrappedNative));
         vm.prank(alice);
@@ -224,7 +225,7 @@ contract NativeBasketRewardsTest is CanonicalPoolTestBase {
         address token = baskets.basket(market.basketId).token;
         uint256 balance = IERC20(token).balanceOf(alice);
         vm.prank(alice);
-        baskets.redeem(market.basketId, balance, alice, new uint256[](2));
+        baskets.redeem(market.basketId, balance, alice, LibPackedAmounts.zeros(2));
         assertFalse(
             IStaticsBasketSettlement(address(diamond)).canAccrueBasketCurrencyRewards(id, address(wrappedNative), 1)
         );
@@ -284,7 +285,7 @@ contract NativeBasketRewardsTest is CanonicalPoolTestBase {
         (basketId, token) = baskets.createBasket{value: creationFee}(params, launch, maximums, type(uint256).max);
         uint256[] memory quote = baskets.quoteMint(basketId, 1 ether);
         vm.prank(alice);
-        baskets.mint(basketId, 1 ether, alice, quote);
+        baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(quote));
     }
 
     function _createAdditionalNativeMarket(address token, bool activate) private returns (PoolKey memory key) {
