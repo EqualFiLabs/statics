@@ -5,16 +5,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
-import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
-import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
-import {IAllowanceTransfer} from "permit2/src/interfaces/IAllowanceTransfer.sol";
-import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
-import {StaticsSwapFeeHook} from "../../src/liquidity/StaticsSwapFeeHook.sol";
 import {StaticsLiquidityManager} from "../../src/liquidity/StaticsLiquidityManager.sol";
-import {StaticsBasketTokenFactory} from "../../src/liquidity/StaticsBasketTokenFactory.sol";
-import {PublicHookPolicyFacet} from "../../src/facets/PublicHookPolicyFacet.sol";
 import {BasketConversionTestBase} from "./BasketConversionTestBase.sol";
-import {StaticsTestBase} from "./StaticsTestBase.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
@@ -25,16 +17,29 @@ import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {IStaticsBasketMarkets} from "../../src/interfaces/IStaticsBasketMarkets.sol";
 import {IStaticsBasketToken} from "../../src/interfaces/IStaticsBasketToken.sol";
 import {IStaticsRangeGauge} from "../../src/interfaces/IStaticsRangeGauge.sol";
-import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
-import {StaticsSelectors} from "../../src/libraries/StaticsSelectors.sol";
-import {RangeGaugeFacet} from "../../src/facets/RangeGaugeFacet.sol";
-import {RangeGaugeLivenessFacet} from "../../src/facets/RangeGaugeLivenessFacet.sol";
-import {RangeGaugePositionFacet} from "../../src/facets/RangeGaugePositionFacet.sol";
-import {RangeGaugePositionManagementFacet} from "../../src/facets/RangeGaugePositionManagementFacet.sol";
-import {RangeGaugeViewFacet} from "../../src/facets/RangeGaugeViewFacet.sol";
 import {CanonicalV4Router} from "./CanonicalPoolTestBase.sol";
 import {MockERC20} from "../mocks/MockERC20.sol";
 import {BasketConversionRoute} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
+import {StaticsDiamond} from "../../src/diamond/StaticsDiamond.sol";
+import {StaticsBasketConversionHook} from "../../src/liquidity/StaticsBasketConversionHook.sol";
+import {StaticsBasketConversionZap} from "../../src/liquidity/StaticsBasketConversionZap.sol";
+import {StaticsBasketConversionRouter} from "../../src/liquidity/StaticsBasketConversionRouter.sol";
+import {IDiamondLoupe} from "../../src/interfaces/IDiamondLoupe.sol";
+import {IERC173} from "../../src/interfaces/IERC173.sol";
+import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
+import {IStaticsBasketAdmin} from "../../src/interfaces/IStaticsBasketAdmin.sol";
+import {IStaticsBasketConversion} from "../../src/interfaces/IStaticsBasketConversion.sol";
+import {IStaticsBasketHolderRewards} from "../../src/interfaces/IStaticsBasketHolderRewards.sol";
+import {IStaticsBasketLiquidity} from "../../src/interfaces/IStaticsBasketLiquidity.sol";
+import {IStaticsCustody} from "../../src/interfaces/IStaticsCustody.sol";
+import {IStaticsFlashLoan} from "../../src/interfaces/IStaticsFlashLoan.sol";
+import {IStaticsGlobalRewards} from "../../src/interfaces/IStaticsGlobalRewards.sol";
+import {IStaticsGovernance} from "../../src/interfaces/IStaticsGovernance.sol";
+import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
+import {IStaticsPositionFees} from "../../src/interfaces/IStaticsPosition.sol";
+import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.sol";
+import {IStaticsPublicHookPolicy} from "../../src/interfaces/IStaticsPublicHookPolicy.sol";
+import {IStaticsSwapFeeHook} from "../../src/interfaces/IStaticsSwapFeeHook.sol";
 
 abstract contract BasketConversionForkBase is BasketConversionTestBase {
     using PoolIdLibrary for PoolKey;
@@ -43,63 +48,165 @@ abstract contract BasketConversionForkBase is BasketConversionTestBase {
     address internal constant USDG = 0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168;
     address internal constant AAPL = 0xaF3D76f1834A1d425780943C99Ea8A608f8a93f9;
     address internal constant META = 0xc0D6457C16Cc70d6790Dd43521C899C87ce02f35;
-    uint256 internal constant PIN = 91_275_907;
+    string private constant ROUTE_MANIFEST = "test/fixtures/basket-conversion/routes-16.json";
+    address internal safe;
+    address internal basketHook;
+    uint256 internal positionCreationFee;
+    uint256 internal postCutBlock;
+    bytes32 internal postCutBlockHash;
     IStaticsRangeGauge internal gauge;
     CanonicalV4Router internal marketRouter;
 
     function setUp() public virtual override {
-        string memory endpoint = vm.envOr("ROBINHOOD_MAINNET", string(""));
-        if (bytes(endpoint).length == 0) {
+        string memory endpoint = vm.envOr("STATICS_CONVERSION_POSTCUT_RPC", string(""));
+        string memory candidatePath = vm.envOr("STATICS_CONVERSION_CANDIDATE", string(""));
+        postCutBlockHash = vm.envOr("STATICS_CONVERSION_POSTCUT_HASH", bytes32(0));
+        if (
+            bytes(endpoint).length == 0 && bytes(candidatePath).length == 0 && postCutBlockHash == bytes32(0)
+                && bytes(vm.envOr("CONVERSION_MODE", string(""))).length == 0
+        ) {
             vm.skip(true);
             return;
         }
-        vm.createSelectFork(endpoint, PIN);
-        assertEq(block.chainid, 4663);
+        _requireLoopback(endpoint);
+        require(bytes(candidatePath).length != 0, "missing conversion candidate file");
+        require(postCutBlockHash != bytes32(0), "missing post-cut block hash");
+
+        postCutBlock = _verifyForkHeaders(endpoint);
+        // Orbit exposes the L1 height to the EVM NUMBER opcode. The RPC header binds the L2 state.
+        vm.createSelectFork(endpoint, postCutBlock);
+        assertEq(block.chainid, 4663, "unexpected chain");
         assertEq(address(PM).codehash, 0xbd3881180b547f5fe817545743cfb4343e96b1bc6640dcd70c106b0066e95626);
-        StaticsTestBase.setUp();
+
+        _bindPostCutDeployment(vm.readFile(candidatePath));
         pm = PM;
-        quoteToken = USDG;
-        _installForkLiquidity();
-        _installConversion();
+        liquidityRouter = new CanonicalV4Router(PM);
+        marketRouter = liquidityRouter;
+        vm.deal(alice, 100 ether);
+        vm.deal(bob, 100 ether);
         deal(USDG, alice, 10_000_000e6);
         vm.startPrank(alice);
         IERC20(USDG).approve(address(conversionZap), type(uint256).max);
         IERC20(USDG).approve(address(conversionRouter), type(uint256).max);
         IERC20(USDG).approve(address(liquidityRouter), type(uint256).max);
         vm.stopPrank();
-        _installForkGauges();
     }
 
-    function _installLocalLiquidityIntegration() internal pure override returns (bool) {
-        return false;
+    function _verifyForkHeaders(string memory endpoint) private returns (uint256 latestHeight) {
+        uint256 forkBlock = vm.envUint("STATICS_REHEARSAL_FORK_BLOCK");
+        bytes32 forkHash = vm.envBytes32("STATICS_REHEARSAL_FORK_HASH");
+        assertNotEq(forkHash, bytes32(0), "missing rehearsal fork hash");
+        string memory pinned =
+            vm.rpcJson(endpoint, "eth_getBlockByHash", string.concat('["', vm.toString(forkHash), '", false]'));
+        string memory number = vm.parseJsonString(pinned, ".number");
+        assertEq(vm.parseUint(number), forkBlock, "unexpected rehearsal fork block");
+        string memory canonical = vm.rpcJson(endpoint, "eth_getBlockByNumber", string.concat('["', number, '", false]'));
+        assertEq(vm.parseJsonBytes32(canonical, ".hash"), forkHash, "unexpected rehearsal fork hash");
+        string memory latest = vm.rpcJson(endpoint, "eth_getBlockByNumber", '["latest", false]');
+        assertEq(vm.parseJsonBytes32(latest, ".hash"), postCutBlockHash, "unexpected Anvil tip");
+        latestHeight = vm.parseUint(vm.parseJsonString(latest, ".number"));
+        assertGt(latestHeight, forkBlock, "fork state predates Safe cut");
     }
 
-    function _installForkLiquidity() private {
-        uint160 flags = Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
-            | Hooks.AFTER_SWAP_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG | Hooks.BEFORE_DONATE_FLAG;
-        bytes memory args = abi.encode(PM, address(diamond), uint16(25), uint16(25), address(wrappedNative));
-        (, bytes32 salt) = HookMiner.find(address(this), flags, type(StaticsSwapFeeHook).creationCode, args);
-        StaticsSwapFeeHook general =
-            new StaticsSwapFeeHook{salt: salt}(PM, address(diamond), 25, 25, address(wrappedNative));
-        basketLiquidity.installCanonicalPoolIntegration(address(PM), address(general));
-        IAllowanceTransfer permit2 = IAllowanceTransfer(deployCode("out/Permit2.sol/Permit2.json"));
-        IPositionManager pos = IPositionManager(
-            deployCode(
-                "out/PositionManager.sol/PositionManager.json",
-                abi.encode(PM, permit2, uint256(100_000), address(0), address(0))
-            )
+    function _requireLoopback(string memory endpoint) private pure {
+        bytes memory url = bytes(endpoint);
+        bytes memory prefix = bytes("http://127.0.0.1:");
+        require(url.length > prefix.length, "post-cut RPC must be a loopback URL with a port");
+        for (uint256 i; i < prefix.length; ++i) {
+            require(url[i] == prefix[i], "post-cut RPC must be a loopback URL with a port");
+        }
+        for (uint256 i = prefix.length; i < url.length; ++i) {
+            require(url[i] >= 0x30 && url[i] <= 0x39, "invalid post-cut RPC port");
+        }
+    }
+
+    function _bindPostCutDeployment(string memory candidate) private {
+        string memory phaseOne = vm.readFile("test/fixtures/immutable-hooks-phase-one.json");
+        address core = vm.parseJsonAddress(phaseOne, ".diamond");
+        assertEq(vm.parseJsonAddress(candidate, ".diamond"), core, "candidate targets a different Diamond");
+        diamond = StaticsDiamond(payable(core));
+        safe = IERC173(core).owner();
+        assertEq(safe, vm.parseJsonAddress(phaseOne, ".owner"), "Diamond owner changed");
+        assertGt(safe.code.length, 0, "missing deployed Safe");
+
+        baskets = IStaticsBasket(core);
+        basketAdmin = IStaticsBasketAdmin(core);
+        holderRewards = IStaticsBasketHolderRewards(core);
+        globalRewards = IStaticsGlobalRewards(core);
+        basketLiquidity = IStaticsBasketLiquidity(core);
+        custody = IStaticsCustody(core);
+        governance = IStaticsGovernance(core);
+        lending = IStaticsLending(core);
+        flashLoans = IStaticsFlashLoan(core);
+        gauge = IStaticsRangeGauge(core);
+        positionCreationFee = IStaticsPositionFees(core).positionCreationFee();
+        guardian = governance.guardian();
+        treasury = basketAdmin.treasury();
+        assertEq(baskets.basketCount(), 0, "rehearsal must begin before any basket is created");
+        address stakingToken = globalRewards.stakingToken();
+        string memory genesis = vm.readFile("deployments/robinhood-mainnet-genesis.json");
+        assertEq(stakingToken, vm.parseJsonAddress(genesis, ".contracts.staticsToken.address"), "staking token changed");
+        assertGt(stakingToken.code.length, 0, "missing deployed staking token");
+        _bindLiquidity(core, candidate);
+        _bindConversion(core, candidate);
+    }
+
+    function _bindLiquidity(address core, string memory candidate) private {
+        (address installedPoolManager, address generalHook, bool installed) = basketLiquidity.liquidityIntegration();
+        assertTrue(installed);
+        assertEq(installedPoolManager, address(PM), "PoolManager changed");
+        assertEq(generalHook, vm.parseJsonAddress(candidate, ".generalHookV2"), "wrong installed General V2 hook");
+        (address manager, bool active) = basketLiquidity.liquidityManager();
+        assertTrue(active);
+        assertEq(manager, vm.parseJsonAddress(candidate, ".manager"), "wrong installed liquidity manager");
+        StaticsLiquidityManager liquidityManager = StaticsLiquidityManager(payable(manager));
+        string memory deployment = vm.readFile("deployments/robinhood-chain-4663.json");
+        assertEq(
+            liquidityManager.positionManager(),
+            vm.parseJsonAddress(deployment, ".contracts.positionManager.address"),
+            "PositionManager changed"
         );
-        basketLiquidity.installLiquidityManager(
-            address(new StaticsLiquidityManager(address(diamond), address(pos), address(PM), address(permit2)))
+        assertEq(
+            liquidityManager.permit2(), vm.parseJsonAddress(deployment, ".contracts.permit2.address"), "Permit2 changed"
         );
-        _localBasketFactory = StaticsBasketTokenFactory(
-            deployCode(
-                "out/StaticsBasketTokenFactory.sol/StaticsBasketTokenFactory.json", abi.encode(address(diamond), PM)
-            )
+        address factory;
+        (basketHook, factory) = IStaticsPublicHookPolicy(core).basketHookConfiguration();
+        assertEq(basketHook, vm.parseJsonAddress(candidate, ".basketHook"), "wrong installed basket hook");
+        assertEq(factory, vm.parseJsonAddress(candidate, ".basketTokenFactory"), "wrong installed basket factory");
+        address weth = vm.parseJsonAddress(deployment, ".contracts.weth.address");
+        assertGt(weth.code.length, 0, "missing deployed WETH");
+        assertEq(IStaticsSwapFeeHook(basketHook).weth(), weth, "WETH changed");
+    }
+
+    function _bindConversion(address core, string memory candidate) private {
+        conversion = IStaticsBasketConversion(core);
+        IStaticsBasketConversion.Configuration memory cfg = conversion.basketConversionConfiguration();
+        assertEq(cfg.poolManager, address(PM), "wrong conversion PoolManager");
+        assertEq(cfg.hook, vm.parseJsonAddress(candidate, ".conversionHook"), "wrong installed conversion hook");
+        assertEq(cfg.zap, vm.parseJsonAddress(candidate, ".conversionZap"), "wrong installed conversion zap");
+        assertEq(cfg.router, vm.parseJsonAddress(candidate, ".conversionRouter"), "wrong installed conversion router");
+        assertEq(
+            IDiamondLoupe(core).facetAddress(IStaticsBasketConversion.mintBasketConversion.selector),
+            vm.parseJsonAddress(candidate, ".conversionFacet"),
+            "wrong installed conversion facet"
         );
-        _localBasketHook = _deployBasketHook(PM);
-        PublicHookPolicyFacet(address(diamond))
-            .installBasketHook(address(_localBasketHook), address(_localBasketFactory));
+        conversionHook = StaticsBasketConversionHook(cfg.hook);
+        conversionZap = StaticsBasketConversionZap(cfg.zap);
+        conversionRouter = StaticsBasketConversionRouter(cfg.router);
+    }
+
+    function _fixtureCreator() internal view override returns (address) {
+        // The fork starts with production's owner-only pool and basket creation policy.
+        return safe;
+    }
+
+    function _fixtureOwner() internal view override returns (address) {
+        return safe;
+    }
+
+    function _setPrimaryFeeShare(uint256 basketId, uint16 bps) internal {
+        vm.prank(safe);
+        basketAdmin.setBasketMintRedemptionStakerShareBps(basketId, bps);
     }
 
     function _bundleAmount(address asset) internal pure override returns (uint256) {
@@ -111,7 +218,7 @@ abstract contract BasketConversionForkBase is BasketConversionTestBase {
     }
 
     function _fixture(uint256 count, bool includeQuote) internal returns (Fixture memory f) {
-        string memory config = vm.readFile("test/fixtures/basket-conversion/routes-16.json");
+        string memory config = vm.readFile(ROUTE_MANIFEST);
         address[] memory assets = new address[](count);
         for (uint256 i; i < count; ++i) {
             assets[i] = includeQuote && i == count - 1
@@ -132,7 +239,7 @@ abstract contract BasketConversionForkBase is BasketConversionTestBase {
                 assertEq(
                     PoolId.unwrap(f.routes[i].pools[0].toId()),
                     vm.parseJsonBytes32(config, string.concat(route, ".poolId")),
-                    "underlying PoolKey differs from pinned manifest"
+                    "underlying PoolKey differs from route manifest"
                 );
                 assertGt(PM.getLiquidity(f.routes[i].pools[0].toId()), 0, "missing real underlying liquidity");
             }
@@ -177,22 +284,30 @@ abstract contract BasketConversionForkBase is BasketConversionTestBase {
     function _addPendingHolderCohorts(Fixture memory f) internal returns (uint256 firstEpoch) {
         firstEpoch = (block.timestamp / 1 hours + 1) * 1 hours;
         bool wasDistributor = basketAdmin.isBasketDistributor(f.basketId, alice);
-        if (!wasDistributor) basketAdmin.setBasketDistributor(f.basketId, alice, true);
+        if (!wasDistributor) {
+            vm.prank(safe);
+            basketAdmin.setBasketDistributor(f.basketId, alice, true);
+        }
         for (uint256 i; i < 24; ++i) {
             vm.warp(firstEpoch + i * 1 hours);
             vm.prank(alice);
             IERC20(f.token).transfer(address(uint160(0xE100 + i)), 1 ether);
         }
-        if (!wasDistributor) basketAdmin.setBasketDistributor(f.basketId, alice, false);
+        if (!wasDistributor) {
+            vm.prank(safe);
+            basketAdmin.setBasketDistributor(f.basketId, alice, false);
+        }
     }
 
     function _activateStakers(address[] memory assets) internal returns (uint256[] memory positions) {
         uint256 batches = (assets.length + 7) / 8;
         positions = new uint256[](batches);
         address[][] memory selections = new address[][](batches);
-        stakingAsset.mint(alice, batches * 100 ether);
+        address token = globalRewards.stakingToken();
+        // Provision only the isolated test wallet. Staking and rewards run through the deployed protocol.
+        deal(token, alice, batches * 100 ether);
         vm.prank(alice);
-        stakingAsset.approve(address(diamond), batches * 100 ether);
+        IERC20(token).approve(address(diamond), batches * 100 ether);
         uint256 eligibleAt;
         for (uint256 i; i < batches; ++i) {
             uint256 length = assets.length - i * 8;
@@ -203,7 +318,7 @@ abstract contract BasketConversionForkBase is BasketConversionTestBase {
                 selection[j] = assets[i * 8 + j];
             }
             vm.prank(alice);
-            positions[i] = globalRewards.createAndStake(100 ether, alice, selection);
+            positions[i] = globalRewards.createAndStake{value: positionCreationFee}(100 ether, alice, selection);
             eligibleAt = globalRewards.rewardSelection(positions[i], selection[0]).eligibleAt;
         }
         vm.warp(eligibleAt + 1);
@@ -212,39 +327,14 @@ abstract contract BasketConversionForkBase is BasketConversionTestBase {
         }
     }
 
-    function _installForkGauges() private {
-        gauge = IStaticsRangeGauge(address(diamond));
-        IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](5);
-        cut[0] = IDiamondCut.FacetCut(
-            address(new RangeGaugeFacet()), IDiamondCut.FacetCutAction.Add, StaticsSelectors.rangeGaugeActions()
-        );
-        cut[1] = IDiamondCut.FacetCut(
-            address(new RangeGaugeLivenessFacet()),
-            IDiamondCut.FacetCutAction.Add,
-            StaticsSelectors.rangeGaugeLiveness()
-        );
-        cut[2] = IDiamondCut.FacetCut(
-            address(new RangeGaugePositionFacet()),
-            IDiamondCut.FacetCutAction.Add,
-            StaticsSelectors.rangeGaugePositionIngress()
-        );
-        cut[3] = IDiamondCut.FacetCut(
-            address(new RangeGaugePositionManagementFacet()),
-            IDiamondCut.FacetCutAction.Add,
-            StaticsSelectors.rangeGaugePositionManagement()
-        );
-        cut[4] = IDiamondCut.FacetCut(
-            address(new RangeGaugeViewFacet()), IDiamondCut.FacetCutAction.Add, StaticsSelectors.rangeGaugeViews()
-        );
-        IDiamondCut(address(diamond)).diamondCut(cut, address(0), "");
-        marketRouter = new CanonicalV4Router(PM);
-    }
-
     function _fundGauge(PoolId id) internal {
+        vm.prank(safe);
         gauge.setGaugeRewardAssetAllowed(USDG, true);
-        vm.startPrank(alice);
+        address creator = IStaticsProtocolPools(address(diamond)).protocolPoolCreator(id);
+        vm.prank(creator);
         uint8 slot = gauge.appendPoolRewardAsset(id, USDG);
         assertEq(slot, 1);
+        vm.startPrank(alice);
         IERC20(USDG).approve(address(diamond), 10e6);
         gauge.fundPoolReward(id, slot, 10e6, 0, 0);
         vm.stopPrank();
@@ -259,21 +349,22 @@ abstract contract BasketConversionForkBase is BasketConversionTestBase {
             Math.sqrt(f.token < USDG ? Math.mulDiv(price, 1 << 192, 1 ether) : Math.mulDiv(1 ether, 1 << 192, price))
         );
         _seedSecondaryInventory(f, sqrtPrice);
-        vm.prank(alice);
-        IStaticsBasketMarkets(address(diamond)).createBasketMarket{value: 1}(
+        uint256 creationFee = IStaticsProtocolPools(address(diamond)).poolCreationFee();
+        vm.prank(creationFee == 0 ? safe : alice);
+        IStaticsBasketMarkets(address(diamond)).createBasketMarket{value: creationFee}(
             IStaticsBasketMarkets.MarketParams(
                 f.token,
                 USDG,
                 500,
                 10,
                 uint160(Math.sqrt(Math.mulDiv(price, 1 << 192, 1 ether))),
-                type(uint256).max,
+                creationFee,
                 block.timestamp,
                 false
             )
         );
         (address a, address b) = f.token < USDG ? (f.token, USDG) : (USDG, f.token);
-        k = PoolKey(Currency.wrap(a), Currency.wrap(b), 500, 10, IHooks(address(_localBasketHook)));
+        k = PoolKey(Currency.wrap(a), Currency.wrap(b), 500, 10, IHooks(basketHook));
         vm.startPrank(alice);
         IERC20(f.token).approve(address(marketRouter), type(uint256).max);
         IERC20(USDG).approve(address(marketRouter), type(uint256).max);
