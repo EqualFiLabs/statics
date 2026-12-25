@@ -22,7 +22,9 @@ interface IStaticsBasketHolderRewards {
         returns (uint256 received);
     function basketHolderEarned(uint256 basketId, address account, address asset) external view returns (uint256 amount);
 
-    function claimBasketHolderReward(uint256 basketId, address asset) external returns (uint256 paid);
+    /// @dev Bit 0 selects the BasketToken. Bits 1 onward select constituents in basket order.
+    ///      The result has one entry per bit position, with zeros in unselected positions.
+    function claimBasketHolderRewards(uint256 basketId, uint32 assetMask) external returns (uint256[] memory paid);
     function claimBasketHolderRewardFor(uint256 basketId, address account, address asset)
         external
         returns (uint256 paid);

@@ -2,21 +2,46 @@
 """Stateful Phase 2 release rehearsal. All writes target a loopback Anvil fork."""
 import json
 import os
+import sys
 from pathlib import Path
-from phase_two_runtime import BASKET, GENERAL, KEY, LAUNCH, MAX, POOL, Q96, ZERO, Rehearsal, abi, command, data, keccak, selector
-from execution_evidence import require, save
+from phase_two_runtime import (
+    BASKET, GENERAL, KEY, LAUNCH, LP_LEG, MAX, POOL, Q96, Rehearsal, STAKE_POSITION, ZERO, abi, command,
+    data, decoded, event_words, keccak, pack_amounts_hex, selector, validate_reward_funding,
+)
+from execution_evidence import isolated, require, save
+import composed_lifecycle
+import configuration_lifecycle
+import native_lifecycle
+import permissioned_lifecycle
+import position_lifecycle
+from phase_two_pin import CONVERSION_ZAP_ARGS, FACET_COUNT, SELECTOR_COUNT
 
 PREPARE = "prepareBasketToken(" + BASKET + "," + LAUNCH + ",uint256[],uint256,uint256)"
 STAGED = "createBasketStaged(" + BASKET + "," + LAUNCH + ",uint256[],uint256,bytes32,uint256)"
 CONTINUE = "continueBasketLaunch(uint256," + LAUNCH + ",uint256[],uint256,uint256)"
 FINALIZE = "createBasketPrepared(" + BASKET + "," + LAUNCH + ",uint256[],uint256,bytes32)"
+MINT = "mint(uint256,uint256,address,bytes)"
+REDEEM = "redeem(uint256,uint256,address,bytes)"
+REDEEM_IMPAIRED = "redeemImpaired(uint256,uint256,address,bytes)"
+CLAIM_HOLDER_REWARDS = "claimBasketHolderRewards(uint256,uint32)"
+RATE = "defaultFeeRate()(uint16,uint16)"
+GENERAL_ALLOCATION = "generalFeeAllocation()((uint16,uint16,uint16))"
+BASKET_ALLOCATION = "basketFeeAllocation()((uint16,uint16,uint16,uint16))"
+REGISTRATION = "poolRegistration(bytes32)((address,address,uint8,address,bool))"
+PHASE_SLOT = "0xea30d206b10d004e7f9847c44b48b76ce144f9137bd6caf5687764adb8903763"
 RUN = "run(" + KEY + ",uint256,int256,bool,uint160)"
 BASKET_PENDING_DISTRIBUTION = "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256,uint256))"
 MARKET = "(address,address,uint24,int24,uint160,uint256,uint256,bool)"
-QUOTE = "quotePool(" + GENERAL + ")(((address,address,uint24,int24,address),bytes32,uint160,uint256,uint256,uint256,bytes32))"
 
 # The runner cannot silently complete after deleting or skipping a scenario.
+LIFECYCLE = (
+    "lifecycle-pool-creation-fee", *composed_lifecycle.OPEN, *position_lifecycle.HANDOVER,
+    *configuration_lifecycle.CONTROLS, *composed_lifecycle.SETTLE,
+    *configuration_lifecycle.REWARD_POLICY, *native_lifecycle.NATIVE,
+    *permissioned_lifecycle.PERMISSIONED, *configuration_lifecycle.CONFIGURE,
+)
 MANDATORY = {
+    *LIFECYCLE,
     "legacy-stake", "legacy-managed-ingress", "upgrade-late-rollback", "upgrade-cut",
     "general-cross-version-create", "general-zero-fee", "general-hook-attacker", "general-create", "general-second-create", "general-rebind",
     "general-liquidity", "general-swap-in", "general-swap-out", "general-second-liquidity", "general-second-swap",
@@ -58,7 +83,49 @@ MANDATORY = {
     "impaired-reward-settle-basket", "impaired-reward-settle-asset", "impaired-reward-liquidity-exit",
     "impaired-reward-opt-out", "impaired-reward-unauthorized", "impaired-reward-frozen",
     "impaired-reward-claim", "impaired-reward-replay", "impaired-reward-dust",
+    "conversion-underlying-create", "conversion-underlying-liquidity", "conversion-basket-prepare",
+    "conversion-basket-finalize", "conversion-market", "conversion-zap-opt-in", "conversion-buy", "conversion-sell",
 }
+
+
+def check_lifecycle(cases, anchor):
+    """Check qualified receipt order against the post-upgrade wallet checkpoint."""
+    setup = cases["pol-zero-activation-fee"]
+    require(setup["status"] == "0x1" and setup["blockHash"] == anchor["hash"]
+            and setup["blockNumber"] == anchor["number"], "post-upgrade checkpoint drift")
+    height = int(anchor["number"], 16)
+    require(int(cases["upgrade-cut"]["blockNumber"], 16) < height, "lifecycle checkpoint precedes cut")
+    for name in LIFECYCLE:
+        row = cases.get(name)
+        require(row and row["status"] == "0x1" and int(row["blockNumber"], 16) > height,
+                "missing or out-of-order successful post-upgrade lifecycle receipt: " + name)
+        height = int(row["blockNumber"], 16)
+
+
+def retained_lifecycle(run):
+    """Use the same PositionNFT and pool across trading, transfer, controls and settlement."""
+    require("upgrade-cut" in run.required and run.required["upgrade-cut"]["status"] == "0x1",
+            "retained lifecycle requires the mined upgrade")
+    prior = set(run.required)
+
+    def transfer_and_exercise_controls(active, position_id, pool_id, key):
+        position_lifecycle.handover(active, position_id, pool_id, key)
+        configuration_lifecycle.controls(active, pool_id)
+
+    with isolated(run) as start:
+        # Zero fees restrict creation to the Safe. Exercise the paid public creator path.
+        run.govern("lifecycle-pool-creation-fee", "setPoolCreationFee(uint256)", 1)
+        composed_lifecycle.exercise(run, transfer_and_exercise_controls)
+        # Use the transferred empty position before subsequent markets mint other positions.
+        configuration_lifecycle.exercise_reward_policy(run)
+        native_lifecycle.exercise(run)
+        permissioned_lifecycle.exercise(run)
+        configuration_lifecycle.configure(run)
+        observed = tuple(name for name in run.required if name not in prior)
+        require(observed == LIFECYCLE, "incomplete or out-of-order lifecycle evidence")
+        for name in observed:
+            require(run.required[name]["status"] == "0x1", "unsuccessful lifecycle case: " + name)
+    return start
 
 
 class PhaseTwo(Rehearsal):
@@ -98,9 +165,42 @@ class PhaseTwo(Rehearsal):
         self.send("legacy-managed-ingress", self.diamond, data(
             "provideLiquidity(uint256,(bytes32,int24,int24,uint128,uint256,uint256,uint256))",
             self.legacy_position, (self.legacy_pool, lower, upper, 10**8, 10**17, 10**22, self.deadline())), value=10**17)
-        self.old_leg = self.scalar(self.diamond,
-            "lpLeg(uint256,bytes32)((address,uint256,int24,int24,uint128,uint256[5],uint256[5],uint256[5]))",
-            self.legacy_position, self.legacy_pool)
+        self.old_leg = self.scalar(self.diamond, LP_LEG, self.legacy_position, self.legacy_pool)
+
+    def reward_source_state(self, hook, currency):
+        return dict(
+            pending=int(self.scalar(hook, "pendingStakerRewards(address)(uint256)", currency)),
+            liability=int(self.scalar(hook, "claimLiability(address)(uint256)", currency)),
+            claims=int(self.scalar(self.pool_manager, "balanceOf(address,uint256)(uint256)", hook, int(currency, 16))))
+
+    def upgrade_hook_state(self):
+        legacy_pools = {item["poolId"]: self.scalar(self.diamond, POOL, item["poolId"])
+                        for item in self.fixture["legacyPools"]}
+        currencies = sorted({ZERO, self.weth.lower(),
+                             *(c.lower() for pool in legacy_pools.values() for c in pool[1][:2])})
+        hooks = {}
+        for role in ("generalHook", "generalHookV2", "basketHook"):
+            hook = self.candidate[role]
+            registrations = {}
+            for pool in legacy_pools:
+                registration = self.scalar(hook, REGISTRATION, pool)
+                registered = registration[4]
+                require(registered == (role == "generalHook"), "legacy PoolId hook registration drift")
+                registrations[pool] = dict(
+                    registration=registration,
+                    feeRate=self.scalar(hook, "poolFeeRate(bytes32)((uint16,uint16,bool))", pool) if registered else None,
+                    decommissioned=self.scalar(hook, "poolDecommissioned(bytes32)(bool)", pool))
+            hooks[role] = dict(address=hook, rates=self.call(hook, RATE),
+                               basketAllocation=self.scalar(hook, BASKET_ALLOCATION),
+                               generalAllocation=None if role == "basketHook" else self.scalar(hook, GENERAL_ALLOCATION),
+                               pools=registrations,
+                               books={currency: self.reward_source_state(hook, currency) for currency in currencies})
+        return dict(phaseWord=self.rpc("eth_getStorageAt", [self.diamond, PHASE_SLOT, "latest"]),
+                    poolCreationFee=int(self.scalar(self.diamond, "poolCreationFee()(uint256)")),
+                    safeNonce=self.scalar(self.owner, "nonce()(uint256)"),
+                    conversionFacet=self.scalar(self.diamond, "facetAddress(bytes4)(address)",
+                                                selector("basketConversionConfiguration()")),
+                    pools=legacy_pools, hooks=hooks)
 
     def upgrade(self):
         self.verify_candidate()
@@ -110,17 +210,22 @@ class PhaseTwo(Rehearsal):
         targets = [item["to"] for item in safe["transactions"]]
         payloads = [item["data"] for item in safe["transactions"]]
         require(targets == [self.diamond], "candidate batch target differs")
-        old = self.snapshot()
-        rate = "defaultFeeRate()(uint16,uint16)"
-        general_allocation = "generalFeeAllocation()((uint16,uint16,uint16))"
-        legacy_rate = self.call(self.legacy_hook, rate)
-        legacy_allocation = self.scalar(self.legacy_hook, general_allocation)
+        cut, initializer, _ = decoded(command("cast", "decode-calldata", "--json",
+            "diamondCut((address,uint8,bytes4[])[],address,bytes)", payloads[0]))
+        require(initializer.lower() == self.candidate["initializer"].lower(), "unexpected combined cut initializer")
+        expected_routes = {selected: facet.lower() for facet, _, selectors in cut for selected in selectors}
+        require(len(expected_routes) == sum(len(selectors) for _, _, selectors in cut) == SELECTOR_COUNT,
+                "combined cut selectors are incomplete or duplicated")
+        old_hooks = self.upgrade_hook_state()
+        require(old_hooks["conversionFacet"] == ZERO and int(old_hooks["phaseWord"], 16) & 0xff == 1,
+                "fork is already past Phase 1")
+        self.observe_upgrade_rollback = True
         forged = data("unlockCallback(bytes)", "0x")
         late = data("execute(address,bytes)", self.candidate["router"], forged)
         self.safe("upgrade-late-rollback", [*targets, self.candidate["actor"]], [*payloads, late],
                   error="OnlyManager()", case_target=self.candidate["router"], case_data=forged,
                   required_calls=[dict(to=self.diamond, selector=payloads[0][:10])])
-        require(self.snapshot() == old, "late cut failure changed old state")
+        self.observe_upgrade_rollback = False
         receipt = self.safe(
             "upgrade-cut", targets, payloads, case_target=self.diamond, case_data=payloads[0], gas_limit=2**24
         )
@@ -129,32 +234,80 @@ class PhaseTwo(Rehearsal):
         pool_manager, hook, installed = self.call(self.diamond, "liquidityIntegration()(address,address,bool)")
         require(installed and pool_manager.lower() == self.pool_manager.lower() and hook.lower() == general.lower(),
                 "replacement General hook disconnected")
-        require(self.call(general, rate) == self.call(self.legacy_hook, rate) == legacy_rate
-                and self.scalar(general, general_allocation)
-                == self.scalar(self.legacy_hook, general_allocation) == legacy_allocation,
-                "General hook fee policy drift")
-        for pool_id, key in self.pools.items():
-            require(tuple(self.scalar(self.diamond, POOL, pool_id)[1]) == key,
-                    "existing pool key changed")
+        new_hooks = self.upgrade_hook_state()
+        v1, v2, basket = (new_hooks["hooks"][role] for role in ("generalHook", "generalHookV2", "basketHook"))
+        require(v1 == old_hooks["hooks"]["generalHook"] and new_hooks["pools"] == old_hooks["pools"],
+                "combined cut changed a legacy pool or V1 book")
+        require(v2["rates"] == basket["rates"] == v1["rates"]
+                and v2["generalAllocation"] == v1["generalAllocation"]
+                and basket["basketAllocation"] == v1["basketAllocation"], "new hook fee policy drift")
+        for role in ("generalHookV2", "basketHook"):
+            require(new_hooks["hooks"][role]["pools"] == old_hooks["hooks"][role]["pools"]
+                    and new_hooks["hooks"][role]["books"] == old_hooks["hooks"][role]["books"],
+                    "combined cut reassigned an existing registration or claim")
+        require(int(new_hooks["phaseWord"], 16) & 0xff == 2
+                and int(new_hooks["safeNonce"]) == int(old_hooks["safeNonce"]) + 1
+                and new_hooks["poolCreationFee"] == 0,
+                "combined cut did not activate Phase 2 with owner-only pool creation")
+        self.verify_conversion_bindings()
         facets = self.scalar(self.diamond, "facets()((address,bytes4[])[])")
-        require(len(facets) == 50 and sum(len(f[1]) for f in facets) == 353, "incomplete Phase 2 cut")
+        routes = {selected: address.lower() for address, selectors in facets for selected in selectors}
+        require(len(facets) == FACET_COUNT and sum(len(f[1]) for f in facets) == SELECTOR_COUNT
+                and routes == expected_routes, "incomplete or misrouted combined Phase 2 cut")
         require(self.scalar(self.diamond, "owner()(address)").lower() == self.owner.lower(), "owner changed")
         require(self.scalar(self.diamond, "liquidityManager()(address,bool)").lower() == self.candidate["manager"].lower(),
                 "replacement manager disconnected")
-        require(self.scalar(self.diamond,
-            "lpLeg(uint256,bytes32)((address,uint256,int24,int24,uint128,uint256[5],uint256[5],uint256[5]))",
-            self.legacy_position, self.legacy_pool) == self.old_leg, "legacy LP manager/state changed")
+        require(self.scalar(self.diamond, LP_LEG, self.legacy_position, self.legacy_pool) == self.old_leg, "legacy LP manager/state changed")
         for signature in ("morpho()", "weth()"):
             require(self.scalar(self.diamond, "facetAddress(bytes4)(address)", selector(signature)) == ZERO,
                     "deferred module activated")
         for address in (self.owner, self.diamond, self.pool_manager, self.alice, self.bob):
             require(not self.scalar(self.diamond, "isBasketDistributor(uint256,address)(bool)", 0, address), "registry not empty")
+        self.record_selector_inventory(facets)
+        save(self.root / "combined-upgrade-state.json", dict(before=old_hooks, after=new_hooks,
+            cutTransactionHash=receipt["transactionHash"]))
+        # Existing seeded scenarios use free explicit activation. The opt-in lifecycle
+        # below exercises a nonzero activation fee.
+        self.govern("pol-zero-activation-fee", "setProtocolPolActivationFee(uint256)", 0)
+
+    def verify_conversion_bindings(self):
+        config = self.scalar(self.diamond, "basketConversionConfiguration()((address,address,address,address))")
+        roles = ("conversionHook", "conversionZap", "conversionRouter")
+        require([value.lower() for value in config] ==
+                [*(self.candidate[role].lower() for role in roles), self.pool_manager.lower()],
+                "combined cut conversion configuration drift")
+        require(self.scalar(self.diamond, "facetAddress(bytes4)(address)", selector("basketConversionConfiguration()")).lower()
+                == self.candidate["conversionFacet"].lower(), "conversion selector routed to another deployment")
+        for role in roles:
+            adapter = self.candidate[role]
+            require(self.scalar(adapter, "poolManager()(address)").lower() == self.pool_manager.lower()
+                    and self.scalar(adapter, "core()(address)").lower() == self.diamond.lower(),
+                    "conversion adapter bound to another deployment")
+            if role != "conversionHook":
+                require(self.scalar(adapter, "hook()(address)").lower() == self.candidate["conversionHook"].lower(),
+                        "conversion adapter bound to another hook")
+        require(int(self.candidate["conversionHook"], 16) & 0x3fff == 0x2888,
+                "conversion hook permissions drift")
+
+    def record_selector_inventory(self, facets):
         inventory = []
         artifacts = self.artifacts()
+        conversion = self.candidate["conversionFacet"].lower()
         for address, selectors in facets:
             runtime = bytes.fromhex(self.code(address)[2:])
-            matching = [(name, item) for name, item in artifacts
-                        if item.get("deployedBytecode", {}).get("object", "").removeprefix("0x").lower() == runtime.hex()]
+            if address.lower() == conversion:
+                matching = []
+                for name, artifact in artifacts:
+                    if name != "BasketConversionFacet":
+                        continue
+                    try:
+                        self.release_gate.check_runtime(artifact, runtime)
+                    except ValueError:
+                        continue
+                    matching.append((name, artifact))
+            else:
+                matching = [(name, artifact) for name, artifact in artifacts
+                            if artifact.get("deployedBytecode", {}).get("object", "").removeprefix("0x").lower() == runtime.hex()]
             require(bool(matching), "facet differs from isolated build")
             name, artifact = matching[0]
             for selected in selectors:
@@ -162,12 +315,10 @@ class PhaseTwo(Rehearsal):
                 require(len(signatures) == 1, "unknown or ambiguous installed selector")
                 inventory.append(dict(selector=selected, signatures=signatures, facet=name, facetAddress=address))
         save(self.root / "phase-two-selector-inventory.json", inventory)
-        # Existing seeded lifecycle scenarios exercise free explicit activation.
-        # The opt-in lifecycle below separately exercises a nonzero activation fee.
-        self.govern("pol-zero-activation-fee", "setProtocolPolActivationFee(uint256)", 0)
 
     def general(self):
         self.generals = []
+        self.reward_swap_receipts = {}
         legacy_key = (ZERO, self.statics, 500, 10, self.legacy_hook)
         legacy_pool_id = self.pool_id(legacy_key)
         legacy_pool = self.scalar(self.diamond, POOL, legacy_pool_id)
@@ -210,9 +361,10 @@ class PhaseTwo(Rehearsal):
             self.approve(self.statics, self.candidate["router"])
             self.send("general-liquidity" if index == 0 else "general-second-liquidity", self.candidate["router"],
                       data(RUN, key, 1, 10**16, True, 0), value=10**17)
-            self.swap("general-swap-in" if index == 0 else "general-second-swap", key, True, -10**12)
+            label = "general-swap-in" if index == 0 else "general-second-swap"
+            self.reward_swap_receipts[label] = self.swap(label, key, True, -10**12)
             if index == 0:
-                self.swap("general-swap-out", key, False, -10**12)
+                self.reward_swap_receipts["general-swap-out"] = self.swap("general-swap-out", key, False, -10**12)
         require(self.generals[0][0] != self.generals[1][0]
                 and self.generals[0][1][4].lower() == self.generals[1][1][4].lower(),
                 "general pools must have distinct PoolIds on the General hook")
@@ -290,8 +442,8 @@ class PhaseTwo(Rehearsal):
         for asset in assets:
             self.approve(asset, self.diamond)
         amounts = self.scalar(self.diamond, "quoteMint(uint256,uint256)(uint256[])", basket_id, 10**19)
-        self.send("basket-mint", self.diamond, data("mint(uint256,uint256,address,uint256[])", basket_id, 10**19, self.alice, amounts))
-        self.send("basket-redeem", self.diamond, data("redeem(uint256,uint256,address,uint256[])", basket_id, 10**17, self.alice, [0, 0]))
+        self.send("basket-mint", self.diamond, data(MINT, basket_id, 10**19, self.alice, pack_amounts_hex(map(int, amounts))))
+        self.send("basket-redeem", self.diamond, data(REDEEM, basket_id, 10**17, self.alice, pack_amounts_hex([0, 0])))
 
     def second_basket(self):
         assets = [self.weth, self.statics]
@@ -318,7 +470,7 @@ class PhaseTwo(Rehearsal):
                 "approval leaked to the new basket")
         quote = self.scalar(self.diamond, "quoteMint(uint256,uint256)(uint256[])", basket_id, 10**18)
         self.send("second-basket-mint", self.diamond,
-                  data("mint(uint256,uint256,address,uint256[])", basket_id, 10**18, self.alice, quote))
+                  data(MINT, basket_id, 10**18, self.alice, pack_amounts_hex(map(int, quote))))
         self.second_token = token
         self.second_basket_id = int(basket_id)
 
@@ -372,9 +524,11 @@ class PhaseTwo(Rehearsal):
             self.approve(asset, self.candidate["router"])
         forged = data("authorizeBasketPoolSettlement(bytes32,int256,uint8)", self.pool_id(key), 0, 0)
         self.send("settlement-forged", self.diamond, forged, error="OnlyRegisteredBasketHook(address,address)")
-        self.swap("basket-swap-in", key, basket_zero, -10**14)
-        self.swap("basket-swap-out", key, not basket_zero, -10**12)
-        self.swap("basket-exact-output", key, not basket_zero, 10**12)
+        for label, direction, amount in (
+                ("basket-swap-in", basket_zero, -10**14),
+                ("basket-swap-out", not basket_zero, -10**12),
+                ("basket-exact-output", not basket_zero, 10**12)):
+            self.reward_swap_receipts[label] = self.swap(label, key, direction, amount)
         self.swap("same-unlock-replay", key, basket_zero, -10**12, action=6,
                   error="SettlementBudgetExceeded(bool,uint256,uint256)")
         self.swap("multiple-unlock-replay", key, basket_zero, -10**12, action=5,
@@ -499,7 +653,7 @@ class PhaseTwo(Rehearsal):
             require(expected > 0, "basket fee is not claimable")
             balance = int(self.scalar(token, "balanceOf(address)(uint256)", self.alice))
             self.send("market-reward-claim-" + suffix, self.diamond,
-                      data("claimBasketHolderReward(uint256,address)", basket_id, token))
+                      data(CLAIM_HOLDER_REWARDS, basket_id, 1))
             require(int(self.scalar(token, "balanceOf(address)(uint256)", self.alice)) - balance == expected,
                     "basket reward claim did not pay its currency")
         require(self.scalar(self.diamond, "pendingRewards(uint256,address[])(uint256[])", self.legacy_position, tokens)
@@ -535,7 +689,7 @@ class PhaseTwo(Rehearsal):
             "provideLiquidity(uint256,(bytes32,int24,int24,uint128,uint256,uint256,uint256))",
             position, (pool, -887220, 887220, 10**10, 10**18, 10**18, self.deadline())))
         leg = self.scalar(self.diamond,
-            "lpLeg(uint256,bytes32)((address,uint256,int24,int24,uint128,uint256[5],uint256[5],uint256[5]))", position, pool)
+            LP_LEG, position, pool)
         require(leg[0].lower() == self.candidate["manager"].lower(), "new restricted LP uses old manager")
         self.send("basket-managed-exit", self.diamond,
                   data("exitLiquidity(uint256,bytes32,uint256,uint256,uint256)", position, pool, 0, 0, self.deadline()))
@@ -556,20 +710,40 @@ class PhaseTwo(Rehearsal):
         require(self.scalar(second_key[4],
                     "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256))", second_id, ZERO)
                 == pending, "settled foreign pool liability")
-        unfunded = int(self.scalar(self.diamond, "unfundedSwapRewards(address)(uint256)", self.weth))
-        require(unfunded > 0, "multi-pool funding lacks an unfunded reward")
-        self.send("multi-pool-funding", self.diamond,
-                  data("settlePublicSwapRewards(address,uint256)", self.weth, MAX))
-        require(int(self.scalar(self.diamond, "unfundedSwapRewards(address)(uint256)", self.weth)) < unfunded,
-                "unfunded reward was not settled")
+        before = self.funding_state()
+        receipt = self.send("multi-pool-funding", self.diamond,
+                            data("settlePublicSwapRewards(address,uint256)", self.weth, MAX))
+        evidence = dict(diamond=self.diamond, weth=self.weth, before=before, after=self.funding_state(),
+                        poolIds=dict(generalFirst=first_id, generalSecond=second_id, basket=pool),
+                        transactionHash=receipt["transactionHash"])
+        validate_reward_funding(evidence, receipt, self.reward_swap_receipts, self.candidate)
+        save(self.root / "multi-pool-funding.json", evidence)
         self.send("legacy-managed-exit", self.diamond,
                   data("exitLiquidity(uint256,bytes32,uint256,uint256,uint256)", self.legacy_position,
                        self.legacy_pool, 0, 0, self.deadline()))
         for asset in self.assets:
             require(int(self.scalar(self.diamond, "globalReservedByToken(address)(uint256)", asset))
                     <= int(self.scalar(asset, "balanceOf(address)(uint256)", self.diamond)), "custody shortfall")
-        require(int(self.scalar(self.diamond, "stakePosition(uint256)((uint256,uint16,uint256,uint256))", self.legacy_position)[0])
+        require(int(self.scalar(self.diamond, STAKE_POSITION, self.legacy_position)[0])
                 == 10**18, "legacy principal changed")
+
+    def funding_state(self):
+        sources = {
+            "legacyNative": (self.legacy_hook, ZERO),
+            "legacyWeth": (self.legacy_hook, self.weth),
+            "generalNative": (self.candidate["generalHookV2"], ZERO),
+            "basketWeth": (self.candidate["basketHook"], self.weth),
+        }
+        fee_account = "0x" + keccak(b"statics.custody.account.fees").hex()
+        return dict(
+            sources={name: self.reward_source_state(hook, currency) for name, (hook, currency) in sources.items()},
+            unfunded=int(self.scalar(self.diamond, "unfundedSwapRewards(address)(uint256)", self.weth)),
+            balance=int(self.scalar(self.weth, "balanceOf(address)(uint256)", self.diamond)),
+            nativeBalance=int(self.rpc("eth_getBalance", [self.diamond, "latest"]), 16),
+            globalReserve=int(self.scalar(self.diamond, "globalReservedByToken(address)(uint256)", self.weth)),
+            feeReserve=int(self.scalar(self.diamond, "reservedByAccount(bytes32,address)(uint256)", fee_account, self.weth)),
+            rewardBook=self.scalar(self.diamond, "rewardAsset(address)((uint256,uint256,uint256,uint256,uint256,uint256,uint256))", self.weth),
+            positionRewards=self.scalar(self.diamond, "pendingRewards(uint256,address[])(uint256[])", self.legacy_position, [self.weth]))
 
     def later_morpho(self):
         import copy
@@ -577,7 +751,8 @@ class PhaseTwo(Rehearsal):
         before = self.snapshot()
         checkpoint = self.rpc("evm_snapshot", [])
         later = type(self).__new__(type(self))
-        later.__dict__.update({key: value if key == "_artifacts" else copy.deepcopy(value) for key, value in vars(self).items()})
+        later.__dict__.update({key: value if key in ("_artifacts", "release_gate") else copy.deepcopy(value)
+                               for key, value in vars(self).items()})
         later.root = self.root / "later-morpho"
         later.root.mkdir()
         save(later.root / "chain-gas-policy.json", json.loads((self.root / "chain-gas-policy.json").read_text()))
@@ -590,6 +765,9 @@ class PhaseTwo(Rehearsal):
         finally:
             require(self.rpc("evm_revert", [checkpoint]), "failed to restore Phase 2 after later activation experiment")
         require(before == self.snapshot(), "later activation changed Phase 2 state after reset")
+        summary_path = later.root / "summary.json"
+        summary = json.loads(summary_path.read_text())
+        save(summary_path, dict(summary, forkBlock=self.fork_block, forkBlockHash=self.fork_hash))
 
     def retire(self):
         self.govern("basket-exit-only", "decommissionBasket(uint256)", self.basket_id)
@@ -604,10 +782,10 @@ class PhaseTwo(Rehearsal):
         self.swap("basket-exit-swap", key, key[0].lower() == self.token.lower(), -10**12,
                   error="WrappedError(address,bytes4,bytes,bytes)")
         self.send("basket-exit-mint", self.diamond,
-                  data("mint(uint256,uint256,address,uint256[])", self.basket_id, 10**12, self.alice, [MAX, MAX]),
+                  data(MINT, self.basket_id, 10**12, self.alice, pack_amounts_hex([MAX, MAX])),
                   error="BasketNotActive(uint256,uint8)")
         self.send("basket-exit-redeem", self.diamond,
-                  data("redeem(uint256,uint256,address,uint256[])", self.basket_id, 10**12, self.alice, [0, 0]))
+                  data(REDEEM, self.basket_id, 10**12, self.alice, pack_amounts_hex([0, 0])))
         recorded_close = False
         for index, key in enumerate(self.basket_keys):
             pool = self.pool_id(key)
@@ -647,7 +825,7 @@ class PhaseTwo(Rehearsal):
         continuation = data(CONTINUE, basket_id, pools, maximums, deadline, 1)
         self.send("staged-unauthorized", self.diamond, continuation, error="OnlyBasketLaunchCreator()")
         self.send("staged-mint-blocked", self.diamond,
-                  data("mint(uint256,uint256,address,uint256[])", basket_id, 1, self.alice, maximums),
+                  data(MINT, basket_id, 1, self.alice, pack_amounts_hex(maximums)),
                   error="BasketNotActive(uint256,uint8)")
         changed = data(CONTINUE, basket_id, pools, [maximums[0] + 1, maximums[1]], deadline, 1)
         self.safe("staged-terms-changed", [self.diamond], [changed], error="PreparationIntentMismatch()",
@@ -698,7 +876,7 @@ class PhaseTwo(Rehearsal):
         for asset in assets:
             self.approve(asset, self.diamond, sender=self.owner)
         quote = self.scalar(self.diamond, "quoteMint(uint256,uint256)(uint256[])", basket_id, 10**18)
-        mint = data("mint(uint256,uint256,address,uint256[])", basket_id, 10**18, self.alice, quote)
+        mint = data(MINT, basket_id, 10**18, self.alice, pack_amounts_hex(map(int, quote)))
         self.safe("unseeded-mint", [self.diamond], [mint], case_target=self.diamond, case_data=mint)
         paired = key[1] if key[0].lower() == token.lower() else key[0]
         self.safe(None, [paired], [data("transfer(address,uint256)", self.alice, 10**15)])
@@ -760,7 +938,7 @@ class PhaseTwo(Rehearsal):
         self.impairment_context = dict(basket=basket, asset=bad, token=token)
         approvals = [data("approve(address,uint256)", self.diamond, MAX)] * 2
         self.safe(None, assets, approvals)
-        mint = data("mint(uint256,uint256,address,uint256[])", basket, 10**18, self.alice, [10**16, 10**18])
+        mint = data(MINT, basket, 10**18, self.alice, pack_amounts_hex([10**16, 10**18]))
         self.safe("impaired-mint", [self.diamond], [mint], case_target=self.diamond, case_data=mint)
         receipt = self.send("impaired-borrow", self.diamond,
                   data("borrow(uint256,uint256,address)", basket, 2*10**17, self.alice))
@@ -800,8 +978,8 @@ class PhaseTwo(Rehearsal):
         reserved = self.scalar(self.diamond, "globalReservedByToken(address)(uint256)", bad)
         self.send("impaired-freeze", bad, data("freeze()"))
         self.send("impaired-reward-opt-out", self.diamond, data("setBasketHolderThirdPartyClaimsAllowed(bool)", False))
-        healthy_claim = data("claimBasketHolderReward(uint256,address)", basket, token)
-        frozen_claim = data("claimBasketHolderReward(uint256,address)", basket, bad)
+        healthy_claim = data(CLAIM_HOLDER_REWARDS, basket, 1)
+        frozen_claim = data(CLAIM_HOLDER_REWARDS, basket, 1 << (assets.index(bad) + 1))
         self.send("impaired-reward-unauthorized", self.diamond,
                   data("claimBasketHolderRewardFor(uint256,address,address)", basket, self.alice, token),
                   sender=self.bob, error=data("BasketHolderThirdPartyClaimsDisabled(address)", self.alice))
@@ -811,18 +989,18 @@ class PhaseTwo(Rehearsal):
                 "failed asset claim changed funded entitlement")
 
         self.send("impaired-mint-blocked", self.diamond,
-                  data("mint(uint256,uint256,address,uint256[])", basket, 1, self.alice, [MAX, MAX]),
+                  data(MINT, basket, 1, self.alice, pack_amounts_hex([MAX, MAX])),
                   error=data("BasketNotActive(uint256,uint8)", basket, 2))
         self.send("impaired-ordinary-blocked", self.diamond,
-                  data("redeem(uint256,uint256,address,uint256[])", basket, 10**17, self.alice, [0, 0]),
+                  data(REDEEM, basket, 10**17, self.alice, pack_amounts_hex([0, 0])),
                   error=data("ImpairedRedemptionRequired(uint256)", basket))
         self.send("impaired-minimum", self.diamond,
-                  data("redeemImpaired(uint256,uint256,address,uint256[])", basket, 10**17, self.alice, [0, 1]),
+                  data(REDEEM_IMPAIRED, basket, 10**17, self.alice, pack_amounts_hex([0, 1])),
                   error=data("MinimumOutputNotMet(address,uint256,uint256)", bad, 0, 1))
         spendable = int(self.scalar(token, "spendableBalanceOf(address)(uint256)", self.alice))
         require(int(self.scalar(token, "lockedBalanceOf(address)(uint256)", self.alice)) > 0, "wallet credit missing")
         self.send("impaired-locked", self.diamond,
-                  data("redeemImpaired(uint256,uint256,address,uint256[])", basket, spendable + 1, self.alice, [0, 0]),
+                  data(REDEEM_IMPAIRED, basket, spendable + 1, self.alice, pack_amounts_hex([0, 0])),
                   error=data("InsufficientSpendableBalance(address,uint256,uint256)", self.alice, spendable + 1, spendable))
         self.approve(self.weth, self.diamond)
         self.send("impaired-repay", self.diamond, data("repay(uint256)", loan))
@@ -838,7 +1016,7 @@ class PhaseTwo(Rehearsal):
                 self.diamond, "quoteRedeemImpaired(uint256,uint256)(uint256[])", basket, amount)))
             require(quote[0] > 0 and quote[1] == 0, "healthy-only quote drift")
             self.send(label, self.diamond,
-                      data("redeemImpaired(uint256,uint256,address,uint256[])", basket, amount, self.alice, quote))
+                      data(REDEEM_IMPAIRED, basket, amount, self.alice, pack_amounts_hex(quote)))
             require(int(self.scalar(self.weth, "balanceOf(address)(uint256)", self.alice)) - before == quote[0],
                     "healthy redemption payout drift")
         require(int(self.scalar(token, "balanceOf(address)(uint256)", self.alice)) == 0,
@@ -933,7 +1111,7 @@ class PhaseTwo(Rehearsal):
                 "canonicalPool(uint256,address)((bytes32,address,address,address,address,address,uint24,int24,int24))", staged_id, asset)
             require(canonical[5].lower() == self.candidate["basketHook"].lower(), "maximum staged hook drift")
         quote = self.scalar(self.diamond, "quoteMint(uint256,uint256)(uint256[])", basket_id, 10**18)
-        mint = data("mint(uint256,uint256,address,uint256[])", basket_id, 10**18, self.alice, quote)
+        mint = data(MINT, basket_id, 10**18, self.alice, pack_amounts_hex(map(int, quote)))
         receipt = self.safe(
             "max-basket-mint", [self.diamond], [mint], case_target=self.diamond, case_data=mint, gas_limit=2**24
         )
@@ -946,7 +1124,7 @@ class PhaseTwo(Rehearsal):
         self.swap("max-basket-swap", key, key[0].lower() == token.lower(), -10**12)
         self.govern("max-basket-exit-only", "decommissionBasket(uint256)", basket_id)
         receipt = self.send("max-basket-redeem", self.diamond,
-                  data("redeem(uint256,uint256,address,uint256[])", basket_id, 10**17, self.alice, [0] * len(assets)),
+                  data(REDEEM, basket_id, 10**17, self.alice, pack_amounts_hex([0] * len(assets))),
                   gas_limit=2**24)
         self.record_gas("max-basket-redeem", receipt)
         closes = []
@@ -973,11 +1151,101 @@ class PhaseTwo(Rehearsal):
             if index == 0:
                 self.record_gas("max-basket-unwind", receipt)
 
+    def conversion_round_trip(self):
+        assets = [self.weth, self.statics]
+        general = self.candidate["generalHookV2"]
+        zap = self.candidate["conversionZap"]
+        first, second = sorted(assets, key=lambda value: int(value, 16))
+        key = (first, second, 3000, 60, general)
+        create = data("createPool(" + GENERAL + ",bytes)",
+                      (*key[:4], Q96, (500, 500), self.owner, False, 9299, self.deadline()), "0x")
+        self.safe("conversion-underlying-create", [self.diamond], [create], case_target=self.diamond, case_data=create)
+        for asset in assets:
+            self.approve(asset, self.candidate["router"])
+        self.send("conversion-underlying-liquidity", self.candidate["router"], data(RUN, key, 1, 10**17, True, 0))
+
+        params = ("Conversion Rehearsal Basket", "rCONV", assets, [10**16, 10**18],
+                  [(0, 0)], [(0, 0)], 5, 100, 25, 9500, 500, 2592000)
+        launch = [(3000, 60, Q96, 0, False)] * 2
+        deadline = self.deadline()
+        prepare = data(PREPARE, params, launch, [0, 0], deadline, 0)
+        receipt = self.safe("conversion-basket-prepare", [self.diamond], [prepare], case_target=self.diamond, case_data=prepare)
+        topic = "0x" + keccak(b"PreparedBasketTokenDeployed(bytes32,uint256,address)").hex()
+        event = next(log for log in receipt["logs"] if log["address"].lower() == self.diamond.lower()
+                     and log["topics"][0] == topic)
+        preparation = event["topics"][1]
+        basket_id, token, finalized = self.call(self.diamond,
+            "preparedBasketContracts(bytes32)(uint256,address,bool)", preparation)
+        require(not finalized, "conversion basket already finalized")
+        finalize = data(FINALIZE, params, launch, [0, 0], deadline, preparation)
+        self.safe("conversion-basket-finalize", [self.diamond], [finalize], case_target=self.diamond, case_data=finalize)
+        create_market = data("createBasketConversionMarket(uint256,address,uint256,uint256)",
+                             basket_id, self.weth, 0, deadline)
+        receipt = self.safe("conversion-market", [self.diamond], [create_market], case_target=self.diamond, case_data=create_market)
+        currencies = sorted((token, self.weth), key=lambda value: int(value, 16))
+        conversion_key = (*currencies, 0, 1, self.candidate["conversionHook"])
+        market = self.pool_id(conversion_key)
+        require(list(event_words(receipt, self.diamond, "BasketConversionMarketCreated(bytes32,uint256,address)",
+                                 [market, hex(int(basket_id)), self.weth], 0)) == [[]],
+                "conversion market creation event drift")
+        registered = self.scalar(self.diamond, "basketConversionMarket(bytes32)((" + KEY +
+                                 ",uint256,address,address,bool))", market)
+        registered_key = registered[0]
+        require((registered_key[0].lower(), registered_key[1].lower(), int(registered_key[2]), int(registered_key[3]),
+                 registered_key[4].lower()) == (*[asset.lower() for asset in currencies], 0, 1, conversion_key[4].lower())
+                and int(registered[1]) == int(basket_id) and registered[2].lower() == token.lower()
+                and registered[3].lower() == self.weth.lower() and registered[4], "conversion market binding drift")
+        require(int(self.scalar(self.state_view, "getLiquidity(bytes32)(uint128)", market)) == 0
+                and not self.scalar(self.diamond, "isBasketDistributor(uint256,address)(bool)", basket_id, zap),
+                "conversion market requires an empty pool and initially unapproved zap")
+        self.govern("conversion-zap-opt-in", "setBasketDistributor(uint256,address,bool)", basket_id, zap, True)
+        paths = [([self.weth], [], []), ([self.weth, self.statics], [key], ["0x"])]
+        shares, maximum, minimum = 10**16, 5 * 10**16, 10**15
+        self.approve(self.weth, zap, amount=maximum)
+        def state():
+            return dict(supply=int(self.scalar(token, "totalSupply()(uint256)")),
+                        shares=int(self.scalar(token, "balanceOf(address)(uint256)", self.alice)),
+                        quote=int(self.scalar(self.weth, "balanceOf(address)(uint256)", self.alice)),
+                        zapShares=int(self.scalar(token, "balanceOf(address)(uint256)", zap)),
+                        zapQuote=int(self.scalar(self.weth, "balanceOf(address)(uint256)", zap)),
+                        backing=[int(self.scalar(self.diamond, "vaultBalance(uint256,address)(uint256)", basket_id, asset))
+                                 for asset in assets])
+        before = state()
+        buy = self.send("conversion-buy", zap, data("buy" + CONVERSION_ZAP_ARGS,
+                        market, shares, self.alice, (deadline, maximum, pack_amounts_hex([maximum] * 2), "0x" + "00" * 32, paths)))
+        bought = state()
+        self.approve(token, zap, amount=shares)
+        sell = self.send("conversion-sell", zap, data("sell" + CONVERSION_ZAP_ARGS,
+                         market, shares, self.alice, (deadline, minimum, pack_amounts_hex([1, 1]), "0x" + "00" * 32, paths)))
+        sold = state()
+        require(before["supply"] == before["shares"] == sold["supply"] == sold["shares"] == 0
+                and bought["supply"] == bought["shares"] == shares, "conversion share supply drift")
+        require(0 < before["quote"] - bought["quote"] <= maximum and sold["quote"] - bought["quote"] >= minimum,
+                "conversion round trip missed reviewed bounds")
+        require(all(amount > 0 for amount in bought["backing"]) and before["backing"] == sold["backing"] == [0, 0]
+                and all(s["zapShares"] == s["zapQuote"] == 0 for s in (before, bought, sold)),
+                "conversion left backing or assets outside the wallet")
+        require(int(self.scalar(self.state_view, "getLiquidity(bytes32)(uint128)", market)) == 0,
+                "conversion traded through seeded market liquidity")
+        save(self.root / "conversion-round-trip.json", dict(before=before, bought=bought, sold=sold,
+            basketId=int(basket_id), token=token, poolId=market, asset=self.weth, shares=shares,
+            maximum=maximum, minimum=minimum, buyHash=buy["transactionHash"], sellHash=sell["transactionHash"]))
+
 
 if __name__ == "__main__":
     run = PhaseTwo()
     run.legacy()
     run.upgrade()
+    lifecycle_start = retained_lifecycle(run)
+    sys.path.insert(0, str(run.repo / "scripts/basket-conversion"))
+    from wallet_cases.suite import run_cases
+    from wallet_evidence import check_wallet_cases
+    from release import run_matrix
+    run_matrix(run, Path(os.environ["STATICS_REHEARSAL_RELEASE_DIR"]))
+    run_cases(run, run.root / "wallet-cases")
+    run.wallet_evidence = check_wallet_cases(run.root, run.candidate, run.fixture)
+    require(run.wallet_evidence["postUpgradeBlock"] == lifecycle_start,
+            "wallet and retained lifecycle started at different blocks")
     run.general()
     run.prepared_basket()
     run.distributors()
@@ -991,4 +1259,5 @@ if __name__ == "__main__":
     run.maximum_basket()
     run.optional_pol()
     run.impaired_basket()
+    run.conversion_round_trip()
     run.finish(MANDATORY)

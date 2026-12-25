@@ -1,7 +1,7 @@
 # Immutable public hook release
 
-This release replaces Phase 1 facet implementations and installs the complete
-restricted-basket Phase 2 selector set. Dollar and Morpho selectors remain absent.
+This release replaces Phase 1 facet implementations and installs the combined
+Phase 2 restricted-basket and conversion selector set. Dollar and Morpho selectors remain absent.
 It introduces no launchpad, campaign, procurement, bootstrap zap, or auction API.
 Phase 2 installs the shared distributor registry with no initial approvals.
 Morpho uses explicit distributor approval in its later configuration batch;
@@ -43,17 +43,14 @@ forge test --match-path 'test/invariant/RestrictedSettlementInvariant.t.sol' -vv
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/public-hooks -p 'test_*.py' -v
 ```
 
-The opt-in fork test reads the canonical private RPC environment and never
-broadcasts. All deployments, staking, pool actions and the cut execute in the
+Supply the upstream URL in `ROBINHOOD_MAINNET` for the opt-in fork test. All
+deployments, staking, pool actions and the cut execute in the
 local Foundry EVM. Its fixture pins chain 4663 at block 88,780,151, 32 facet
 runtime hashes and 226 selectors. The pool inventory labels originated at block
 88,740,831; actual pool views and liabilities are read again at the fork block.
 No CreateX bytecode is etched in the fork test.
 
 ```sh
-set -a
-. /home/hooftly/.openclaw/workspace/.rpc
-set +a
 STATICS_PUBLIC_HOOK_FORK=true forge test --match-path test/deployment/ImmutablePublicHookUpgradeFork.t.sol -vv
 ```
 
@@ -63,13 +60,11 @@ analysis, remote formal gates, independent security review, or live qualificatio
 
 ## Freeze before any deployment
 
-Commit the entire reviewed candidate, then run:
+Follow the [combined rehearsal setup](../scripts/phase-two-rehearsal/README.md)
+for the exact reviewed candidate, then run:
 
 ```sh
-set -a
-. /home/hooftly/.openclaw/workspace/.rpc
-set +a
-python3 scripts/public-hooks/release.py .tooling/public-hook-release-REVIEWED_COMMIT
+scripts/phase-two-rehearsal/run-all.sh .tooling/basket-conversion/REVIEWED_COMMIT
 ```
 
 The destination must not exist. The tool builds with isolated output, cache and
@@ -82,33 +77,34 @@ runtime fits EIP-170, deployment initcode fits EIP-3860 including constructor
 arguments, and the token factory embeds the exact IPFS-bearing restricted-token
 creation code.
 
-The same command runs the pinned Forge fork tests and validates the mandatory
-Cast/Anvil Phase 2 and later Morpho rehearsals. The Forge tests compare all six
-V1 pools across the cut and fund historical WETH liabilities from V1. They also
-interleave V1 and V2 swaps, settle rewards and POL, and exit managed LP legs on
-both generations. The command captures the simulated
-deployments, exact constructor arguments and initcode hashes, runtime bytes and
-immutable substitutions, the token creation code embedded in the factory runtime, all 50 facet
-destinations and 353 selectors, and the simulated Safe transaction. It compares this evidence with
-the independently reproduced artifacts before writing a release manifest. A
-failed test, source/metadata mismatch, missing deployment, or selector mismatch
-fails the gate. `dry-run.json`, `simulated-contracts.json`, and `dry-run.log` retain
-the evidence beside the frozen inputs. There is no live broadcast or explorer
-submission in this command.
+The release captures the latest Robinhood mainnet block on chain 4663 and
+records its number and hash in `fork.json`. An explicit replay must supply
+both `STATICS_REHEARSAL_FORK_BLOCK` and `STATICS_REHEARSAL_FORK_HASH`.
+A mismatched or partial pair fails before starting Anvil. Historical tests
+that require their own pre-upgrade setup stay opt-in.
 
-The fork reuses only this release's isolated artifacts and cache. It cannot load
-stale copies of the rehearsal from other workspace compiler profiles.
+One local fork uses real Safe approvals and `execTransaction` to upgrade
+the deployed Diamond. Before retrying a late-reverting batch, it checks that the Diamond, all six legacy registrations, and V1, V2 and
+Basket fee policies, PoolManager claim balances and unfunded liabilities match
+their pre-cut state. The clean retry must install 51 facets and 359 selectors and
+preserve the V1 registrations and accounting. The release compares deployed
+runtimes, immutable bindings and selector destinations with the frozen build.
+Deployment transactions and the mined basket preparation trace bind hook,
+factory, token and ledger constructors to the installed contracts. The conversion
+matrix and all six wallet cases share the same post-upgrade block. Production
+preflight checks one selector inventory against the final release manifest.
 
-The Cast/Anvil run starts at the original pre-upgrade Diamond fixture and uses
-real Safe owner approvals and `execTransaction` to execute the cut.
-It checks that a late failed call rolls back the whole cut and financial state,
-then checks the actual cut and its 50 facets and 353 selectors.
-The same fork opens a stake and LP leg before the cut. It creates a V2 market
-with a V1 market's currencies, LP fee and tick spacing and verifies that each
-PoolId still resolves to its own hook. It also creates two more V2 markets,
-two prepared restricted baskets and an independent two-basket market. It exercises
-liquidity, swaps, wallet lending and claims, distributor transfers, allowance
-checks, budget replay, managed LP exit, rewards, basket retirement and unwind.
+The rehearsal opens a stake and LP leg before the cut, then creates a V2
+market with a V1 market's currencies, LP fee and tick spacing and checks that the
+two PoolIds retain their original hook bindings. It also exercises two further
+V2 markets, prepared restricted baskets, an independent basket/basket market,
+and a first bounded WETH-to-basket-to-WETH round trip with no seeded liquidity
+in the conversion market. Reward funding must redeem the historical V1 source,
+both V2 native sources and the Basket WETH source in order. The mined source
+and funding events, PoolManager claims, Diamond WETH balance, and fee reserves
+must reconcile exactly. The lifecycle includes wallet lending and rewards,
+distributor transfers, allowance checks, budget replay, managed LP exits, basket
+retirement and unwind.
 The second basket proves distributor approval applies to tokens created after
 that approval and that revocation applies to both tokens.
 
@@ -149,16 +145,14 @@ qualify production Morpho market parameters or authorize activation. A Phase 2
 release leaves these selectors absent and the distributor registry empty until
 configured explicitly.
 
-Run the Cast/Anvil rehearsal alone with
-`scripts/phase-two-rehearsal/run-all.sh`; it writes ignored, timestamped
-artifacts under `artifacts/phase-two-rehearsal`. The release gate validates
-both summaries and every required case again, and checks the candidate roots
-against the independently reproduced frozen bytecode. The compiler uses IPFS
-metadata, and historical artifacts are preserved.
+The [combined runner](../scripts/phase-two-rehearsal/README.md) checks
+the upstream and local block hashes and writes ignored evidence for the run.
+A passing release requires all mandatory cases, verified wallet and conversion
+receipts and independently reproduced IPFS-bearing bytecode.
 
 The new deployment roots pin Solidity 0.8.33, Cancun, optimizer 200 and IPFS
 metadata, without IR. The isolated release build explicitly uses IPFS for all
-release artifacts, matching the typed dry run's importer profile. For previously
+release artifacts. For previously
 deployed contracts, use the exact release commit and frozen Standard JSON input
 recorded in the release evidence. Rebuilt source can produce
 a different embedded IPFS hash after even an ABI naming or interface-only edit.
@@ -196,8 +190,8 @@ eventual explorer receipts to the release; the live deployment field remains
    would break restricted-token settlement.
 3. Review every current destination/code hash, fees, liquidity bindings, all legacy
    pools, policy settings, custody and liabilities immediately before payload preparation.
-4. Call `PrepareStaticsPublicHookUpgrade.build(configuration, parts)` or
-   `buildSafeJson(configuration, parts)`. The latter produces a Safe Transaction
+4. Call `PrepareStaticsPublicHookUpgrade.buildCombined(configuration, parts)` or
+   `buildSafeJson(configuration, parts)` with the deployed conversion facet in `parts`. The latter produces a Safe Transaction
    Builder import containing the exact cut. The builder rejects missing old
    selectors, empty facets, and an incorrect initializer runtime. **The provided facet and
    manager addresses still require comparison with the frozen release artifacts.**
@@ -243,9 +237,9 @@ preparation ID, staged token, finalized basket and pool, and nonzero mint
 through the mandatory lifecycle order. Self-declared substitute targets or selectors
 cannot qualify the lifecycle.
 
-This current-head run does not replace the pinned historical qualification. The
-pinned run makes the release reproducible; the current-head run detects production
-state changes and mistakes in the exact deployment, Safe, and launch inputs. Do not
+The release manifest records the block used for qualification. The production
+preflight checks for subsequent state changes and mistakes in the exact
+deployment, Safe and launch inputs. Do not
 submit the Safe transaction unless both have passing evidence. Regenerate the Safe
 and rerun the current-head preflight whenever the candidate deployment or production
 smoke input changes.

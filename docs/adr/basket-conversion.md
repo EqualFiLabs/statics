@@ -63,10 +63,24 @@ cycles, native/basket intermediates, mismatched keys, and every pool using the
 conversion hook. Every swap must fill exactly; deadline, constituent bounds and
 aggregate bounds remain caller-controlled.
 
-Optional presets are governed by the current Diamond owner, stored only on the
-shared hook and keyed by PoolId/direction. The zap reads that same source.
-Presets store execution paths, not users' amount bounds. Empty paths clear a
-preset. No registered route is required for caller-supplied execution.
+The zap request and conversion hook data use the tuple
+`(uint256 deadline, uint256 limit, bytes routeLimits, bytes32 expectedPresetHash, BasketConversionRoute[] routes)`.
+Encode one quote-denominated bound per constituent in basket order using the
+[packed basket amount format](../integration.md#packed-basket-amounts). A buy
+sets maximum quote input for each leg and for the aggregate. A sell sets
+minimum quote output for each leg and for the aggregate.
+
+The Diamond owner sets optional presets on the shared hook by PoolId and
+direction. Read `preset(poolId, buying)`, review the paths, and send their
+`keccak256(abi.encode(paths))` as `expectedPresetHash` with an empty `routes`
+array. This is the hash emitted by `BasketConversionPresetSet`. The hook and
+zap verify it against that pool's current directional preset and execute the
+resolved paths. A missing, cleared, or changed preset reverts. For explicit
+routing, set `expectedPresetHash` to zero and send the full path vector.
+
+For 16 one-hop routes with limits of 100,000,000 raw quote units, the zap buy
+calldata uses 8,644 bytes with explicit paths and 452 bytes with a committed
+preset. The previous array-limit request used 9,060 and 868 bytes respectively.
 
 The typed router executes one to four same-basket/quote swap steps and requires
 the selected conversion market to appear. It can atomically mint then sell to
@@ -107,13 +121,12 @@ depth or gauge-boundary density does not have a universal gas guarantee.
 
 ## Local qualification and release
 
-Run the local conversion tests and real-PoolManager invariant normally. Fork work
-loads the canonical private RPC environment in the same shell. Then run
-`scripts/basket-conversion/run-fork.py`; it checks chain ID, block number and block
-hash before executing the maintained Robinhood strategy suite.
-
-`scripts/basket-conversion/execution.py` exports production-contract fixtures and
-mines user transactions exclusively on fresh loopback Anvil instances. Its full
+Run `scripts/phase-two-rehearsal/run-all.sh` for the complete release gate.
+The conversion strategy suite consumes the post-upgrade block of the local
+Robinhood mainnet fork shared with the wallet and pool cases. It requires the deployed
+Diamond, Safe, PoolManager and conversion addresses from the combined cut.
+The receipt driver exports scenario setup from that block, applies the setup
+inside an isolated snapshot and mines trades on the same local Anvil. Its
 matrix covers 2, 3, 4, 7 and 16 constituents; hook/zap buys and sells; both AMM
 arbitrage directions; first and repeated execution after 0, 1 and 26 hours. The
 four-asset fixture includes USDG as a zero-hop constituent. Other constituents use
@@ -124,26 +137,19 @@ Arbitrage fixtures use 1e15 full-range secondary liquidity plus a 1e13 gauge leg
 Exports record each underlying PoolId and its active liquidity at preparation.
 Repeated trades use the resulting pool state without restoring its price.
 
-The additional `execution.py --counts 16 --modes buy sell --route-hops 4` gate
+The additional 16-asset four-hop matrix
 measures hook/zap buys and sells, first and repeated, after 26 hours of reward
 history. Each constituent route uses one pinned real hop followed by three
 locally funded ERC-20 bridge hops with distinct bridge tokens. This is a bounded
 maximum-depth execution fixture, not evidence of four-hop live-market liquidity.
 
-`scripts/basket-conversion/upgrade.py` starts from the original Phase 1 Diamond
-fixture upgraded to Phase 2 on the same pin. It mines the conversion batch through
-the actual Safe with ordinary owner hash approvals and delegatecall batching,
-then creates a conversion market and exercises zap buying, router buying,
-wallet-prefunded selling and conversion/AMM arbitrage. Late spend, sell-output
-and profit-bound failures require exact errors, mined receipts and call traces,
-unchanged custody, backing, allowances, rewards and pool state, then successful
-retries. One underlying route uses a V2 General pool. Funding its fees
-must preserve the generation-time reward index.
+The release checks the combined upgrade once through the deployed Safe. A
+separate opt-in historical regression covers the older staged conversion
+installation order at block 91,275,907. It is outside release qualification.
 
-`scripts/basket-conversion/release.py <new-isolated-directory>` runs the original
-Phase 2 freeze, bytecode reproduction and Cast/Anvil rehearsal unchanged, then
-adds the conversion upgrade, strategy and receipt gates. The conversion extension
-has 51 facets and 359 selectors (50/353 before extension). Every qualified user
+A single gate requires bytecode reproduction, combined wallet and pool
+lifecycles, conversion strategies and receipt evidence. The combined upgrade
+installs 51 facets and 359 selectors. Every qualified user
 transaction must consume less than 90% of 16,777,216 gas. The gate checks actual
 receipt status, gas, transaction and call-trace binding; exact shared hook identity;
 constructor/immutable values and CREATE2 permission bits; metadata and reproduced
