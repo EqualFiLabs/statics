@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
@@ -122,7 +123,7 @@ contract FlashArbitrageReceiver is IStaticsFlashBorrower {
             totalBasketAmountIn += route.basketAmountsIn[i];
         }
         if (totalBasketAmountIn != route.shares) revert InvalidRoute();
-        basket.mint(basketId, route.shares, address(this), maximums);
+        basket.mint(basketId, route.shares, address(this), LibPackedAmounts.pack(maximums));
 
         _sellMintedBasket(basketId, basketToken, assets, route);
         _enforceProfitsAndApproveRepayment(assets, amounts, fees, route.startingBalances, route.minimumProfits);

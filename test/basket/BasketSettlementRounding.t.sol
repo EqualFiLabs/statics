@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
@@ -43,7 +44,7 @@ contract BasketSettlementRoundingTest is StaticsTestBase {
         _mint(bob, TRADE_SHARES);
         uint256[] memory quote = baskets.quoteRedeem(basketId, TRADE_SHARES);
         vm.prank(bob);
-        assertEq(baskets.redeem(basketId, TRADE_SHARES, bob, quote), quote);
+        assertEq(baskets.redeem(basketId, TRADE_SHARES, bob, LibPackedAmounts.pack(quote)), quote);
         _assertExit(quote, false);
     }
 
@@ -53,7 +54,7 @@ contract BasketSettlementRoundingTest is StaticsTestBase {
         impairment.markBasketAssetImpaired(basketId, address(assets[IMPAIRED_INDEX]));
         uint256[] memory quote = impairment.quoteRedeemImpaired(basketId, TRADE_SHARES);
         vm.prank(bob);
-        assertEq(impairment.redeemImpaired(basketId, TRADE_SHARES, bob, quote), quote);
+        assertEq(impairment.redeemImpaired(basketId, TRADE_SHARES, bob, LibPackedAmounts.pack(quote)), quote);
         _assertExit(quote, true);
     }
 
@@ -88,7 +89,7 @@ contract BasketSettlementRoundingTest is StaticsTestBase {
             assets[i].mint(wallet, expected);
             assets[i].approve(address(diamond), expected);
         }
-        assertEq(baskets.mint(basketId, shares, wallet, quote), quote);
+        assertEq(baskets.mint(basketId, shares, wallet, LibPackedAmounts.pack(quote)), quote);
         vm.stopPrank();
     }
 

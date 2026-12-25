@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.33;
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {BasketConversionForkBase} from "../helpers/BasketConversionForkBase.sol";
 import {IDiamondLoupe} from "../../src/interfaces/IDiamondLoupe.sol";
 import {IStaticsBasketToken} from "../../src/interfaces/IStaticsBasketToken.sol";
@@ -162,7 +163,7 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
         address[] memory assets = baskets.basket(e.f.basketId).assets;
         uint256[] memory proceeds = baskets.quoteRedeem(e.f.basketId, 2 ether);
         vm.startPrank(alice);
-        baskets.redeem(e.f.basketId, 2 ether, alice, proceeds);
+        baskets.redeem(e.f.basketId, 2 ether, alice, LibPackedAmounts.pack(proceeds));
         for (uint256 i; i < assets.length; ++i) {
             uint256 funding = proceeds[i] / 2;
             IERC20(assets[i]).approve(address(diamond), funding);

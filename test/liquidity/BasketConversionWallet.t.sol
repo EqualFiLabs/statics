@@ -115,7 +115,7 @@ contract BasketConversionWalletTest is BasketConversionTestBase {
 
         uint256 walletBefore = IERC20(asset).balanceOf(alice);
         vm.prank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(f.basketId, asset), earned);
+        assertEq(holderRewards.claimBasketHolderRewards(f.basketId, 2)[1], earned);
         assertEq(IERC20(asset).balanceOf(alice) - walletBefore, earned);
         _assertBacking(f);
     }

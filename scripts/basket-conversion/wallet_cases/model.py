@@ -9,13 +9,14 @@ from functools import lru_cache
 import execution as e
 from eth_abi import decode, encode
 from eth_utils import keccak
+from packed_amounts import pack_amounts
 
 U = 10**18
 DAY = 86400
 RAY = 10**27
 MAX = 2**256 - 1
 B = "(address,address,uint24,int24,address)"
-RT = "(uint256,uint256,uint256[],bool,(address[]," + B + "[],bytes[])[])"
+RT = "(uint256,uint256,bytes,bytes32,(address[]," + B + "[],bytes[])[])"
 ET = [
     "bytes32",
     "(" + B + ",(bool,int256,uint160),bytes)[]",
@@ -451,7 +452,7 @@ class WalletModel:
             name,
             u,
             self.core,
-            cd(name + "(uint256,uint256,address,uint256[])", 0, size, u, tuple(vals)),
+            cd(name + "(uint256,uint256,address,bytes)", 0, size, u, pack_amounts(vals)),
             err=err,
             at=at,
         )
@@ -472,11 +473,12 @@ class WalletModel:
 
     def claim(self, u, a, caller=None):
         if caller is None:
+            index = 0 if a == self.share else self.assets.index(a) + 1
             self.send(
                 "claim-direct",
                 u,
                 self.core,
-                cd("claimBasketHolderReward(uint256,address)", 0, a),
+                cd("claimBasketHolderRewards(uint256,uint32)", 0, 1 << index),
                 amount=(a, [u]),
             )
         else:
@@ -523,7 +525,7 @@ class WalletModel:
         )[1]
         if bad:
             pay = (*pay[:-1], pay[-1] - 1)
-        self.send("extend", u, self.core, cd("extend(uint256,uint256[])", i, pay), err, at=at)
+        self.send("extend", u, self.core, cd("extend(uint256,bytes)", i, pack_amounts(pay)), err, at=at)
 
     def recover(self, i, u, err=None, at=None):
         prev = self.state

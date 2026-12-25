@@ -75,7 +75,8 @@ interface IStaticsLending {
         external
         returns (uint256 loanId, uint256[] memory principals);
     function repay(uint256 loanId) external;
-    function extend(uint256 loanId, uint256[] calldata grossAmountsIn)
+    /// @param packedGrossAmountsIn Gross payment amounts in basket order, using the same encoding as IStaticsBasket.mint.
+    function extend(uint256 loanId, bytes calldata packedGrossAmountsIn)
         external
         returns (uint256[] memory receivedAmounts);
     function recover(uint256 loanId) external;

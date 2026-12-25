@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {BasketHolderRewardsFacet} from "../../src/facets/BasketHolderRewardsFacet.sol";
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
@@ -74,11 +76,7 @@ contract BasketWalletLifecycleTest is CanonicalPoolTestBase {
         _redeemAndCheckReceipts(f, IERC20(f.token).balanceOf(bob), true);
         assertEq(ledger.effectiveEligibleShares(), 0);
         assertEq(IERC20(f.token).balanceOf(bob), 0);
-        for (uint256 i; i < f.assets.length; ++i) {
-            _claimAfterExit(f, f.assets[i]);
-        }
-
-        uint256 ownShares = _claimAfterExit(f, f.token);
+        uint256 ownShares = _claimAllAfterExit(f);
         (mature, pending,, maturity) = ledger.walletEligibility(bob);
         assertEq(mature, 0);
         assertEq(pending, ownShares);
@@ -121,7 +119,7 @@ contract BasketWalletLifecycleTest is CanonicalPoolTestBase {
         }
 
         vm.prank(account);
-        uint256[] memory received = baskets.mint(f.id, shares, account, quote);
+        uint256[] memory received = baskets.mint(f.id, shares, account, LibPackedAmounts.pack(quote));
         for (uint256 i; i < f.assets.length; ++i) {
             AssetState memory afterMint = _assetState(f, f.assets[i], account);
             uint256 principal = (i + 1) * shares;
@@ -215,7 +213,7 @@ contract BasketWalletLifecycleTest is CanonicalPoolTestBase {
         }
 
         vm.prank(bob);
-        uint256[] memory received = baskets.redeem(f.id, shares, bob, minimums);
+        uint256[] memory received = baskets.redeem(f.id, shares, bob, LibPackedAmounts.pack(minimums));
         for (uint256 i; i < f.assets.length; ++i) {
             _assertRedeemedAsset(f, i, shares, received[i], before[i], earned[i]);
         }
@@ -243,15 +241,38 @@ contract BasketWalletLifecycleTest is CanonicalPoolTestBase {
         assertEq(holderRewards.basketHolderEarned(f.id, bob, asset), earned);
     }
 
-    function _claimAfterExit(BasketFixture memory f, address asset) private returns (uint256 paid) {
-        AssetState memory before = _assetState(f, asset, bob);
-        uint256 earned = holderRewards.basketHolderEarned(f.id, bob, asset);
-        assertGt(earned, 0);
-
-        vm.prank(bob);
-        paid = holderRewards.claimBasketHolderReward(f.id, asset);
-        AssetState memory afterClaim = _assetState(f, asset, bob);
+    function _claimAllAfterExit(BasketFixture memory f) private returns (uint256) {
+        uint256 count = f.assets.length + 1;
+        AssetState[] memory before = new AssetState[](count);
+        uint256[] memory earned = new uint256[](count);
+        for (uint256 i; i < count; ++i) {
+            address asset = i == 0 ? f.token : f.assets[i - 1];
+            before[i] = _assetState(f, asset, bob);
+            earned[i] = holderRewards.basketHolderEarned(f.id, bob, asset);
+            assertGt(earned[i], 0);
+        }
+        vm.startPrank(bob);
+        vm.expectRevert(
+            abi.encodeWithSelector(BasketHolderRewardsFacet.InvalidBasketHolderRewardAssetMask.selector, uint32(0))
+        );
+        holderRewards.claimBasketHolderRewards(f.id, 0);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                BasketHolderRewardsFacet.InvalidBasketHolderRewardAssetMask.selector, uint32(0x20001)
+            )
+        );
+        holderRewards.claimBasketHolderRewards(f.id, 0x20001);
+        uint256[] memory paid = holderRewards.claimBasketHolderRewards(f.id, 0x1ffff);
+        vm.stopPrank();
         assertEq(paid, earned);
+        for (uint256 i; i < count; ++i) {
+            _assertPaid(f, i == 0 ? f.token : f.assets[i - 1], before[i], paid[i]);
+        }
+        return paid[0];
+    }
+
+    function _assertPaid(BasketFixture memory f, address asset, AssetState memory before, uint256 paid) private view {
+        AssetState memory afterClaim = _assetState(f, asset, bob);
         assertEq(afterClaim.walletBalance - before.walletBalance, paid);
         assertEq(before.physical - afterClaim.physical, paid);
         assertEq(before.globalReserve - afterClaim.globalReserve, paid);
