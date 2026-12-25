@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
@@ -153,7 +154,7 @@ contract StagedBasketLaunchTest is CanonicalPoolTestBase {
 
         uint256 before = IERC20(launch.token).balanceOf(alice);
         vm.prank(alice);
-        baskets.mint(launch.id, 1 ether, alice, launch.maximums);
+        baskets.mint(launch.id, 1 ether, alice, LibPackedAmounts.pack(launch.maximums));
         (uint256 eligible, uint256 pending,, uint40 eligibleAt) = ledger.walletEligibility(alice);
         assertEq(IERC20(launch.token).balanceOf(alice) - before, 1 ether);
         assertEq(eligible, 0);
@@ -304,7 +305,7 @@ contract StagedBasketLaunchTest is CanonicalPoolTestBase {
         vm.expectRevert(
             abi.encodeWithSelector(LibBasket.BasketNotActive.selector, launch.id, IStaticsBasket.BasketStatus.Pending)
         );
-        baskets.mint(launch.id, 1 ether, alice, launch.maximums);
+        baskets.mint(launch.id, 1 ether, alice, LibPackedAmounts.pack(launch.maximums));
         PoolKey memory key =
         IStaticsProtocolPools(address(diamond))
         .protocolPool(basketLiquidity.canonicalPool(launch.id, launch.params.assets[0]).poolId)
@@ -327,7 +328,7 @@ contract StagedBasketLaunchTest is CanonicalPoolTestBase {
         vm.expectRevert(
             abi.encodeWithSelector(LibBasket.BasketNotActive.selector, launch.id, IStaticsBasket.BasketStatus.Pending)
         );
-        baskets.redeem(launch.id, 1, alice, new uint256[](2));
+        baskets.redeem(launch.id, 1, alice, LibPackedAmounts.zeros(2));
     }
 
     function testPendingPoolLiquidityRequiresTheConfiguredManagerAsPositionManagerLocker() public {

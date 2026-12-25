@@ -15,18 +15,66 @@ ROOT = Path.cwd()
 PROVER = "f5f77783430449791186f7812ebd53addf22cabd"
 LEDGER = "src/tokens/StaticsBasketRewardLedger.sol"
 CV = {
-    "locks": ("src/tokens/StaticsBasketToken.sol", 1, 40, 3),
-    "terms": (".tooling/cv/TermsFV.sol", 1, 20, 6),
-    "ledger": (LEDGER, 1, 20, 3),
-    "fractions": (".tooling/cv/FractionsFV.sol", 1, 20, 1),
-    "atomic": (LEDGER, 1, 20, 3),
-    "view": (LEDGER, 1, 20, 1),
-    "cleared": (LEDGER, 1, 20, 1),
-    "cohorts": (LEDGER, 2, 20, 2),
-    "roll": (LEDGER, 2, 20, 1),
-    "bounded": (LEDGER, 1, 20, 1),
+    "locks": ("src/tokens/StaticsBasketToken.sol", 1, 40),
+    "terms": (".tooling/cv/TermsFV.sol", 1, 20),
+    "ledger": (LEDGER, 1, 20),
+    "fractions": (".tooling/cv/FractionsFV.sol", 1, 20),
+    "atomic": (LEDGER, 1, 20),
+    "view": (LEDGER, 1, 20),
+    "cleared": (LEDGER, 1, 20),
+    "cohorts": (LEDGER, 2, 20),
+    "roll": (LEDGER, 2, 20),
+    "bounded": (LEDGER, 1, 20),
 }
-EXTRA = {"claim": (LEDGER, 1, 40, 1), "partitions": (LEDGER, 1, 20, 3)}
+EXTRA = {"claim": (LEDGER, 1, 40), "partitions": (LEDGER, 1, 20)}
+
+# Each entry pins the CVL expression and its generated report name, without source coordinates.
+CLAIM_WITNESS = ("amount>0 && elsewhere>0 && neighbor>0 && dust>0", "amount__0__elsewhere__0__neighbor__0__dust__0")
+CVL_WITNESSES = {
+    "locks": {
+        "lockOnlyMovesSpendability": ("amount > 0 && lockedBalanceOf(w) == b",
+                                     "amount__0__StaticsBasketToken_lockedBalanceOfaccountw__b"),
+        "closePreservesSibling": ("burned > 0 && locked < l", "burned__0__locked__l"),
+        "debitPreservesLock": ("amount > 0 && l > 0 && balanceOf(w) == l",
+                              "amount__0__l__0__StaticsBasketToken_balanceOfaccountw__l"),
+    },
+    "terms": {
+        "allocation": ("part > 0 && part < gross && part*10000 < scaled", "part__0__part__gross__part__10000__scaled"),
+        "alignedMaturity": ("due == to_mathint(t) + 86400", "due__to_mathintt__86400"),
+        "topUpAge": ("start>s && start<t", "start__s__start__t"),
+        "backingInverse": ("added > 0 && s > 0", "added__0__s__0"),
+        "euclideanCarry": ("v>0 && rem>0 && rem<r", "v__0__rem__0__rem__r"),
+        "twoDeposits": ("a>0 && b>0 && rem>0 && rem2<rem", "a__0__b__0__rem__0__rem2__rem"),
+    },
+    "ledger": {
+        "claimOnce": CLAIM_WITNESS,
+        "dustSeparate": ("credit>0 && taken>0", "credit__0__taken__0"),
+        "fundingBook": ("r>0 && f>0 && owed>0 && currentContract.books[a].indexRemainder < r",
+                        "r__0__f__0__owed__0__currentContract_booksa_indexRemainder__r"),
+    },
+    "fractions": {"fractionPreserved": ("payment>0 && prior>0 && next>0 && next<prior",
+                                         "payment__0__prior__0__next__0__next__prior")},
+    "atomic": {
+        "exactSingle": ("amount>0", "amount__0"),
+        "afterClaim": ("amount>0", "amount__0"),
+        "nonInterference": ("paid>0 && x>0 && y>0", "paid__0__x__0__y__0"),
+    },
+    "view": {"clearedView": (
+        "currentContract.wallets[w].mature>0 && currentContract.wallets[w].rewards[a].fraction>0 && "
+        "currentContract.activationCheckpoints[require_uint40(currentContract.wallets[w].eligibleAt/3600)]>0",
+        "currentContract_walletsw_mature__0__currentContract_walletsw_rewardsa_fraction__0__"
+        "currentContract_activationCheckpointsrequire_uint40currentContract_walletsw_eligibleAt__3600__0",
+    )},
+    "cleared": {"claimOnce": CLAIM_WITNESS},
+    "cohorts": {
+        "pendingClaim": ("paid>0 && currentContract.wallets[w].mature>0", "paid__0__currentContract_walletsw_mature__0"),
+        "activatedClaim": ("paid>0 && m>0 && p>0", "paid__0__m__0__p__0"),
+    },
+    "roll": {"rollOnClaim": ("m>0 && p>0 && index>0 && paid>0", "m__0__p__0__index__0__paid__0")},
+    "bounded": {"claimOnce": CLAIM_WITNESS},
+    "claim": {"claimOnce": CLAIM_WITNESS},
+    "partitions": dict.fromkeys(("claimZero", "claimCurrent", "claimAccrual"), CLAIM_WITNESS),
+}
 
 
 def require(ok, detail):
@@ -73,9 +121,8 @@ def stage(out):
     deps = read("git", "submodule", "status", "--recursive", "--", *targets)
     require(deps and not re.search(r"^[+U-]", deps, re.M), "Initialize pinned recursive submodules")
     require(not read("git", "status", "--porcelain", "--untracked-files=no"), "Dirty checkout")
-    require(not read("git", "ls-files", "--others", "--", "verification/wallet/cv",
-                     "verification/wallet/flows", "verification/wallet/proof",
-                     "verification/wallet/diagnostics"), "Untracked verification inputs")
+    require(not read("git", "ls-files", "--others", "--", "verification/wallet"),
+            "Untracked verification inputs")
     revision = read("git", "rev-parse", "HEAD")
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     (out / "revision").write_text(revision + "\n" + deps + "\n")
@@ -110,14 +157,35 @@ def isolate(out, label, complete=False):
     return d
 
 
-def check_cvl(report, names):
-    n = len(names)
+def check_cvl_source(source, expected):
+    source = re.sub(r"//[^\n]*|/\*.*?\*/", "", source, flags=re.S)
+    rules = re.split(r"^\s*rule\s+(\w+)\s*(?=\()", source, flags=re.M)
+    check_inventory(rules[1::2], expected, "CVL source rules")
+    for name, body in zip(rules[1::2], rules[2::2]):
+        clauses = re.findall(r"\bsatisfy\s+([^;]+);", body)
+        expression, _ = expected[name]
+        require([re.sub(r"\s+", "", clause) for clause in clauses] == [re.sub(r"\s+", "", expression)],
+                "CVL positive witness clause for " + name)
+
+
+def check_cvl(report, label, expected):
+    n = len(expected)
     stats = f"numTotal = {n}; numVerified = {n}; numViolated = 0; numTimeout = 0; numError = 0"
-    require(report.count("RuleCheckResultsStats:") == 1 and stats in report, "Incomplete CVL totals")
-    require(sorted(re.findall(r"^Verified: (\w+)-Assertions$", report, re.M)) == sorted(names), names)
-    for name in names:
-        require("Verified: " + name + "-Satisfy_" in report and
-                "Violated: " + name + "-rule_not_vacuous" in report, "Missing witness for " + name)
+    totals = re.findall(r"RuleCheckResultsStats: ([^\n]+)$", report, re.M)
+    require(report.count("RuleCheckResultsStats:") == 1 and totals == [stats], "Incomplete CVL totals")
+    statuses = re.findall(r"^(?:Verified|Violated|Timeout|Error|Unknown|Skipped): [^\n]+$", report, re.M)
+    locations = r"_\(" + re.escape(label) + r"_spec_[1-9]\d*_[1-9]\d*\)$"
+    normalized = []
+    for status in statuses:
+        if "-Satisfy_" in status:
+            status, count = re.subn(locations, "", status)
+            require(count == 1, "Invalid CVL witness location for " + label)
+        normalized.append(status)
+    required = []
+    for name, (_, witness) in expected.items():
+        required.extend((f"Verified: {name}-Assertions", f"Verified: {name}-Satisfy_{witness}",
+                         f"Violated: {name}-rule_not_vacuous"))
+    check_inventory(normalized, required, "CVL results for " + label)
 
 
 def certora(out, env, selection):
@@ -136,21 +204,21 @@ def certora(out, env, selection):
     require("1.4.2" in read("cvc5", "--version", env=env), "Certora cvc5")
 
     def job(label):
-        target, loops, smt, n = (CV | EXTRA)[label]
+        target, loops, smt = (CV | EXTRA)[label]
         d = isolate(out, label)
         foundry_config(d, env)
         shutil.copytree(KIT / "cv", d / ".tooling/cv")
         spec = (KIT / ("cv" if label in CV else "diagnostics") / (label + ".spec"))
         shutil.copyfile(spec, d / spec.name)
-        names = re.findall(r"^rule (\w+)\(", spec.read_text(), re.M)
-        require(len(names) == len(set(names)) == n, label)
+        expected = CVL_WITNESSES[label]
+        check_cvl_source(spec.read_text(), expected)
         run(d, label, [python, install / "certoraRun.py", target, "--verify", Path(target).stem + ":" + spec.name,
                        "--jar", jar, "--solc", "solc8.33", "--solc_optimize", "200", "--solc_evm_version", "cancun",
                        "--rule_sanity", "basic", "--loop_iter", str(loops), "--smt_timeout", str(smt), "--packages",
                        "@openzeppelin/contracts=lib/openzeppelin-contracts/contracts",
                        "@uniswap/v4-core=lib/v4-periphery/lib/v4-core"], env, 360)
         report, = d.glob("emv-*/Reports/Results.txt")
-        check_cvl(report.read_text(), names)
+        check_cvl(report.read_text(), label, expected)
         rows = {}
         for obj in json.loads((d / ".certora_internal/latest/.certora_build.json").read_text()).values():
             for c in obj["contracts"]:
@@ -158,8 +226,8 @@ def certora(out, env, selection):
                     record(rows, c["name"] + "." + kind, c[kind])
         require(rows, label)
         (d / "bytecodes.json").write_text(json.dumps(rows, indent=2))
-        print("Verified", label, names, flush=True)
-        return names
+        print("Verified", label, list(expected), flush=True)
+        return list(expected)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         return dict(zip(selection, pool.map(job, selection)))
@@ -169,7 +237,7 @@ def environment(out):
     env = {key: os.environ[key] for key in ("HOME", "PATH", "LANG", "JAVA_HOME") if key in os.environ}
     env.update(FOUNDRY_OFFLINE="true", FOUNDRY_DYNAMIC_TEST_LINKING="false", FOUNDRY_BYTECODE_HASH="ipfs",
                FOUNDRY_CBOR_METADATA="true", RAYON_NUM_THREADS="2", TOKIO_WORKER_THREADS="2",
-               PYTHONUNBUFFERED="1", GIT_CEILING_DIRECTORIES=str(out), NO_COLOR="1")
+               PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1", GIT_CEILING_DIRECTORIES=str(out), NO_COLOR="1")
     svm = Path(os.environ.get("WALLET_SVM", Path.home() / ".svm")).resolve()
     # Limit compiler discovery to the releases used by the wallet build.
     for version in ("0.8.17", "0.8.19", "0.8.26", "0.8.33"):
@@ -229,20 +297,77 @@ def main():
     print("Passed", args.only or "all required checks", flush=True)
 
 
-def model(out, env):
-    d = out / "model"
-    d.mkdir()
-    query = d / "queries"
-    run(d, "z3", [sys.executable, KIT / "history.py"], dict(env, RESULT_DIR=str(query)))
+MODEL_RULES = {
+    "history": {
+        "empty", "claimsCovered", "indexToAggregate", "fund", "checkpoint", "claim", "takeDust",
+        "flushCarry", "changeWeightAfterFlush", "firstActivation", "lastExit", "noRewardMovement",
+        "collateralIsolation", "walletSumBase", "walletSumStep", "activationSnapshot", "fundingGrowth",
+        "settlementRefinesCheckpoint", "claimNoNewIndex", "pendingZeroNeutral", "pendingFirst",
+        "liveRingSlotsDistinct", "hourWindow", "weightedTopupBelowDelay", "feeConservation",
+        "fallbackOutsideTip", "pendingInitialization", "pendingCredit", "pendingDebit", "synchronizeOrWait",
+        "sentinel", "zeroPendingHasNoActivation", "arbitraryActivationExactDebit", "arbitraryActivationNoReplay",
+        "claimInventoryStart", "claimInventoryAccrual", "claimInventoryReassign", "claimInventoryCollect",
+        "claimInventoryStaker", "claimInventoryPOL", "receiptAfterRecheck",
+    },
+    "encoding": (
+        {f"{family}{width:02}" for family in ("wordRoundTrip", "widthSelection", "laneIsolation")
+         for width in range(1, 33)} |
+        {f"canonicalLeadingBytes{count:02}" for count in range(1, 17)} |
+        {"headerAndPayloadLength"}
+    ),
+    "masks": {
+        "maskValidExactlyNonemptySubset", "maskUpperBitsRejected", "maskCanonicalPosition",
+        "maskPartitionComposition", "maskRepeatDoesNotPay", "maskCustodyAndDustIsolation", "maskAtomicCommit",
+    },
+    "credit": {
+        "creditEmpty", "creditBorrow", "creditExtend", "creditRepay", "creditRecover", "creditTransfer",
+        "creditSingleClose", "creditRepayThenRecover", "creditRecoverThenRepay",
+        "creditBackingRepayThenRecover", "creditBackingRecoverThenRepay",
+        "backingEmpty", "backingMint", "backingBorrow", "backingExtend", "backingRepay", "backingRecover",
+        "backingRedeem", "backingImpair", "backingImpairedRepay", "backingImpairedRecover", "backingImpairedRedeem",
+        "custodyFund", "custodyClaim", "custodyRouteDust", "custodyWithdrawFee", "custodyDonate",
+        "custodySharedReservation",
+    },
+}
+
+
+def check_inventory(actual, expected, label):
+    measured = set(actual)
+    require(len(actual) == len(measured) and measured == set(expected),
+            (label, "missing", sorted(set(expected) - measured), "unexpected", sorted(measured - set(expected)),
+             "duplicate entries", len(actual) - len(measured)))
+
+
+def check_model(query, expected):
     rules = json.loads((query / "rules.json").read_text())
-    require(len(rules) == len({r["rule"] for r in rules}) == 41, "Model coverage")
+    check_inventory([rule["rule"] for rule in rules], expected, "Model rules")
+    check_inventory([path.stem for path in query.glob("*.smt2")], expected, "Model queries")
+    check_inventory([path.stem for path in query.glob("*.witness")], expected, "Model witnesses")
+    require(not list(query.glob("*.failure")), "Model counterexample")
     for rule in rules:
         name = rule["rule"]
         require(rule["reach"] == "sat" and rule["negated"] == "unsat"
-                and (query / (name + ".witness")).stat().st_size, name)
-        answer = run(d, name, ["cvc5", "--lang", "smt2", "--tlimit=10000", query / (name + ".smt2")], env, 20)
-        require(answer.strip() == "unsat", name)
+                and (query / (name + ".witness")).read_text().strip(), name)
     return rules
+
+
+def model(out, env):
+    results = {}
+    for label, expected in MODEL_RULES.items():
+        d = out / "model" / label
+        d.mkdir(parents=True)
+        query = d / "queries"
+        run(d, "z3", [sys.executable, KIT / (label + ".py")], dict(env, RESULT_DIR=str(query)))
+        results[label] = check_model(query, expected)
+        for rule in results[label]:
+            name = rule["rule"]
+            answer = run(d, name, ["cvc5", "--lang", "smt2", "--tlimit=10000", query / (name + ".smt2")], env, 20)
+            require(answer.strip() == "unsat", name)
+        if label == "masks":
+            coverage = json.loads((query / "coverage.json").read_text())
+            require(coverage == {"validFullWidthMasks": 131071}, "Full-width mask coverage")
+            results["validFullWidthMasks"] = coverage["validFullWidthMasks"]
+    return results
 
 
 def artifact(out, name, rows):
@@ -254,20 +379,243 @@ def artifact(out, name, rows):
     return obj
 
 
-def check_forge(log, n):
-    require(f": {n} tests passed, 0 failed, 0 skipped" in log and log.count("[PASS]") == n, n)
+def check_forge(log, n, suites=None):
+    summaries = re.findall(
+        r"^Ran (\d+) test suites?(?: in [^:\n]+)?: (\d+) tests passed, (\d+) failed, (\d+) skipped"
+        r"(?: \((\d+) total tests\))?$", log, flags=re.M,
+    )
+    require(len(summaries) == 1, "Expected one complete Forge summary")
+    count, passed, failed, skipped, total = summaries[0]
+    require(int(passed) == n and failed == skipped == "0" and (not total or int(total) == n)
+            and (suites is None or int(count) == suites)
+            and len(re.findall(r"^\[PASS\] ", log, re.M)) == n
+            and not re.search(r"^\[(?:FAIL|SKIP)\b", log, re.M), "Incomplete Forge results")
+
+
+def cases(names):
+    return {name + "()" for name in names.split()}
 
 
 # MatrixFV uses deposit amount minus one as the bit index.
 MATRICES = {"MatrixFV": ("test_pair", 256, 4), "BilateralFV": ("test_matrix", 128, 8)}
 
 
-def check_forge_sections(log, contract):
-    prefix, cases, width = MATRICES[contract]
-    expected = {
+def matrix_sections(contract):
+    prefix, count, width = MATRICES[contract]
+    return {
         f"{prefix}{index}()": ((1 << width) - 1) << first
-        for index, first in enumerate(range(0, cases, width))
+        for index, first in enumerate(range(0, count, width))
     }
+
+
+BASELINE_INVARIANT = "invariantSharedCustodyAndPoolIsolation()"
+BASELINE_INVARIANT_SUITE = "test/liquidity/BasketConversionInvariant.t.sol:BasketConversionInvariantTest"
+BASELINE_REGRESSIONS = {
+    "test/liquidity/CanonicalPoolLifecycle.t.sol:CanonicalPoolLifecycleTest": cases("""
+        testCanonicalPoolFeeOverrideIsOwnerControlledAndUsesRegisteredPool
+        testCreatorSuppliesPoolConfigurationWithAnIndependentBasketHook
+        testIntegrationIdentityCanOnlyBeInstalledOnce testLaunchHelpersRejectDirectCalls
+        testProtocolPoolFeeRateRejectsUnregisteredPoolId testSingleAssetBasketCreatesOneDerivedCanonicalPool
+        testSixteenAssetBasketCreatesOnePoolPerConstituent testThreeAssetBasketCreatesOnePoolPerConstituent
+    """),
+    "test/liquidity/BasketConversionWallet.t.sol:BasketConversionWalletTest": cases("""
+        testLateBoundsRollBackActualWalletAndRewardReservationChanges
+        testSixteenConstituentZapAndRouterBothChargeOneFeeAndSettleWalletBalances
+        testWalletCreditBlocksBothSellsAndFullExitPreservesPriorEarnings
+    """),
+    "test/liquidity/NativeBasketRewards.t.sol:NativeBasketRewardsTest": cases("""
+        testActivePolAndMaintenanceTipLeaveLostPendingHolderShareWithTreasury
+        testCurrencyEligibilityUsesBasketRewardAssetsAndMatureHoldings
+        testEligibleSwapAndSettlementDoNotReadFullPoolOrBasketViews
+        testImpairedExitPreservesFrozenCreditAndPaysOtherAsset
+        testInactivePolPreservesEligibleBasketAndStaticsRewards testNativeBasketShareDoesNotInflateZeroPolMaintenanceTip
+        testNativeFeesPayEligibleWethBasketRewards testNativeFeesStillFallBackBeforeHolderEligibility
+        testNativeFeesStillFallBackWhenBasketHasNoWeth testRestrictedStakerRewardsFundAndPayThroughOriginatingPool
+    """),
+    "test/liquidity/BasketMarketRevenue.t.sol:BasketMarketRevenueTest": cases("""
+        testBilateralRewardsWithBasketZeroAsCurrencyOne testBilateralRewardsWithBasketZeroAsCurrencyZero
+        testEachBasketEligibilityFallsBackIndependentlyWithAndWithoutPol
+        testNestedCanonicalPoolRewardsEachTokenInsteadOfTheParentConstituentBook
+        testPoolCreatorControlsPaidActivationInsteadOfEitherBasketCreator
+    """),
+    "test/liquidity/ProtocolPoolMaintenance.t.sol:ProtocolPoolMaintenanceTest": cases("""
+        testRevenueSettlementIsPermissionlessSingleCurrencyAndTreasuryFunded
+    """),
+    BASELINE_INVARIANT_SUITE: {BASELINE_INVARIANT},
+}
+
+WALLET_FLOWS = {
+    "test/liquidity/FullExitFV.t.sol:FullExitFV": cases("""
+        test_claimEveryLegAfterRouterExit test_claimEveryLegAfterZapExit
+    """),
+    "test/liquidity/BilateralFV.t.sol:BilateralFV": set(matrix_sections("BilateralFV")) | {
+        "testFuzz_bilateralSettlement(uint256)",
+    },
+    "test/liquidity/WalletHistoryFV.t.sol:WalletHistoryFV": {"testFuzz_history(uint256)"},
+}
+
+COLLECTION_WITNESSES = cases("test_expired test_receipt test_tooEarly test_warmDuring")
+WALLET_WITNESSES = {
+    ".tooling/proof/ActualManagerFV.t.sol:ActualManagerFV": COLLECTION_WITNESSES,
+    ".tooling/proof/CollectionFV.t.sol:CollectionFV": COLLECTION_WITNESSES,
+    ".tooling/proof/CreditFV.t.sol:CreditFV": cases("""
+        testReachabilityRecoveryLarge testReachabilityRecoverySmall
+        testReachabilityWarmupLarge testReachabilityWarmupSmall
+    """),
+    ".tooling/proof/WalletFV.t.sol:WalletFV": cases("""
+        test_capacityfalse test_capacitytrue test_exclusions test_maxBook test_restartfalse test_restarttrue
+        test_ring test_sellBuyfalse test_sellBuytrue test_topupfalse test_topuptrue
+    """),
+    ".tooling/proof/ZapFV.t.sol:ZapFV": cases("test_buyBound test_mature test_pending test_sellBound"),
+    ".tooling/proof/CustodyFV.t.sol:CustodyFV": cases("""
+        test_finalRedemption test_redemption
+        test_reachabilityBasketTokenFundingAndPayout test_reachabilityDuplicateBatchPaysOnlyOnce
+        test_reachabilityOptOutRejectsSingleAndSkipsDuplicateBatch test_reachabilityPaysWalletAfterExitAndIsolatesSharedAsset
+        test_reachabilityPrimaryFeeTreasuryFallback test_reachabilityPrimaryFeeWalletSplit
+        test_reachabilityV4FeeReceiptTreasuryFallback test_reachabilityV4FeeReceiptWalletSplit
+        test_sweep_basketTokenFundingAndPayout test_sweep_duplicateBatchPaysOnlyOnce
+        test_sweep_optOutRejectsSingleAndSkipsDuplicateBatch test_sweep_paysWalletAfterExitAndIsolatesSharedAsset
+        test_sweep_primaryFeeTreasuryFallback test_sweep_primaryFeeWalletSplit
+        test_sweep_v4FeeReceiptTreasuryFallback test_sweep_v4FeeReceiptWalletSplit
+    """),
+}
+
+CUSTODY_MATRIX = {".tooling/proof/MatrixFV.t.sol:MatrixFV": set(matrix_sections("MatrixFV"))}
+
+
+CREDIT_FLOWS = {
+    "test/liquidity/CreditBackingFlowFV.t.sol:CreditBackingFlowFV": cases("""
+        test_RepayThenRecoverWithHealthyRedemption test_RecoverThenRepayWithImpairedRedemption
+    """),
+}
+
+# Each required successful symbolic branch has a concrete witness using the same fixture.
+CREDIT_TRANSITIONS = {
+    "check_CloseOrder(bool)": cases("testReachabilityRepayThenRecover testReachabilityRecoverThenRepay"),
+    "check_ExtensionRollback()": cases("testReachabilityExtensionRollbackAndRetry"),
+    "check_LockedRedemption(bool)": cases("testReachabilityHealthyLockedRedemption testReachabilityImpairedLockedRedemption"),
+}
+CREDIT_WITNESSES = {
+    ".tooling/proof/CreditBackingFV.t.sol:CreditBackingFV": set().union(*CREDIT_TRANSITIONS.values()),
+}
+
+
+COMPACT_REGRESSIONS = {
+    "test/libraries/LibPackedAmounts.t.sol:LibPackedAmountsTest": cases("""
+        testGoldenVectors testZeroEncodingAtConstituentLimit testRejectsInvalidWidthsAndLengths
+        testRejectsRedundantWidth testRejectsInvalidConstituentCount
+    """) | {"testFuzzRoundTripAcrossWidths(uint256[16],uint256,uint256)"},
+    "test/basket/PackedBasketAmounts.t.sol:PackedBasketAmountsTest": cases("""
+        testPackedMintAndRedemptionRejectMalformedAmountsAndSettleCanonicalAmounts
+        testPackedImpairedRedemptionRejectsMalformedAmountsAndPaysHealthyAsset
+        testPackedExtensionRejectsMalformedAmountsAndChargesQuotedFees
+    """),
+    "test/liquidity/BasketConversionCompact.t.sol:BasketConversionCompactTest": cases("""
+        testChangedPresetRejectsStaleBuyAndExecutesNewRoutes
+        testPresetLookupUsesPoolAndDirectionAndRejectsClearedPreset testRejectsMixedAndEmptyRouting
+        testMalformedLimitsRejectBeforePrefundOrCustodyOnBothAdapters testHookIndependentlyRejectsMalformedLimits
+        testCompactZapReplacesArraySelectors testSecondConstituentBoundsApplyWithPermissiveAggregateLimit
+    """),
+    "test/rewards/BasketHolderRewards.t.sol:BasketHolderRewardsTest": cases("""
+        testFundingCreditsMeasuredReceiptAndInexactPayoutPreservesCredit testFundingChecksAssetMembershipOnce
+        testRewardTokenCallbacksCannotReenterCustodyOrPayTwice testRewardClaimPreservesCreditDuringCustodyShortfall
+        testUnsupportedRestrictedAndPendingOnlyFundingAreAtomic testBatchesHonorLimitsDuplicatesAndWalletWidePreferences
+        testBasketTokenPayoutUsesExactAuthorityAndIsPendingOnReceipt
+        testRepeatedDustSyncKeepsClaimsPayableAfterAllHoldersExit
+    """),
+    "test/rewards/BasketWalletLifecycle.t.sol:BasketWalletLifecycleTest": {
+        "testWalletCanMintTradeExitAndClaimAllSeventeenRewardAssets()",
+    },
+    "test/liquidity/FlashArbitrage.t.sol:FlashArbitrageTest": cases("""
+        testFlashMintAndCanonicalSalesProduceFeeAwareConstituentProfit
+        testProductionReceiverReturnsNetConstituentProfitToExecutor testProductionReceiverRejectsExpiredQuoteBeforePullingTopUps
+        testProductionReceiverInvalidPoolRollsBackTopUpsAndFlashState
+        testProductionReceiverUnprofitableRouteRollsBackTopUpsAndFlashState
+        testProductionReceiverBuysAndRedeemsMultiAssetBasketForConstituentProfit
+        testProductionReceiverPreservesPreexistingBalancesDuringBuyAndRedeem
+        testProductionReceiverRejectsExpiredBuyRouteBeforeFlash testProductionReceiverRejectsMalformedOrOverfundedBuyRoutes
+        testProductionReceiverRejectsUnauthenticatedCallbacks testCanonicalSwapRoutesOnlySelectedLegToGlobalStakers
+        testUnprofitableRouteRevertsWithoutChangingAnyProtocolOrPoolBook
+        testUnprofitableBuyAndRedeemRevertsWithoutChangingProtocolOrPoolBooks testProductionReceiverRejectsNoncanonicalBuyPool
+    """) | {
+        "testFuzzUnderpricedArbitrageAcrossQuantitiesFeesAndDivergence(uint256,uint256,uint256,uint256,uint256,uint256)",
+        "testFuzzOverpricedArbitrageAcrossQuantitiesFeesAndDivergence(uint256,uint256,uint256,uint256,uint256,uint256)",
+    },
+    "test/liquidity/RestrictedBasketArbitrage.t.sol:RestrictedBasketArbitrageTest": cases("""
+        testMintAndSellSettlesRestrictedTopUpsAndProfitWithoutSpendingOldBalances
+        testBuyAndRedeemSettlesRestrictedProfitWithoutSpendingOldBalances
+        testUnregisteredReceiverAndOutOfScopeSettlementCannotMoveRestrictedTokens
+        testProfitBoundFailureRollsBackRestrictedTopUpsAndAuthorizations
+        testScopedTicketsRejectWrongExecutorReplayAndPreexistingBalance
+    """),
+}
+
+COMPACT_FLOWS = {
+    "test/liquidity/BatchHistoryFV.t.sol:BatchHistoryFV": {
+        "test_batchHistoryAcrossWarmUpAndExit()", "testFuzz_batchHistoryAcrossWarmUpAndExit(uint256)",
+    },
+    "test/liquidity/ConversionBoundsFV.t.sol:ConversionBoundsFV": cases("""
+        test_ZapBuyCommittedBoundsAndRollback test_ZapSellCommittedBoundsAndRollback
+        test_RouterHookBuyCommittedBoundsAndRollback test_RouterHookSellCommittedBoundsAndRollback
+    """),
+}
+
+COMPACT_WITNESSES = {
+    ".tooling/proof/PresetResolutionFV.t.sol:PresetResolutionFV": cases("""
+        test_BuyPresetWithZeroSecondLimit test_SellPresetWithMaximumSecondByte
+    """),
+    ".tooling/proof/PackedFV.t.sol:PackedFV": cases("""
+        testPackedAllShapes testPackedZerosAllCounts testPackedRejectsMalformedShapes
+        testPackedRejectsInvalidHeadersAndCounts
+    """),
+    ".tooling/proof/PackedSettlementFV.t.sol:PackedSettlementFV": cases("""
+        test_ExactWidthPackedMint test_LargerPackedMint test_HealthyPackedRedemption test_ImpairedPackedRedemption
+        test_ExactPackedExtension test_OverpaidPackedExtension test_ArrayMintAndPackedMintMatch
+    """),
+    ".tooling/proof/MaskFV.t.sol:MaskFV": cases("""
+        test_smallMasks test_maximumBasketMaskBoundaries test_lateTransferFailureRestoresPaidShareAndDust
+    """),
+}
+
+PACKED_COVERAGE = {
+    "packed canonical vectors": 1024,
+    "packed malformed vectors": 1520,
+}
+
+
+def check_forge_inventory(log, expected):
+    check_forge(log, sum(map(len, expected.values())), len(expected))
+    parts = re.split(r"^Ran (\d+) tests? for ([^\n]+)$", log, flags=re.M)
+    suites = list(zip(parts[1::3], parts[2::3], parts[3::3]))
+    check_inventory([suite for _, suite, _ in suites], expected, "Forge suites")
+    for count, suite, output in suites:
+        names = re.findall(r"^\[PASS\] (\w+\([^)]*\))(?:[ \t].*)?$", output, flags=re.M)
+        require(int(count) == len(names), suite)
+        check_inventory(names, expected[suite], suite)
+    return {suite: output for _, suite, output in suites}
+
+
+def check_coverage(log, expected):
+    for label, count in expected.items():
+        seen = re.findall(r"^[ \t]+" + re.escape(label) + r": (.*)$", log, flags=re.M)
+        require(seen == [str(count)], (label, count, seen))
+
+
+def check_fuzz_runs(log, signatures, runs):
+    for signature in signatures:
+        pattern = r"^\[PASS\] " + re.escape(signature) + r" \(runs: (\d+),"
+        require(re.findall(pattern, log, flags=re.M) == [str(runs)], (signature, runs))
+
+
+def check_invariant_runs(log, signature, runs, calls, reverts):
+    pattern = r"^\[PASS\] " + re.escape(signature) + r" \(runs: (\d+), calls: (\d+), reverts: (\d+)\)$"
+    require(re.findall(pattern, log, flags=re.M) == [(str(runs), str(calls), str(reverts))],
+            (signature, runs, calls, reverts))
+
+
+def check_forge_sections(log, contract):
+    prefix, _, _ = MATRICES[contract]
+    expected = matrix_sections(contract)
     parts = re.split(r"^Ran \d+ tests? for .+:(\w+)$", log, flags=re.M)
     suites = [output for name, output in zip(parts[1::2], parts[2::2]) if name == contract]
     require(len(suites) == 1, f"Expected one Forge suite for {contract}")
@@ -285,27 +633,105 @@ def check_forge_sections(log, contract):
     require(not missing, f"Missing Forge sections for {contract}: {missing}")
 
 
+POOL_KEY = "(address,address,uint24,int24,address)"
+SWAP_PARAMS = "(bool,int256,uint160)"
+CONVERSION_ROUTE = f"(address[],{POOL_KEY}[],bytes[])"
+CONVERSION_REQUEST = f"(uint256,uint256,bytes,bytes32,{CONVERSION_ROUTE}[])"
+CONVERSION_STEP = f"({POOL_KEY},{SWAP_PARAMS},bytes)"
+COMPACT_ABI = {
+    "BasketMintFacet": {"mint(uint256,uint256,address,bytes)": ("uint256[]",)},
+    "BasketRedemptionFacet": {
+        "redeem(uint256,uint256,address,bytes)": ("uint256[]",),
+        "redeemImpaired(uint256,uint256,address,bytes)": ("uint256[]",),
+    },
+    "LendingFacet": {"extend(uint256,bytes)": ("uint256[]",)},
+    "BasketHolderRewardsFacet": {"claimBasketHolderRewards(uint256,uint32)": ("uint256[]",)},
+    "BasketConversionFacet": {
+        "mintBasketConversion(bytes32,uint256,address,uint256[])": (),
+        "prefundBasketConversion(bytes32,address,uint256)": (),
+    },
+    "StaticsBasketConversionHook": {
+        f"setPreset(bytes32,bool,{CONVERSION_ROUTE}[])": (),
+        "preset(bytes32,bool)": (CONVERSION_ROUTE + "[]",),
+        f"beforeSwap(address,{POOL_KEY},{SWAP_PARAMS},bytes)": ("bytes4", "int256", "uint24"),
+    },
+    "StaticsBasketConversionZap": {
+        f"buy(bytes32,uint256,address,{CONVERSION_REQUEST})": ("uint256",),
+        f"sell(bytes32,uint256,address,{CONVERSION_REQUEST})": ("uint256",),
+        "unlockCallback(bytes)": ("bytes",),
+    },
+    "StaticsBasketConversionRouter": {
+        f"execute(bytes32,{CONVERSION_STEP}[],uint256,(uint256,uint256,uint256,uint256))": ("int256",),
+        "unlockCallback(bytes)": ("bytes",),
+    },
+    "StaticsFlashArbitrageReceiver": {
+        f"executeMintAndSell(uint256,uint256,{POOL_KEY}[],uint256[],uint256[],uint256)": ("address[]", "uint256[]"),
+        f"executeBuyAndRedeem(uint256,uint256,{POOL_KEY}[],uint256[],uint256[],uint256)": ("address[]", "uint256[]"),
+        "onStaticsFlashLoan(address,uint256,address[],uint256[],uint256[],bytes)": ("bytes32",),
+        "unlockCallback(bytes)": ("bytes",),
+    },
+}
+
+
+def abi_type(item):
+    kind = item["type"]
+    if not kind.startswith("tuple"):
+        return kind
+    components = ",".join(map(abi_type, item["components"]))
+    return "(" + components + ")" + kind[len("tuple"):]
+
+
+def check_abi(abi, expected, contract):
+    names = {name.split("(", 1)[0] for name in expected}
+    signatures, outputs = [], {}
+    for item in abi:
+        if item["type"] != "function" or item["name"] not in names:
+            continue
+        signature = item["name"] + "(" + ",".join(map(abi_type, item["inputs"])) + ")"
+        signatures.append(signature)
+        outputs[signature] = tuple(map(abi_type, item["outputs"]))
+    check_inventory(signatures, expected, contract + " ABI")
+    require(outputs == expected, (contract, "ABI return types", outputs))
+
+
+def forge_named(directory, label, expected, args, env):
+    paths = [key.rsplit(":", 1)[0] for key in expected]
+    path_filter = paths[0] if len(paths) == 1 else "{" + ",".join(paths) + "}"
+    log = run(directory, label, args + ["--match-path", path_filter], env)
+    suites = check_forge_inventory(log, expected)
+    return log, suites
+
+
 def flows(out, env):
     d = isolate(out, "flows", complete=True)
     shutil.copytree(KIT / "flows", d / "test/liquidity", dirs_exist_ok=True)
     default = dict(env, HOME=str(out), FOUNDRY_PROFILE="default")
     del default["FOUNDRY_SOLC"]
     foundry_config(d, default)
-    base = "BasketMarketRevenue,BasketConversionWallet,ProtocolPoolMaintenance,NativeBasketRewards,CanonicalPoolLifecycle,BasketConversionInvariant"
-    for label, suite, runs, count in (("baseline", base, 64, 28), ("wallet", "FullExitFV,BilateralFV,WalletHistoryFV", 1024, 20)):
-        log = run(d, label, ["forge", "test", "--offline", "--match-path", "test/liquidity/{" + suite + "}.t.sol",
-                             "--threads", "3", "--fuzz-runs", str(runs), "--fuzz-seed", "0x876abc", "-vv"], default)
-        check_forge(log, count)
-        if label == "baseline":
-            require("runs: 256, calls: 12800, reverts: 0" in log, "Invariant campaign")
-        else:
-            check_forge_sections(log, "BilateralFV")
-            require(log.count("runs: 1024") == 2, "Wallet fuzz campaigns")
+    forge = ["forge", "test", "--offline", "--threads", "3", "--fuzz-seed", "0x876abc", "-vv"]
+    _, baseline = forge_named(d, "baseline", BASELINE_REGRESSIONS, forge + ["--fuzz-runs", "64"], default)
+    check_invariant_runs(baseline[BASELINE_INVARIANT_SUITE], BASELINE_INVARIANT, 256, 12800, 0)
+    wallet, _ = forge_named(d, "wallet", WALLET_FLOWS, forge + ["--fuzz-runs", "1024"], default)
+    check_forge_sections(wallet, "BilateralFV")
+    check_fuzz_runs(wallet, ["testFuzz_bilateralSettlement(uint256)", "testFuzz_history(uint256)"], 1024)
+    regressions, _ = forge_named(d, "compact-regressions", COMPACT_REGRESSIONS,
+                                 forge + ["--fuzz-runs", "64"], default)
+    check_fuzz_runs(regressions, [name for names in COMPACT_REGRESSIONS.values()
+                                 for name in names if name.startswith("testFuzz")], 64)
+    compact, _ = forge_named(d, "compact-flows", COMPACT_FLOWS, forge + ["--fuzz-runs", "1024"], default)
+    check_fuzz_runs(compact, [name for names in COMPACT_FLOWS.values()
+                             for name in names if name.startswith("testFuzz")], 1024)
+    forge_named(d, "credit-flows", CREDIT_FLOWS, forge, default)
+
     rows = {}
-    for name in ("StaticsBasketToken StaticsBasketRewardLedger BasketHolderRewardsFacet ProtocolPoolMaintenanceFacet "
-                 "StaticsBasketHook StaticsBasketConversionRouter StaticsBasketConversionHook StaticsBasketConversionZap "
-                 "PositionManager Permit2 BasketConversionFacet BasketRedemptionFacet BilateralFV FullExitFV WalletHistoryFV").split():
-        artifact(d / "out", name, rows)
+    companions = ("StaticsBasketToken StaticsBasketRewardLedger ProtocolPoolMaintenanceFacet "
+                  "StaticsBasketHook PositionManager Permit2 BilateralFV FullExitFV WalletHistoryFV").split()
+    flow_contracts = [suite.rsplit(":", 1)[1] for suite in COMPACT_FLOWS | CREDIT_FLOWS]
+    for name in (*companions, *COMPACT_ABI, *flow_contracts):
+        obj = artifact(d / "out", name, rows)
+        if name in COMPACT_ABI:
+            check_abi(obj["abi"], COMPACT_ABI[name], name)
+            rows[name + ".abi"] = digest(json.dumps(obj["abi"], sort_keys=True).encode())
     pm = artifact(d / "out", "PoolManager", rows)
     require(pm["metadata"]["compiler"]["version"].startswith("0.8.26+") and
             not pm["bytecode"]["linkReferences"], "PoolManager compiler or links")
@@ -327,33 +753,67 @@ def verify_manager(log, pm, rows):
 
 
 SYMBOLIC = {
-    "MathFV": ("^check_(age|hourCeiling|rayCarry)", 3),
-    "WalletFV": ("^check_", 7),
-    "CreditFV": ("^check_", 2),
-    "CustodyFV": ("^edge_", 9),
-    "ZapFV": ("^check_", 2),
-    "CollectionFV": ("^check_", 1),
-    "ActualManagerFV": ("^check_", 1),
+    "MathFV": {"check_age(uint16)": 2, "check_hourCeiling(uint32)": 1, "check_rayCarry(uint128,uint16)": 2},
+    "WalletFV": {
+        "check_topup(bool)": 2, "check_restart(bool)": 2, "check_sellBuy(bool)": 2,
+        "check_exclusions()": 1, "check_capacity(bool)": 2, "check_ring()": 1, "check_maxBook()": 1,
+    },
+    "CreditFV": {
+        "check_WarmupBorrowAndRepay(bool)": 2, "check_RecoveryAndSiblingRepaymentPreserveOwedRewards(bool)": 2,
+    },
+    "CustodyFV": dict.fromkeys(
+        (f"edge_{name}(bool)" for name in (
+            "afterRedemption", "paysWalletAfterExitAndIsolatesSharedAsset", "optOutRejectsSingleAndSkipsDuplicateBatch",
+            "duplicateBatchPaysOnlyOnce", "basketTokenFundingAndPayout", "primaryFeeWalletSplit",
+            "primaryFeeTreasuryFallback", "v4FeeReceiptWalletSplit", "v4FeeReceiptTreasuryFallback",
+        )), 2,
+    ),
+    "ZapFV": {"check_zap(bool)": 2, "check_limitRollback(bool)": 2},
+    "CollectionFV": {"check_collection(bool,bool)": 4},
+    "ActualManagerFV": {"check_collection(bool,bool)": 4},
+    "PackedFV": {
+        "check_oneBytePayload(uint8,uint8)": 1, "check_twoByteCanonical(uint8,uint8,uint8)": 2,
+        "check_wideRoundTrip(uint256)": 1, "check_badLength(uint8)": 1,
+    },
+    "PackedSettlementFV": {
+        "check_PackedMint(bool)": 2, "check_PackedRedemption(bool)": 2, "check_PackedExtension(bool)": 2,
+    },
+    "PresetResolutionFV": {"check_DirectionalPresetPreservesIndependentLimits(bool,uint8)": 2},
+    "MaskFV": {"check_selected(uint32)": 7, "check_invalid(uint32)": 2},
+    "CreditBackingFV": {name: len(witnesses) for name, witnesses in CREDIT_TRANSITIONS.items()},
+}
+
+DIAGNOSTIC_SYMBOLIC = {
+    "math": {"MathFV": {
+        "check_backingRoundTrip(uint64,uint64)", "check_feeRemainder(uint64)", "check_splitFunding(uint96,uint96,uint16)",
+    }},
+    "custody": {"CustodyFV": {
+        "check_paysWalletAfterExitAndIsolatesSharedAsset(uint256,uint256)",
+        "check_optOutRejectsSingleAndSkipsDuplicateBatch(uint256)",
+        "check_duplicateBatchPaysOnlyOnce(uint256)",
+        "check_basketTokenFundingAndPayout(uint256)",
+        "check_primaryFeeWalletSplit(uint256)",
+        "check_primaryFeeTreasuryFallback(uint256)",
+        "check_v4FeeReceiptWalletSplit(uint256)",
+        "check_v4FeeReceiptTreasuryFallback(uint256)",
+    }},
 }
 
 
 def check_symbolic(contract, data, expected, *, diagnostic=False):
-    cases = data["test_results"][".tooling/proof/" + contract + ".t.sol:" + contract]
-    require(data["exitcode"] == 0 and len(data["test_results"]) == 1 and
-            len(cases) == len({case["name"] for case in cases}) == expected, contract)
-    for case in cases:
-        name = case["name"]
-        # The optional unrestricted queries have input-dependent path counts.
-        # The required collection and wallet harnesses have fixed branch counts.
-        _, successful, blocked = case["num_paths"]
-        require(case["exitcode"] == case["num_models"] == case["num_bounded_loops"] == blocked == 0
-                and successful > 0, name)
+    suite = ".tooling/proof/" + contract + ".t.sol:" + contract
+    require(data["exitcode"] == 0 and set(data["test_results"]) == {suite}, contract)
+    tests = data["test_results"][suite]
+    names = [test["name"] for test in tests]
+    check_inventory(names, expected, contract)
+    for test in tests:
+        name = test["name"]
+        total, successful, blocked = test["num_paths"]
+        require(test["exitcode"] == test["num_models"] == test["num_bounded_loops"] == blocked == 0
+                and total >= successful > 0, name)
         if not diagnostic:
-            paths = 4 if name.endswith("(bool,bool)") else 2
-            if name.endswith("()") or name.startswith("check_hourCeiling("):
-                paths = 1
-            require(successful == paths, name)
-    return [case["name"] for case in cases]
+            require(successful == expected[name], (name, successful, expected[name]))
+    return names
 
 
 def evm(out, env, only):
@@ -370,30 +830,52 @@ def evm(out, env, only):
     foundry_config(d, env)
     concrete = dict(env, FOUNDRY_CODE_SIZE_LIMIT="250000")
     tests = ["forge", "test", "--threads", "2", "-vv"]
-    check_forge(run(d, "witness", tests + ["--no-match-contract", "^MatrixFV$"], concrete), 45)
+    specialized_suites = COMPACT_WITNESSES | CREDIT_WITNESSES | CUSTODY_MATRIX
+    excluded = "^(?:" + "|".join(sorted(suite.rsplit(":", 1)[1] for suite in specialized_suites)) + ")$"
+    witnesses = run(d, "witness", tests + ["--no-match-contract", excluded], concrete)
+    check_forge_inventory(witnesses, WALLET_WITNESSES)
+    _, compact_witnesses = forge_named(d, "compact-witnesses", COMPACT_WITNESSES, tests, concrete)
+    check_coverage(compact_witnesses[".tooling/proof/PackedFV.t.sol:PackedFV"], PACKED_COVERAGE)
+    forge_named(d, "credit-witnesses", CREDIT_WITNESSES, tests, concrete)
     matrix = run(d, "matrix", tests + ["--match-contract", "^MatrixFV$", "--match-test", "^test_pair"], concrete)
-    check_forge(matrix, 64)
+    check_forge_inventory(matrix, CUSTODY_MATRIX)
     check_forge_sections(matrix, "MatrixFV")
-    selection = SYMBOLIC
-    if only == "math":
-        selection = {"MathFV": ("^check_(backingRoundTrip|feeRemainder|splitFunding)", 3)}
-    if only == "custody":
-        selection = {"CustodyFV": ("^check_", 8)}
+    selection = DIAGNOSTIC_SYMBOLIC.get(only, SYMBOLIC)
     results, rows = {}, {}
-    for contract, (pattern, n) in selection.items():
+    for contract, expected in selection.items():
+        names = (re.escape(signature.split("(", 1)[0]) for signature in sorted(expected))
+        pattern = r"^(?:" + "|".join(names) + r")(?:\(|$)"
         path = d / (contract + ".json")
         log = run(d, contract, ["halmos", "--root", d, "--contract", contract, "--match-test", pattern,
                                   "--storage-layout", "generic", "--loop", "32", "--solver", "z3",
                                   "--solver-threads", "2", "--solver-timeout-branching", "5s",
                                   "--solver-timeout-assertion", "30s", "--solver-max-memory", "2048",
                                   "--forge-build-out", "out", "--json-output", path], env, 500)
-        results[contract] = check_symbolic(contract, json.loads(path.read_text()), n,
-                                           diagnostic=only in ("math", "custody"))
+        results[contract] = check_symbolic(contract, json.loads(path.read_text()), expected,
+                                           diagnostic=only in DIAGNOSTIC_SYMBOLIC)
         artifact(d / "out", contract, rows)
         if contract == "ActualManagerFV":
             verify_manager(log, pm, rows)
     (d / "bytecodes.json").write_text(json.dumps(rows, indent=2))
-    return {"halmos": results, "foundry": {"baseline": 28, "wallet": 20, "witness": 45, "matrix": 64}}
+    inventories = {
+        "baseline": BASELINE_REGRESSIONS,
+        "wallet": WALLET_FLOWS,
+        "witness": WALLET_WITNESSES,
+        "matrix": CUSTODY_MATRIX,
+        "compactRegressions": COMPACT_REGRESSIONS,
+        "compactFlows": COMPACT_FLOWS,
+        "compactWitnesses": COMPACT_WITNESSES,
+        "creditFlows": CREDIT_FLOWS,
+        "creditWitnesses": CREDIT_WITNESSES,
+    }
+    return {
+        "halmos": results,
+        "foundry": {**{label: sum(map(len, suites.values())) for label, suites in inventories.items()},
+                    **PACKED_COVERAGE},
+        "foundryInventories": {
+            label: {suite: sorted(names) for suite, names in suites.items()} for label, suites in inventories.items()
+        },
+    }
 
 
 if __name__ == "__main__":

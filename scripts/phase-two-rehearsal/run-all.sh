@@ -1,31 +1,38 @@
 #!/usr/bin/env bash
+set +x
 set -Eeuo pipefail
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export STATICS_REHEARSAL_ARTIFACT_ROOT=${STATICS_REHEARSAL_ARTIFACT_ROOT:-"$SCRIPT_DIR/../../artifacts/phase-two-rehearsal"}
 export STATICS_REHEARSAL_RPC_URL=${STATICS_REHEARSAL_RPC_URL:-http://127.0.0.1:18545}
 source "$SCRIPT_DIR/../phase-one-rehearsal/lib/common.sh"
-require_commands anvil cast forge jq git tmux python3 bc
+require_commands anvil cast forge jq git tmux python3 bc mkfifo
+export FOUNDRY_PROFILE=default
 export FOUNDRY_BYTECODE_HASH=ipfs
 export FOUNDRY_CBOR_METADATA=true
 cd_repo
-if [[ "${STATICS_REHEARSAL_QUALIFICATION:-}" == true ]]; then
-    python3 - <<'PYTHON'
-import subprocess
-rows=subprocess.check_output(['git','status','--porcelain','--untracked-files=all'],text=True).splitlines()
-changed=[row for row in rows if not row[3:].startswith('.solidity-auditor/')]
-if changed:
-    raise SystemExit('commit the source candidate before qualification')
-PYTHON
+if [[ "${STATICS_REHEARSAL_QUALIFICATION:-}" != true ]]; then
+    # The release gate captures the block and calls this worker exactly once.
+    [[ $# -le 1 ]] || fail "usage: run-all.sh [new-evidence-directory]"
+    [[ -n "${ROBINHOOD_MAINNET:-}" ]] || fail "export ROBINHOOD_MAINNET before starting the rehearsal"
+    python3 -c 'import eth_abi, eth_utils, requests; from Crypto.Hash import keccak'
+    destination=${1:-".tooling/basket-conversion/phase-two-$(git rev-parse --short HEAD)-$(date -u +%Y%m%dT%H%M%SZ)"}
+    exec python3 scripts/basket-conversion/release.py "$destination"
 fi
+: "${STATICS_REHEARSAL_RELEASE_DIR:?missing combined release directory}"
 python3 -c 'from Crypto.Hash import keccak'
-export STATICS_REHEARSAL_FORK_BLOCK=$(jq -er .block test/fixtures/immutable-hooks-phase-one.json)
+: "${STATICS_REHEARSAL_FORK_BLOCK:?missing fork block}"
+: "${STATICS_REHEARSAL_FORK_HASH:?missing fork hash}"
 "$REHEARSAL_DIR/start-fork.sh"
+unset ROBINHOOD_MAINNET
 load_current_run
-export RUN_DIR RPC_URL HEAD_COMMIT
-assert_eq "$FORK_BLOCK_HASH" "$(jq -er .blockHash test/fixtures/immutable-hooks-phase-one.json)" 'original fixture hash'
+export RUN_DIR RPC_URL HEAD_COMMIT FORK_BLOCK FORK_BLOCK_HASH
+assert_eq "$RPC_URL" "$STATICS_REHEARSAL_RPC_URL" 'local Anvil endpoint'
+assert_eq "$FORK_BLOCK" "$STATICS_REHEARSAL_FORK_BLOCK" 'reviewed fork block'
+assert_eq "$FORK_BLOCK_HASH" "$STATICS_REHEARSAL_FORK_HASH" 'reviewed fork block hash'
 export STATICS_DIAMOND_ADDRESS=$(jq -er .diamond test/fixtures/immutable-hooks-phase-one.json)
 export STATICS_REHEARSAL_CANDIDATE="$RUN_DIR/candidate.json"
 export PHASE_TWO_OUT="$ARTIFACT_ROOT/build/out"
+export FOUNDRY_BROADCAST="$ARTIFACT_ROOT/broadcast"
 mkdir -p "$ARTIFACT_ROOT/build"
 # Public disposable Anvil key. No production signer is read by this runner.
 forge build test/helpers/UpstreamMorphoCompilation.sol --evm-version paris \
@@ -33,7 +40,7 @@ forge build test/helpers/UpstreamMorphoCompilation.sol --evm-version paris \
     >"$RUN_DIR/upstream-build.log" 2>&1
 export PRIVATE_KEY=$(anvil_private_key 0)
 forge script script/DeployPhaseTwoRehearsal.s.sol:DeployPhaseTwoRehearsal \
-    --rpc-url "$RPC_URL" --broadcast --slow --legacy --disable-code-size-limit \
+    --sig 'runCombined()' --rpc-url "$RPC_URL" --broadcast --slow --legacy --disable-code-size-limit \
     --out "$PHASE_TWO_OUT" --cache-path "$ARTIFACT_ROOT/build/cache" \
     --build-info --build-info-path "$ARTIFACT_ROOT/build/info" \
     >"$RUN_DIR/candidate-deployment.log" 2>&1

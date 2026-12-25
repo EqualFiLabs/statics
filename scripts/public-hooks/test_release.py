@@ -15,6 +15,200 @@ spec.loader.exec_module(r)
 
 
 class PreDeploymentGateTest(unittest.TestCase):
+    def test_capture_one_header_and_replay_exact_block(self):
+        from phase_two_pin import BLOCK_ENV, HASH_ENV, CHAIN_ID, capture_pin
+        block, digest = 150000000, "0x" + "ab" * 32
+        header = {"number": hex(block), "hash": digest}
+        env = {"ROBINHOOD_MAINNET": "https://unused.invalid"}
+        replay = {BLOCK_ENV: str(block), HASH_ENV: digest}
+        for overrides, tag in (({}, "latest"), (replay, hex(block))):
+            replies = [io.BytesIO(json.dumps({"result": value}).encode()) for value in (hex(CHAIN_ID), header)]
+            with patch("phase_two_pin.urlopen", side_effect=replies) as rpc:
+                self.assertEqual(capture_pin({**env, **overrides}), (block, digest))
+                requests = [json.loads(call.args[0].data) for call in rpc.call_args_list]
+                self.assertEqual([(req["method"], req["params"]) for req in requests],
+                                 [("eth_chainId", []), ("eth_getBlockByNumber", [tag, False])])
+
+    def test_reject_partial_or_mismatched_replay_and_wrong_chain(self):
+        from phase_two_pin import BLOCK_ENV, HASH_ENV, CHAIN_ID, capture_pin, historical_pin
+        block, digest = 150000000, "0x" + "ab" * 32
+        env = {"ROBINHOOD_MAINNET": "https://unused.invalid"}
+        replay = {BLOCK_ENV: str(block), HASH_ENV: digest}
+        with patch("phase_two_pin.urlopen") as rpc:
+            for values in ({BLOCK_ENV: str(block)}, {HASH_ENV: digest}, {**replay, HASH_ENV: "0x12"},
+                           {**replay, BLOCK_ENV: str(historical_pin()[0])}):
+                with self.assertRaises(ValueError):
+                    capture_pin({**env, **values})
+            rpc.assert_not_called()
+        for chain, header in (("0x1", None), (hex(CHAIN_ID), None),
+                              (hex(CHAIN_ID), {"number": hex(block + 1), "hash": digest}),
+                              (hex(CHAIN_ID), {"number": hex(block), "hash": "0x" + "01" * 32})):
+            replies = [io.BytesIO(json.dumps({"result": value}).encode()) for value in (chain, header)]
+            with patch("phase_two_pin.urlopen", side_effect=replies), self.assertRaises(ValueError):
+                capture_pin({**env, **replay})
+
+    def test_one_rehearsal_per_release(self):
+        pin = (150000000, "0x" + "ab" * 32)
+        commit = "1" * 40
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.dict(os.environ, {"STATICS_REHEARSAL_ARTIFACT_ROOT": tmp}),
+              patch.object(r, "capture_pin", return_value=pin) as capture,
+              patch.object(r, "check_rehearsal_run", return_value={"verified": True}) as worker):
+            directory = Path(tmp) / "release"
+            directory.mkdir()
+            self.assertEqual(r.check_rehearsal(directory, commit), {"verified": True})
+            capture.assert_called_once()
+            worker.assert_called_once()
+            self.assertEqual(worker.call_args.args[:3], (directory, commit, pin))
+            self.assertEqual(json.loads((directory / "fork.json").read_text()),
+                             {"chainId": 4663, "forkBlock": pin[0], "forkBlockHash": pin[1]})
+
+    def test_release_failure_stops_only_its_isolated_tmux_session(self):
+        session = "statics-p1-20261225T120000Z-123-phase-two"
+        local_url = "http://127.0.0.1:18545"
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory)
+            artifacts = destination / "fork artifacts"
+            run = artifacts / "fresh"
+            run.mkdir(parents=True)
+            (artifacts / "current.env").write_text("RUN_DIR=" + str(run).replace(" ", "\\ ") + "\n")
+            (run / "state.env").write_text(f"RPC_URL={local_url}\nANVIL_SESSION={session}\n")
+            env = {"ROBINHOOD_MAINNET": "https://fixture.invalid/token", "STATICS_REHEARSAL_RPC_URL": local_url}
+            with (patch.object(r, "run_logged", side_effect=subprocess.CalledProcessError(1, "fixture")),
+                  patch.object(r.subprocess, "run") as stop,
+                  self.assertRaises(subprocess.CalledProcessError)):
+                r.check_rehearsal_run(destination, "a" * 40, (150000000, "0x" + "ab" * 32), env, artifacts)
+            stop.assert_called_once()
+            self.assertEqual(stop.call_args.args[0], ["tmux", "-L", session, "kill-session", "-t", "=" + session])
+            self.assertNotIn("ROBINHOOD_MAINNET", stop.call_args.kwargs["env"])
+
+    def test_toolchain_accepts_only_pinned_tools_and_required_submodules(self):
+        version = (r.ROOT / ".foundry-version").read_text().strip().removeprefix("v")
+        tools = [f"{binary} Version: {version}\n" for binary in ("forge", "cast", "anvil")]
+        required = sorted(r.REHEARSAL_SUBMODULES)
+        pins = "\n".join(f" {'a' * 40} {path}" for path in required) + "\n"
+        with patch.object(r.subprocess, "check_output", side_effect=[*tools, pins + f"-{'b' * 40} sdk\n"]):
+            r.check_toolchain()
+        with patch.object(r.subprocess, "check_output", side_effect=[tools[0], "cast Version: 0.0.0\n"]):
+            with self.assertRaisesRegex(ValueError, "cast must match"):
+                r.check_toolchain()
+        with patch.object(r.subprocess, "check_output", side_effect=[*tools, "-" + pins[1:]]):
+            with self.assertRaisesRegex(ValueError, required[0]):
+                r.check_toolchain()
+
+    def test_upgrade_evidence_binds_a_checksum_address_and_the_clean_retry(self):
+        from copy import deepcopy
+        from phase_two_runtime import ZERO, selector
+        diamond, weth, pool = "0x" + "aB" * 20, "0x" + "03" * 20, "0x" + "04" * 32
+        cut_selector = selector("diamondCut((address,uint8,bytes4[])[],address,bytes)")
+        candidate = dict(diamond=diamond, weth=weth, generalHook="0x" + "05" * 20, generalHookV2="0x" + "06" * 20,
+                         basketHook="0x" + "07" * 20, conversionFacet="0x" + "08" * 20)
+        fixture = {"legacyPools": [{"poolId": pool}]}
+        before = dict(phaseWord="0x01", safeNonce=5, conversionFacet=ZERO, poolCreationFee=10,
+                      pools={pool: [pool, [ZERO, weth]]}, hooks={
+                          role: dict(address=candidate[role], rates=[0, 0], basketAllocation=[0, 0, 0, 0],
+                                     generalAllocation=[] if role == "basketHook" else [0, 0, 0],
+                                     pools={pool: dict(registration=[ZERO, weth, 0, ZERO, role == "generalHook"])},
+                                     books={currency: dict(pending=0, liability=0, claims=0) for currency in (ZERO, weth)})
+                          for role in ("generalHook", "generalHookV2", "basketHook")})
+        after = dict(deepcopy(before), phaseWord="0x02", safeNonce=6, poolCreationFee=0,
+                     conversionFacet=candidate["conversionFacet"])
+        cases = {"upgrade-cut": dict(to=diamond.lower(), selector=cut_selector, status="0x1", transactionHash="0x10"),
+                 "upgrade-late-rollback": dict(status="0x0", requiredState=["upgradeHooks"], stateFile="state.json",
+                                               requiredCalls=[dict(to=diamond, selector=cut_selector)])}
+        snapshot = dict(topology=dict(fee=10), upgradeHooks=before)
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            r.save(run / "state.json", dict(before=snapshot, after=snapshot))
+            transition = dict(before=before, after=after, cutTransactionHash="0x10")
+            r.save(run / "combined-upgrade-state.json", transition)
+            self.assertEqual(r.check_upgrade_evidence(run, cases, candidate, fixture), r.sha(r.canonical(transition)))
+            cases["upgrade-late-rollback"]["requiredCalls"][0]["to"] = weth
+            with self.assertRaisesRegex(ValueError, "never reached"):
+                r.check_upgrade_evidence(run, cases, candidate, fixture)
+
+    def test_conversion_round_trip_requires_the_compact_buy_and_sell_selectors(self):
+        candidate = {"conversionZap": "0x" + "11" * 20}
+        market, shares = "0x" + "22" * 32, 100
+        empty = dict(supply=0, shares=0, backing=[0, 0], zapShares=0, zapQuote=0)
+        evidence = dict(
+            poolId=market, shares=shares, maximum=30, minimum=15, buyHash="0x01", sellHash="0x02",
+            before=dict(empty, quote=100),
+            bought=dict(empty, supply=shares, shares=shares, backing=[10, 15], quote=75),
+            sold=dict(empty, quote=95),
+        )
+        compact = {"buy": "0xc80e0f33", "sell": "0x41c646ef"}
+        legacy = {"buy": "0x6c968232", "sell": "0xaddee68a"}
+        payload = market[2:] + f"{shares:064x}"
+        cases = {}
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            r.save(run / "conversion-round-trip.json", evidence)
+            for direction, amount in (("buy", 25), ("sell", 20)):
+                trace = direction + "-trace.json"
+                r.save(run / trace, {"output": hex(amount)})
+                cases["conversion-" + direction] = dict(
+                    to=candidate["conversionZap"], status="0x1", transactionHash=evidence[direction + "Hash"],
+                    selector=compact[direction], calldata=compact[direction] + payload, traceFile=trace, callPath=[],
+                )
+            self.assertEqual(r.check_conversion_round_trip(run, cases, candidate), r.sha(r.canonical(evidence)))
+            for direction, other in (("buy", "sell"), ("sell", "buy")):
+                for wrong in (legacy[direction], compact[other]):
+                    with (self.subTest(direction=direction, selector=wrong),
+                          patch.dict(cases["conversion-" + direction], selector=wrong, calldata=wrong + payload),
+                          self.assertRaisesRegex(ValueError, "receipt or payout mismatch")):
+                        r.check_conversion_round_trip(run, cases, candidate)
+
+    def test_multi_pool_funding_requires_exact_sources_and_custody(self):
+        from copy import deepcopy
+        from phase_two_runtime import REWARD_SWAPS, ZERO, keccak, validate_reward_funding
+        address = lambda number: f"0x{number:040x}"
+        word = lambda number: f"{number:064x}"
+        diamond, weth = address(1), address(2)
+        candidate = dict(diamond=diamond, generalHookV2=address(3), basketHook=address(4))
+        amounts = {"generalFirst": 20, "generalSecond": 30, "basket": 40}
+        pool_ids = {name: "0x" + word(index) for index, name in enumerate(amounts, 1)}
+        def event(emitter, signature, indexed, values):
+            return dict(address=emitter, topics=["0x" + keccak(signature.encode()).hex(),
+                *("0x" + word(int(value, 16)) for value in indexed)], data="0x" + "".join(map(word, values)))
+
+        source_receipts = {case: {"logs": []} for cases in REWARD_SWAPS.values() for case in cases}
+        for name, amount in amounts.items():
+            basket = name == "basket"
+            hook = candidate["basketHook" if basket else "generalHookV2"]
+            signature = "SwapLegFeeAccrued(bytes32,address,bool," + ",".join(["uint256"] * 7) + ")"
+            source_receipts[REWARD_SWAPS[name][0]]["logs"].append(
+                event(hook, signature, [pool_ids[name], weth if basket else ZERO, "0x01"],
+                      [1000, 100, 0, 0, amount, 0, 100 - amount]))
+        tx_hash = "0x" + word(100)
+        funded = [(10, 90), (20, 70), (30, 40), (40, 0)]
+        receipt = dict(transactionHash=tx_hash, logs=[
+            *(event(diamond, "SwapRewardFunded(address,uint256,uint256)", [weth], values) for values in funded),
+            *(event(diamond, "NativeRevenueWrappedToWeth(address,uint256)", [weth], [amount]) for amount in (10, 20, 30)),
+        ])
+        source_books = {"legacyNative": 10, "legacyWeth": 0, "generalNative": 50, "basketWeth": 40}
+        before = dict(unfunded=100, balance=0, globalReserve=0, feeReserve=0, nativeBalance=13,
+                      rewardBook=[1, 2, 3], positionRewards=[4],
+                      sources={name: dict(pending=amount, liability=amount + 7, claims=amount + 7)
+                               for name, amount in source_books.items()})
+        after = dict(before, unfunded=0, balance=100, globalReserve=100, feeReserve=100,
+                     sources={name: dict(pending=0, liability=7, claims=7) for name in source_books})
+        evidence = dict(diamond=diamond, weth=weth, poolIds=pool_ids, before=before, after=after, transactionHash=tx_hash)
+        result = validate_reward_funding(evidence, receipt, source_receipts, candidate)
+        self.assertEqual(result, dict(amounts, legacyNative=10, legacyWeth=0, funded=100))
+        corrupt = deepcopy(evidence)
+        corrupt["after"]["sources"]["basketWeth"]["claims"] += 1
+        with self.assertRaisesRegex(ValueError, "claims do not reconcile"):
+            validate_reward_funding(corrupt, receipt, source_receipts, candidate)
+        corrupt = deepcopy(evidence)
+        corrupt["after"]["feeReserve"] -= 1
+        with self.assertRaisesRegex(ValueError, "delta drift"):
+            validate_reward_funding(corrupt, receipt, source_receipts, candidate)
+        corrupt = deepcopy(receipt)
+        corrupt["logs"][1], corrupt["logs"][2] = corrupt["logs"][2], corrupt["logs"][1]
+        with self.assertRaisesRegex(ValueError, "source order"):
+            validate_reward_funding(evidence, corrupt, source_receipts, candidate)
+
     @patch.object(r, "check_impaired_reward_evidence")
     def test_impaired_evidence_rejects_calls_or_weakened_frozen_state(self, reward_check):
         helpers = r.ROOT / "scripts/phase-one-rehearsal/helpers"
@@ -31,7 +225,7 @@ class PreDeploymentGateTest(unittest.TestCase):
             (root / "case-evidence.jsonl").write_text("\n".join(map(json.dumps, rows)))
             state = dict(before=dict(impairment=dict(asset="0x" + "a" * 40, flagged=True, frozen=True)))
             r.save(root / "state.json", state)
-            r.save(root / "trace.json", dict(to="0x" + "b" * 40, output="0x" + "00" * 32))
+            r.save(root / "trace.json", dict(to="0x" + "b" * 40, output="0x" + "".join(f"{n:064x}" for n in (32, 3, 0, 0, 0))))
             r.check_impairment_evidence(root, requirements)
             r.save(root / "trace.json", dict(to="0x" + "b" * 40, calls=[dict(type="STATICCALL", to=state["before"]["impairment"]["asset"])]))
             with self.assertRaisesRegex(ValueError, "impaired asset called"):
@@ -56,7 +250,7 @@ class PreDeploymentGateTest(unittest.TestCase):
         tx, block = word(20), word(21)
         event = dict(address=diamond, topics=[r.keccak(b"BasketHolderRewardClaimed(uint256,address,address,uint256)"),
                      word(basket), word(int(token, 16)), word(int(wallet, 16))], data=word(healthy))
-        row = dict(to=diamond, sender=wallet, calldata=data("claimBasketHolderReward(uint256,address)", basket, token),
+        row = dict(to=diamond, sender=wallet, calldata=data("claimBasketHolderRewards(uint256,uint32)", basket, 1),
                    receiptFile="receipt.json", traceFile="trace.json", callPath=[])
         receipt = dict(transactionHash=tx, blockHash=block, blockNumber="0x2", logs=[event])
         frozen_earned = data("basketHolderEarned(uint256,address,address)", basket, wallet, bad)
@@ -73,7 +267,9 @@ class PreDeploymentGateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
 
-            def write(observed_receipt=receipt, observed_evidence=evidence, observed_views=views, observed_output=word(healthy)):
+            expected_output = "0x" + "".join(f"{n:064x}" for n in (32, 3, healthy, 0, 0))
+
+            def write(observed_receipt=receipt, observed_evidence=evidence, observed_views=views, observed_output=expected_output):
                 r.save(root / "receipt.json", observed_receipt)
                 r.save(root / "trace.json", dict(output=observed_output))
                 r.save(root / "impaired-reward-claim.json", observed_evidence)
@@ -117,7 +313,7 @@ class PreDeploymentGateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)
             fixture = json.loads((r.ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
-            r.save(run / "chain-gas-policy.json", dict(chainId=4663, blockHash=fixture["blockHash"],
+            r.save(run / "chain-gas-policy.json", dict(chainId=4663, blockHash=fixture["blockHash"], blockNumber=fixture["block"],
                 transactionGasLimit=30_000_000, blockGasLimit=30_000_000,
                 observation=dict(to="0x000000000000000000000000000000000000006c", data="0x612af178",
                                  result="0x" + "".join(f"{x:064x}" for x in [7_000_000,30_000_000,30_000_000]))))
@@ -147,7 +343,7 @@ class PreDeploymentGateTest(unittest.TestCase):
                        {"hash": transaction, "blockHash": block, "gas": hex(transaction_limit)})
             (run / "case-evidence.jsonl").write_text("\n".join(map(json.dumps, cases)) + "\n")
             (run / "gas-evidence.jsonl").write_text("\n".join(map(json.dumps, gas)) + "\n")
-            summary = {"gasEvidence": "gas-evidence.jsonl"}
+            summary = dict(gasEvidence="gas-evidence.jsonl", forkBlock=fixture["block"], forkBlockHash=fixture["blockHash"])
             self.assertEqual(r.check_gas_evidence(run, summary),
                              {"cases": len(r.REQUIRED_PHASE_TWO_GAS_CASES), "minimumObservedHeadroomBps": 2_000})
 
@@ -188,6 +384,8 @@ class PreDeploymentGateTest(unittest.TestCase):
             current.write_text("RUN_DIR=artifacts/phase-two-rehearsal/fresh\n")
             with patch.object(r, "ROOT", root):
                 self.assertEqual(r.rehearsal_run_path(current, artifacts), artifacts / "fresh")
+                current.write_text("RUN_DIR=artifacts/phase-two-rehearsal/fresh\\ run\n")
+                self.assertEqual(r.rehearsal_run_path(current, artifacts), artifacts / "fresh run")
                 current.write_text("RUN_DIR=../other-run\n")
                 with self.assertRaises(ValueError):
                     r.rehearsal_run_path(current, artifacts)
@@ -231,44 +429,6 @@ class PreDeploymentGateTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.enforce_embedded_wallet_rewards(*replacement)
 
-    def test_wallet_release_binds_nested_immutable_roles_and_reward_terms(self):
-        address = lambda n: "0x" + f"{n:040x}"
-        diamond, manager, factory, deployer, token, asset = map(address, range(1, 7))
-        zeroes = "[" + ",".join([address(0)] * 3) + "]"
-        assets = "[" + asset + "]"
-        enc = lambda sig, *args: subprocess.check_output(["cast", "abi-encode", sig, *args], text=True).strip()
-        interface = "f(bytes32,uint256,uint256,uint8,address,address,address[],address[3])"
-        terms = enc(interface, r.keccak(b"statics.basket.wallet-rewards.v1"), "86400", "3600", "25",
-                    diamond, manager, assets, zeroes)
-        ctor = enc("f(address,address,address,address[],address[3])", diamond, manager, token, assets, zeroes)
-        factory_args = enc("f(address,address)", diamond, manager)
-        ledger_code = b"ledger creation"
-        deployer_code = b"deployer creation" + ledger_code
-        factory_code = b"factory creation" + deployer_code
-        token_code = b"token creation"
-        roles = {
-            "StaticsBasketTokenFactory": (factory_code, factory, factory_args,
-                 dict(staticsDiamond=diamond, poolManager=manager, rewardLedgerDeployer=deployer,
-                      tokenCreationCodeHash=r.keccak(token_code))),
-            "StaticsBasketRewardLedgerDeployer": (deployer_code, deployer, factory_args,
-                 dict(protocol=diamond, poolManager=manager, tokenFactory=factory)),
-            "StaticsBasketRewardLedger": (ledger_code, address(7), ctor,
-                 dict(protocol=diamond, poolManager=manager, basketToken=token, rewardTermsHash=r.keccak(r.hexbytes(terms)))),
-            "StaticsBasketToken": (token_code, token, "0x", {}),
-        }
-        frozen, checked = {}, {}
-        for name, (code, deployed, args, values) in roles.items():
-            frozen[name] = {"bytecode": {"object": code.hex()},
-                            "immutableNames": {str(i): k for i, k in enumerate(values)}}
-            checked[name] = dict(address=deployed, constructorArgs=args, runtime=code.hex(),
-                                 immutableValues={str(i): "0x" + v[2:].zfill(64)
-                                                  for i, v in enumerate(values.values())})
-        r._check_wallet_reward_deployments(frozen, checked, diamond)
-        checked["StaticsBasketRewardLedger"]["constructorArgs"] = enc(
-            "f(address,address,address,address[],address[3])", diamond, manager, address(8), assets, zeroes)
-        with self.assertRaisesRegex(ValueError, "constructor differs"):
-            r._check_wallet_reward_deployments(frozen, checked, diamond)
-
     def test_immutable_ranges_cannot_mask_cbor_metadata(self):
         trailer = bytes.fromhex("a2646970667358221220") + bytes(32) + bytes.fromhex("64736f6c6343000821")
         runtime = b"example runtime" + trailer + b"\x003"
@@ -299,54 +459,6 @@ class PreDeploymentGateTest(unittest.TestCase):
             with self.subTest(runtime=bad), self.assertRaises(ValueError):
                 r.check_runtime(artifact, bytes.fromhex(bad))
 
-    def test_dry_run_requires_same_commit_chain_and_complete_deployments(self):
-        fixture = json.loads((r.ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
-        report = {"completed": True, "kind": "local-fork-simulation", "sourceCommit": "candidate", "chainId": 4663,
-                  "forkBlock": 88_780_151, "contracts": {}, "diamond": fixture["diamond"],
-                  "legacyGeneralHook": fixture["legacyHook"],
-                  "legacyGeneralHookRuntimeKeccak": fixture["legacyHookRuntimeCodeHash"]}
-        for key, value in (("completed", False), ("kind", "live"), ("sourceCommit", "old"), ("chainId", 1), ("forkBlock", 88_780_150)):
-            with self.subTest(field=key), self.assertRaises(ValueError):
-                r.check_dry_run({**report, key: value}, {}, Path("unused"), "candidate")
-        with self.assertRaisesRegex(ValueError, "missing release deployments"):
-            r.check_dry_run(report, {}, Path("unused"), "candidate")
-        wrong_legacy = {**report, "legacyGeneralHookRuntimeKeccak": "0x" + "00" * 32}
-        with self.assertRaisesRegex(ValueError, "deployed General V1 hook evidence drift"):
-            r.check_dry_run(wrong_legacy, {}, Path("unused"), "candidate")
-
-    def test_dry_run_binds_general_v2_to_frozen_constructor_roles(self):
-        name = "StaticsSwapFeeHookV2"
-        manager = "0x" + "aa" * 20
-        diamond = "0x" + "22" * 20
-        weth = "0x" + "ef" * 20
-        legacy = "0x12" + "00" * 17 + "10ec"
-        general_address = "0x34" + "00" * 17 + "10ec"
-        args = subprocess.check_output(["cast", "abi-encode", "f(address,address,uint16,uint16,address)",
-                                        manager, diamond, "0", "0", weth], text=True).strip()
-        frozen = {name: {"immutableNames": {"0": "poolManager", "1": "staticsDiamond", "2": "weth"}}}
-        general = {
-            "address": general_address, "constructorArgs": args,
-            "immutableValues": {str(index): "0x" + value[2:].zfill(64)
-                                for index, value in enumerate((manager, diamond, weth))},
-        }
-        checked = {name: general,
-                   "StaticsBasketHook": {"address": "0x56" + "00" * 17 + "1fec", "constructorArgs": args}}
-        r._check_general_hook_v2(frozen, checked, diamond, legacy)
-        with self.assertRaisesRegex(ValueError, "permissions drift"):
-            r._check_general_hook_v2(frozen, checked, diamond, general_address)
-        general["immutableValues"]["2"] = "0x" + "00" * 32
-        with self.assertRaisesRegex(ValueError, "immutable binding differs"):
-            r._check_general_hook_v2(frozen, checked, diamond, legacy)
-        general["immutableValues"]["2"] = "0x" + weth[2:].zfill(64)
-        seeded = subprocess.check_output(["cast", "abi-encode", "f(address,address,uint16,uint16,address)",
-                                          manager, diamond, "1", "0", weth], text=True).strip()
-        general["constructorArgs"] = seeded
-        with self.assertRaisesRegex(ValueError, "staged constructor arguments drift"):
-            r._check_general_hook_v2(frozen, checked, diamond, legacy)
-        checked["StaticsBasketHook"]["constructorArgs"] = seeded
-        with self.assertRaisesRegex(ValueError, "staged constructor arguments drift"):
-            r._check_general_hook_v2(frozen, checked, diamond, legacy)
-
     def test_relative_compiler_path_executes_and_hashes_same_absolute_file(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             compiler = Path(directory) / "solc"
@@ -356,47 +468,6 @@ class PreDeploymentGateTest(unittest.TestCase):
                 version.return_value = "Version: 0.8.33+commit.64118f21.Linux.g++"
                 self.assertEqual(r.pinned_compiler(), compiler.resolve())
                 self.assertEqual(version.call_args.args[0], [str(compiler.resolve()), "--version"])
-
-    def test_filtered_failed_or_skipped_lifecycle_tests_cannot_pass_gate(self):
-        names = ("testPinnedCutPreservesAllSixPoolsAndCreatesConnectedRestrictedBasket()",
-                 "testPreUpgradeStakeAndBothManagedPositionsRemainLiveAcrossTheCut()",
-                 "testApprovedDistributorTransfersPreserveSettlementAfterUpgrade()")
-        key = "test/deployment/ImmutablePublicHookUpgradeFork.t.sol:ImmutablePublicHookUpgradeForkTest"
-        tests = {name: {"status": "Success"} for name in names}
-        r.check_test_results({key: {"test_results": tests}})
-        for name in names:
-            for status in ("Failure", "Skipped", None):
-                altered = json.loads(json.dumps(tests))
-                if status is None: del altered[name]
-                else: altered[name]["status"] = status
-                with self.subTest(name=name, status=status), self.assertRaises(ValueError):
-                    r.check_test_results({key: {"test_results": altered}})
-        with self.assertRaises(ValueError): r.check_test_results({})
-
-    def test_dry_run_uses_only_the_isolated_release_artifacts_and_cache(self):
-        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
-            root = Path(directory)
-            destination = root / "release"
-            destination.mkdir()
-
-            def run(command, log, environment):
-                self.assertEqual(command[command.index("--out") + 1], str(destination / "build/out"))
-                self.assertEqual(command[command.index("--cache-path") + 1], str(destination / "build/cache"))
-                self.assertEqual(r.ROOT, root)
-                report = Path(environment["STATICS_PUBLIC_HOOK_REPORT"])
-                r.save(report, {"kind": "local-fork-simulation", "forkBlock": 88_780_151})
-                r.save(destination / "dry-run-tests.json", {})
-
-            with (patch.object(r, "ROOT", root),
-                  patch.dict(os.environ, {"ROBINHOOD_MAINNET": "configured"}),
-                  patch.object(r, "run_logged", side_effect=run) as execution,
-                  patch.object(r, "check_test_results") as tests,
-                  patch.object(r, "check_dry_run", return_value={"facetCount": 50, "selectorCount": 353}) as checks):
-                result = r.simulate(destination, {}, "candidate")
-                execution.assert_called_once()
-                tests.assert_called_once_with({})
-                checks.assert_called_once()
-                self.assertEqual(result["facetCount"], 50)
 
 
 if __name__ == "__main__":
