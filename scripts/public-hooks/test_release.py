@@ -63,6 +63,39 @@ class PreDeploymentGateTest(unittest.TestCase):
             self.assertEqual(json.loads((directory / "fork.json").read_text()),
                              {"chainId": 4663, "forkBlock": pin[0], "forkBlockHash": pin[1]})
 
+    def test_release_failure_stops_only_its_isolated_tmux_session(self):
+        session = "statics-p1-20261225T120000Z-123-phase-two"
+        local_url = "http://127.0.0.1:18545"
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory)
+            artifacts = destination / "fork artifacts"
+            run = artifacts / "fresh"
+            run.mkdir(parents=True)
+            (artifacts / "current.env").write_text("RUN_DIR=" + str(run).replace(" ", "\\ ") + "\n")
+            (run / "state.env").write_text(f"RPC_URL={local_url}\nANVIL_SESSION={session}\n")
+            env = {"ROBINHOOD_MAINNET": "https://fixture.invalid/token", "STATICS_REHEARSAL_RPC_URL": local_url}
+            with (patch.object(r, "run_logged", side_effect=subprocess.CalledProcessError(1, "fixture")),
+                  patch.object(r.subprocess, "run") as stop,
+                  self.assertRaises(subprocess.CalledProcessError)):
+                r.check_rehearsal_run(destination, "a" * 40, (150000000, "0x" + "ab" * 32), env, artifacts)
+            stop.assert_called_once()
+            self.assertEqual(stop.call_args.args[0], ["tmux", "-L", session, "kill-session", "-t", "=" + session])
+            self.assertNotIn("ROBINHOOD_MAINNET", stop.call_args.kwargs["env"])
+
+    def test_toolchain_accepts_only_pinned_tools_and_required_submodules(self):
+        version = (r.ROOT / ".foundry-version").read_text().strip().removeprefix("v")
+        tools = [f"{binary} Version: {version}\n" for binary in ("forge", "cast", "anvil")]
+        required = sorted(r.REHEARSAL_SUBMODULES)
+        pins = "\n".join(f" {'a' * 40} {path}" for path in required) + "\n"
+        with patch.object(r.subprocess, "check_output", side_effect=[*tools, pins + f"-{'b' * 40} sdk\n"]):
+            r.check_toolchain()
+        with patch.object(r.subprocess, "check_output", side_effect=[tools[0], "cast Version: 0.0.0\n"]):
+            with self.assertRaisesRegex(ValueError, "cast must match"):
+                r.check_toolchain()
+        with patch.object(r.subprocess, "check_output", side_effect=[*tools, "-" + pins[1:]]):
+            with self.assertRaisesRegex(ValueError, required[0]):
+                r.check_toolchain()
+
     def test_upgrade_evidence_binds_a_checksum_address_and_the_clean_retry(self):
         from copy import deepcopy
         from phase_two_runtime import ZERO, selector
@@ -351,6 +384,8 @@ class PreDeploymentGateTest(unittest.TestCase):
             current.write_text("RUN_DIR=artifacts/phase-two-rehearsal/fresh\n")
             with patch.object(r, "ROOT", root):
                 self.assertEqual(r.rehearsal_run_path(current, artifacts), artifacts / "fresh")
+                current.write_text("RUN_DIR=artifacts/phase-two-rehearsal/fresh\\ run\n")
+                self.assertEqual(r.rehearsal_run_path(current, artifacts), artifacts / "fresh run")
                 current.write_text("RUN_DIR=../other-run\n")
                 with self.assertRaises(ValueError):
                     r.rehearsal_run_path(current, artifacts)

@@ -1,19 +1,17 @@
 #!/usr/bin/env bash
 
+set +x
 set -Eeuo pipefail
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh
 source "$SCRIPT_DIR/lib/common.sh"
 
-require_commands anvil cast jq git tmux python3
+require_commands anvil cast jq git tmux python3 mkfifo
 
-RPC_ENV=/home/hooftly/.openclaw/workspace/.rpc
-[[ -r "$RPC_ENV" ]] || fail "canonical RPC environment is unavailable"
-set -a
-# shellcheck disable=SC1090
-source "$RPC_ENV"
-set +a
-[[ -n "${ROBINHOOD_MAINNET:-}" ]] || fail "ROBINHOOD_MAINNET is not configured"
+[[ -n "${ROBINHOOD_MAINNET:-}" ]] || fail "export ROBINHOOD_MAINNET before starting the rehearsal"
+RPC_HELPER="$SCRIPT_DIR/helpers/rehearsal_rpc.py"
+ANVIL_PORT=$(python3 "$RPC_HELPER" port "$RPC_URL")
+python3 "$RPC_HELPER" validate-upstream
 
 if cast chain-id --rpc-url "$RPC_URL" >/dev/null 2>&1; then
     fail "an RPC is already responding at $RPC_URL; stop it or choose STATICS_REHEARSAL_RPC_URL"
@@ -30,34 +28,42 @@ if [[ -n "${STATICS_REHEARSAL_FORK_HASH:-}" ]]; then
     assert_eq "$EXPECTED_BLOCK_HASH" "$STATICS_REHEARSAL_FORK_HASH" 'reviewed upstream block hash'
 fi
 RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
-RUN_DIR="$ARTIFACT_ROOT/$RUN_ID"
-mkdir -p "$RUN_DIR"
+mkdir -p "$ARTIFACT_ROOT"
+RUN_DIR="$ARTIFACT_ROOT/$RUN_ID-$$"
+mkdir "$RUN_DIR"
 
 python3 "$SCRIPT_DIR/helpers/chain_gas_policy.py" "$FORK_BLOCK" "$RUN_DIR/chain-gas-policy.json"
 ANVIL_LOG="$RUN_DIR/anvil.log"
-ANVIL_SESSION="statics-p1-$RUN_ID"
+ANVIL_SESSION="statics-p1-$RUN_ID-$$"
 if [[ -n "${STATICS_REHEARSAL_ANVIL_SESSION_SUFFIX:-}" ]]; then
     [[ "$STATICS_REHEARSAL_ANVIL_SESSION_SUFFIX" =~ ^[a-z0-9-]+$ ]] || fail "invalid rehearsal session suffix"
     ANVIL_SESSION+="-$STATICS_REHEARSAL_ANVIL_SESSION_SUFFIX"
 fi
-ANVIL_PORT=$(python3 -c 'import sys; from urllib.parse import urlsplit
-p=urlsplit(sys.argv[1])
-assert p.scheme=="http" and p.hostname=="127.0.0.1" and p.port and not p.username and not p.password
-print(p.port)' "$RPC_URL")
-# The detached command contains the variable name, never its secret value.
-# Load the canonical environment in that shell and redact even error output.
-printf -v launch_command 'set -o pipefail; set -a; source %q; set +a; anvil --silent --fork-url "$ROBINHOOD_MAINNET" --fork-block-number %q --chain-id 4663 --host 127.0.0.1 --port %q --mnemonic %q --accounts 20 --balance 1000000 2>&1 | python3 %q >%q' \
-    "$RPC_ENV" "$FORK_BLOCK" "$ANVIL_PORT" "$ANVIL_MNEMONIC" "$SCRIPT_DIR/helpers/redact-rpc.py" "$ANVIL_LOG"
-printf -v tmux_command 'exec bash --noprofile --norc -c %q' "$launch_command"
-tmux new-session -d -s "$ANVIL_SESSION" "$tmux_command"
-# Until the run pointer exists the parent cannot discover the new session.
+handoff_dir=$(mktemp -d "${TMPDIR:-/tmp}/statics-anvil.XXXXXXXX")
+handoff_fifo="$handoff_dir/upstream"
+# The detached shell reads the URL from a private FIFO. The tmux server and
+# command contain only its path. Shell output passes through the redactor.
 cleanup_incomplete_fork() {
-    tmux kill-session -t "=$ANVIL_SESSION" 2>/dev/null || true
+    rm -f "$handoff_fifo"
+    rmdir "$handoff_dir" 2>/dev/null || true
+    env -u ROBINHOOD_MAINNET tmux -L "$ANVIL_SESSION" kill-session -t "=$ANVIL_SESSION" 2>/dev/null || true
 }
 trap cleanup_incomplete_fork EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mkfifo -m 600 "$handoff_fifo"
+printf -v launch_command 'set +x; set -o pipefail; IFS= read -r ROBINHOOD_MAINNET <%q || exit 1; export ROBINHOOD_MAINNET; anvil --silent --fork-url "$ROBINHOOD_MAINNET" --fork-block-number %q --chain-id 4663 --host 127.0.0.1 --port %q --mnemonic %q --accounts 20 --balance 1000000 2>&1 | python3 %q redact >%q' \
+    "$handoff_fifo" "$FORK_BLOCK" "$ANVIL_PORT" "$ANVIL_MNEMONIC" "$RPC_HELPER" "$ANVIL_LOG"
+env -i PATH="$PATH" HOME="$HOME" TMUX_TMPDIR="${TMUX_TMPDIR:-/tmp}" \
+    tmux -L "$ANVIL_SESSION" -f /dev/null new-session -d -E -s "$ANVIL_SESSION" \
+    bash --noprofile --norc -c "$launch_command"
+python3 "$RPC_HELPER" handoff "$handoff_fifo"
+rm "$handoff_fifo"
+rmdir "$handoff_dir"
 
 ready=0
 for _ in $(seq 1 120); do
+    env -u ROBINHOOD_MAINNET tmux -L "$ANVIL_SESSION" has-session -t "=$ANVIL_SESSION" 2>/dev/null || break
     if cast chain-id --rpc-url "$RPC_URL" >/dev/null 2>&1; then
         ready=1
         break
@@ -95,21 +101,13 @@ GENESIS_GOVERNANCE=$(jq -er '.roles.governance' "$GENESIS_MANIFEST")
 cast rpc --rpc-url "$RPC_URL" anvil_impersonateAccount "$GENESIS_GOVERNANCE" >/dev/null
 cast rpc --rpc-url "$RPC_URL" anvil_setBalance "$GENESIS_GOVERNANCE" 0x3635c9adc5dea00000 >/dev/null
 
-HEAD_COMMIT=$(git rev-parse HEAD)
-cat >"$RUN_DIR/state.env" <<EOF
-RUN_ID=$RUN_ID
-RUN_DIR=$RUN_DIR
-RPC_URL=$RPC_URL
-ANVIL_SESSION=$ANVIL_SESSION
-FORK_BLOCK=$FORK_BLOCK
-FORK_BLOCK_HASH=$BLOCK_HASH
-HEAD_COMMIT=$HEAD_COMMIT
-EOF
-cat >"$CURRENT_RUN_FILE" <<EOF
-RUN_DIR=$RUN_DIR
-EOF
-trap - EXIT
 : >"$RUN_DIR/results.jsonl"
+HEAD_COMMIT=$(git rev-parse HEAD)
+printf 'RUN_ID=%q\nRUN_DIR=%q\nRPC_URL=%q\nANVIL_SESSION=%q\nFORK_BLOCK=%q\nFORK_BLOCK_HASH=%q\nHEAD_COMMIT=%q\n' \
+    "$RUN_ID" "$RUN_DIR" "$RPC_URL" "$ANVIL_SESSION" "$FORK_BLOCK" "$BLOCK_HASH" "$HEAD_COMMIT" >"$RUN_DIR/state.env"
+printf 'RUN_DIR=%q\n' "$RUN_DIR" >"$RUN_DIR/current.env"
+mv "$RUN_DIR/current.env" "$CURRENT_RUN_FILE"
+trap - EXIT INT TERM
 
 note "fork ready at $RPC_URL"
 note "run $RUN_ID, block $FORK_BLOCK, commit $HEAD_COMMIT"

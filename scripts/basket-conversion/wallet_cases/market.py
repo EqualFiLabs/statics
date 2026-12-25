@@ -7,6 +7,7 @@ from pathlib import Path
 
 from chain_gas_policy import transaction_limit
 from execution_evidence import require, save
+from phase_two_pin import CONVERSION_REQUEST, CONVERSION_ZAP_ARGS
 from phase_two_runtime import BASKET, KEY, LAUNCH, Q96, ZERO, abi, command, data, event_words, pack_amounts_hex
 
 from .local import mined_evidence
@@ -32,7 +33,6 @@ PREPARE = "prepareBasketToken(" + BASKET + "," + LAUNCH + ",uint256[],uint256,ui
 FINALIZE = "createBasketPrepared(" + BASKET + "," + LAUNCH + ",uint256[],uint256,bytes32)"
 RUN = "run(" + KEY + ",uint256,int256,bool,uint160)"
 MARKET = "(address,address,uint24,int24,uint160,uint256,uint256,bool)"
-REQUEST = "(uint256,uint256,bytes,bytes32,(address[]," + KEY + "[],bytes[])[])"
 STEP = "(" + KEY + ",(bool,int256,uint160),bytes)"
 EXECUTE = "execute(bytes32," + STEP + "[],uint256,(uint256,uint256,uint256,uint256))"
 
@@ -177,7 +177,7 @@ def request(routes, deadline, buy):
 
 def zap_data(pool, shares, receiver, params, buy):
     action = "buy" if buy else "sell"
-    return data(action + "(bytes32,uint256,address," + REQUEST + ")", pool, shares, receiver, params)
+    return data(action + CONVERSION_ZAP_ARGS, pool, shares, receiver, params)
 
 
 def swap_step(key, input_asset, amount, hook_data):
@@ -191,7 +191,7 @@ def payloads(fixture, conversion_key, market_key, routes, shares, deadline):
     for mode in ("buy", "sell", "premium"):
         buy = mode != "sell"
         req = request(routes, deadline, buy)
-        encoded = command("cast", "abi-encode", "f(" + REQUEST + ")", abi(req))
+        encoded = command("cast", "abi-encode", "f(" + CONVERSION_REQUEST + ")", abi(req))
         step = swap_step(conversion_key, USDG if buy else token, shares if buy else -shares, encoded)
         steps = [step, swap_step(market_key, token, -shares, "0x")] if mode == "premium" else [step]
         maximum = 0 if mode == "premium" else 1_000_000 * QUOTE

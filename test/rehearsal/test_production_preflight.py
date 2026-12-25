@@ -77,8 +77,9 @@ class ProductionPreflightInputTest(unittest.TestCase):
         vector = [100_000_000] * 16
         compact = pack_amounts_hex(vector)
         common = ("0x" + "ab" * 32, 10**18, self.owner)
-        old_signature = "buy" + p.CONVERSION_ARGS.replace("bytes,bytes32," + route_type, "uint256[],bool," + route_type)
-        new_signature = "buy" + p.CONVERSION_ARGS
+        old_signature = "buy(bytes32,uint256,address,(uint256,uint256,uint256[],bool," + route_type + "))"
+        new_signature = "buy(bytes32,uint256,address,(uint256,uint256,bytes,bytes32," + route_type + "))"
+        self.assertEqual("buy" + p.CONVERSION_ZAP_ARGS, new_signature)
         cases = (
             (old_signature, (200, 100_000_000, vector, False, routes), 9060),
             (old_signature, (200, 100_000_000, vector, True, []), 868),

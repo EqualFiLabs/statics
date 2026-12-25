@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
+set +x
 set -Eeuo pipefail
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export STATICS_REHEARSAL_ARTIFACT_ROOT=${STATICS_REHEARSAL_ARTIFACT_ROOT:-"$SCRIPT_DIR/../../artifacts/phase-two-rehearsal/production-preflight"}
 export STATICS_REHEARSAL_RPC_URL=${STATICS_REHEARSAL_RPC_URL:-http://127.0.0.1:18546}
 source "$SCRIPT_DIR/../phase-one-rehearsal/lib/common.sh"
 require_commands anvil cast forge jq git tmux python3
+[[ -n "${ROBINHOOD_MAINNET:-}" ]] || fail "export ROBINHOOD_MAINNET before starting the preflight"
 for input in STATICS_PHASE_TWO_RELEASE_DIR STATICS_PHASE_TWO_PRODUCTION_CANDIDATE \
     STATICS_PHASE_TWO_SAFE_JSON STATICS_PHASE_TWO_SMOKE_JSON; do
     [[ -n "${!input:-}" ]] || fail "missing required production preflight input: $input"
@@ -19,6 +21,16 @@ if changed:
 PYTHON
 unset STATICS_REHEARSAL_FORK_BLOCK STATICS_REHEARSAL_FORK_HASH
 "$REHEARSAL_DIR/start-fork.sh"
+cleanup_failed_preflight() {
+    local status=$?
+    if [[ "$status" != 0 ]]; then
+        "$REHEARSAL_DIR/stop-fork.sh" || true
+    fi
+}
+trap cleanup_failed_preflight EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+unset ROBINHOOD_MAINNET
 load_current_run
 export RUN_DIR RPC_URL HEAD_COMMIT FORK_BLOCK FORK_BLOCK_HASH
 export STATICS_PHASE_TWO_PREFLIGHT_HELPER="$RUN_DIR/helper.json"

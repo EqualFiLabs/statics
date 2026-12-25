@@ -4,6 +4,8 @@ from pathlib import Path
 import re
 from urllib.request import Request, urlopen
 
+from rehearsal_rpc import upstream_url
+
 ROOT = Path(__file__).resolve().parents[3]
 CHAIN_ID = 4663
 BLOCK_ENV = "STATICS_REHEARSAL_FORK_BLOCK"
@@ -24,10 +26,8 @@ CANDIDATE_ROLES = {
     "initializer": "StaticsPublicHookReleaseInit",
     **CONVERSION_ROLES,
 }
-CONVERSION_ZAP_ARGS = (
-    "(bytes32,uint256,address,"
-    "(uint256,uint256,bytes,bytes32,(address[],(address,address,uint24,int24,address)[],bytes[])[]))"
-)
+CONVERSION_REQUEST = "(uint256,uint256,bytes,bytes32,(address[],(address,address,uint24,int24,address)[],bytes[])[])"
+CONVERSION_ZAP_ARGS = "(bytes32,uint256,address," + CONVERSION_REQUEST + ")"
 CONVERSION_SIGNATURES = (
     "basketConversionConfiguration()",
     "basketConversionMarket(bytes32)",
@@ -58,14 +58,12 @@ def fork_pin(environment):
 
 def capture_pin(environment):
     """Resolve latest once. A replay must supply both a block number and its hash."""
-    endpoint = environment.get("ROBINHOOD_MAINNET")
-    if not endpoint:
-        raise ValueError("load the canonical private RPC environment before running Phase 2")
+    endpoint = upstream_url(environment)
 
     def rpc(method, params):
-        request = Request(endpoint, json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)).encode(),
-                          {"Content-Type": "application/json"})
         try:
+            request = Request(endpoint, json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)).encode(),
+                              {"Content-Type": "application/json"})
             with urlopen(request, timeout=60) as stream:
                 result = json.load(stream)
         except Exception:
