@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.33;
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {BasketConversionForkBase} from "../helpers/BasketConversionForkBase.sol";
 import {IDiamondLoupe} from "../../src/interfaces/IDiamondLoupe.sol";
 import {IStaticsBasketToken} from "../../src/interfaces/IStaticsBasketToken.sol";
@@ -25,6 +26,7 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
     uint16 private constant BASKET_FEE_STAKER_SHARE_BPS = 7_500;
+    address private constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
     string internal output;
 
     function setUp() public override {
@@ -60,7 +62,7 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
         _trade(e.f, true, 100 ether, false, false);
         (,,, uint40 maturity) = IStaticsBasketToken(e.f.token).rewardLedger().walletEligibility(alice);
         vm.warp(maturity);
-        basketAdmin.setBasketMintRedemptionStakerShareBps(e.f.basketId, BASKET_FEE_STAKER_SHARE_BPS);
+        _setPrimaryFeeShare(e.f.basketId, BASKET_FEE_STAKER_SHARE_BPS);
         if (deep) _trade(e.f, true, 10 ether, false, false);
         uint256 snap = vm.snapshotState();
         int256 q = _trade(e.f, true, 10 ether, false, false);
@@ -120,7 +122,7 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
 
     function _exportGauge(Fixture memory f, PoolKey memory market) private returns (uint256 position) {
         vm.startPrank(alice);
-        position = IStaticsPosition(address(diamond)).createPosition(alice);
+        position = IStaticsPosition(address(diamond)).createPosition{value: positionCreationFee}(alice);
         IERC20(f.token).approve(address(diamond), type(uint256).max);
         IERC20(USDG).approve(address(diamond), type(uint256).max);
         uint256 basketBudget = IStaticsBasketToken(f.token).spendableBalanceOf(alice);
@@ -162,7 +164,7 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
         address[] memory assets = baskets.basket(e.f.basketId).assets;
         uint256[] memory proceeds = baskets.quoteRedeem(e.f.basketId, 2 ether);
         vm.startPrank(alice);
-        baskets.redeem(e.f.basketId, 2 ether, alice, proceeds);
+        baskets.redeem(e.f.basketId, 2 ether, alice, LibPackedAmounts.pack(proceeds));
         for (uint256 i; i < assets.length; ++i) {
             uint256 funding = proceeds[i] / 2;
             IERC20(assets[i]).approve(address(diamond), funding);
@@ -202,7 +204,10 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
         vm.serializeString(k, "mode", e.mode);
         vm.serializeString(k, "walletProfile", e.walletProfile);
         if (bytes(e.walletProfile).length != 0) _serializeRoundTrip(k, e);
-        vm.serializeString(k, "commit", vm.envOr("STATICS_CONVERSION_CANDIDATE", string("development")));
+        vm.serializeString(k, "commit", vm.envString("STATICS_CONVERSION_COMMIT"));
+        vm.serializeAddress(k, "owner", safe);
+        vm.serializeUint(k, "postCutBlock", postCutBlock);
+        vm.serializeBytes32(k, "postCutBlockHash", postCutBlockHash);
         vm.serializeBytes(k, "hookRuntime", address(conversionHook).code);
         vm.serializeBytes(k, "zapRuntime", address(conversionZap).code);
         vm.serializeBytes(k, "routerRuntime", address(conversionRouter).code);
@@ -231,8 +236,8 @@ contract BasketConversionExecutionFixtureTest is BasketConversionForkBase {
         vm.serializeAddress(k, "marketRouter", address(marketRouter));
         vm.serializeAddress(k, "zap", address(conversionZap));
         vm.serializeAddress(k, "hook", address(conversionHook));
-        vm.serializeAddress(k, "deployer", address(this));
-        vm.serializeBytes32(k, "hookSalt", conversionSalt);
+        vm.serializeAddress(k, "deployer", CREATE2_DEPLOYER);
+        vm.serializeBytes32(k, "hookSalt", vm.envBytes32("STATICS_CONVERSION_HOOK_SALT"));
         vm.serializeUint(k, "basketId", e.f.basketId);
         vm.serializeUint(k, "basketFeeStakerShareBps", BASKET_FEE_STAKER_SHARE_BPS);
         vm.serializeUint(k, "gaugePosition", e.gaugePosition);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {Test} from "forge-std/Test.sol";
@@ -546,7 +547,7 @@ contract GenesisPositionIntegrationTest is StaticsTestBase {
         uint256[] memory mintInputs = baskets.quoteMint(basketId, 5 ether);
         _fundAndApprove(alice, mintInputs[0], mintInputs[1]);
         vm.startPrank(alice);
-        baskets.mint(basketId, 5 ether, alice, mintInputs);
+        baskets.mint(basketId, 5 ether, alice, LibPackedAmounts.pack(mintInputs));
         (uint256 loanId,) = lending.borrow(basketId, 5 ether, alice);
         vm.stopPrank();
 

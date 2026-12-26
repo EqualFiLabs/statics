@@ -1,15 +1,13 @@
-import importlib.util
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location("chain_gas_policy", Path(__file__).resolve().parents[2] /
-    "scripts/phase-one-rehearsal/helpers/chain_gas_policy.py")
-g = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(g)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/phase-one-rehearsal/helpers"))
+import chain_gas_policy as g
 
 
 class ChainGasPolicyTest(unittest.TestCase):

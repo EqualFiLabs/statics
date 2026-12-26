@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {FlashConversionProbe} from "./FlashConversionProbe.sol";
 import {BasketConversionForkBase} from "../helpers/BasketConversionForkBase.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -20,6 +21,7 @@ import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.
 import {IStaticsRangeGauge} from "../../src/interfaces/IStaticsRangeGauge.sol";
 import {IStaticsPosition} from "../../src/interfaces/IStaticsPosition.sol";
 import {StaticsLiquidityManager} from "../../src/liquidity/StaticsLiquidityManager.sol";
+import {StaticsBasketConversionHook} from "../../src/liquidity/StaticsBasketConversionHook.sol";
 import {StaticsFlashArbitrageReceiver} from "../../src/periphery/StaticsFlashArbitrageReceiver.sol";
 import {LendingFacet} from "../../src/facets/LendingFacet.sol";
 import {BasketConversionRequest} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
@@ -54,7 +56,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         s.f = _fixture(2);
         _trade(s.f, true, 1000 ether, false, false);
         vm.prank(alice);
-        s.position = IStaticsPosition(address(diamond)).createPosition(alice);
+        s.position = IStaticsPosition(address(diamond)).createPosition{value: positionCreationFee}(alice);
         vm.warp(block.timestamp + 25 hours);
         address[] memory aa = baskets.basket(s.f.basketId).assets;
         IStaticsBorrowLiquidity.LiquidityParams[] memory p = new IStaticsBorrowLiquidity.LiquidityParams[](2);
@@ -158,7 +160,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         IStaticsLending.LoanView memory loan = lending.loan(s.loanId);
         // Tokens are acquired via real conversion/redemption; no constituent deal for debt settlement.
         vm.prank(alice);
-        baskets.redeem(s.f.basketId, 30 ether, payer, new uint256[](2));
+        baskets.redeem(s.f.basketId, 30 ether, payer, LibPackedAmounts.zeros(2));
         vm.startPrank(payer);
         for (uint256 i; i < loan.assets.length; ++i) {
             IERC20(loan.assets[i]).approve(address(diamond), loan.principals[i]);
@@ -202,16 +204,16 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         IERC721(address(diamond)).transferFrom(alice, bob, s.position);
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(LendingFacet.UnauthorizedBorrower.selector, s.loanId, bob));
-        lending.extend(s.loanId, new uint256[](2));
+        lending.extend(s.loanId, LibPackedAmounts.zeros(2));
         vm.prank(alice);
-        baskets.redeem(s.f.basketId, 1 ether, alice, new uint256[](2));
+        baskets.redeem(s.f.basketId, 1 ether, alice, LibPackedAmounts.zeros(2));
         (address[] memory aa, uint256[] memory fees) = lending.quoteExtension(s.loanId);
         uint256 oldMaturity = lending.loan(s.loanId).maturity;
         vm.startPrank(alice);
         for (uint256 i; i < aa.length; ++i) {
             IERC20(aa[i]).approve(address(diamond), fees[i]);
         }
-        lending.extend(s.loanId, fees);
+        lending.extend(s.loanId, LibPackedAmounts.pack(fees));
         vm.stopPrank();
         assertGt(lending.loan(s.loanId).maturity, oldMaturity);
         vm.warp(lending.quoteRecovery(s.loanId).recoverableAt + 1);
@@ -290,6 +292,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         Fixture memory f = _fixture(2);
         _trade(f, true, 100 ether, false, false);
         IStaticsBasketImpairment impaired = IStaticsBasketImpairment(address(diamond));
+        vm.prank(safe);
         impaired.markBasketAssetImpaired(f.basketId, AAPL);
         bytes32 beforeState = _rollbackHash(f);
         vm.prank(alice);
@@ -303,7 +306,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         uint256 apple = IERC20(AAPL).balanceOf(alice);
         uint256 meta = IERC20(META).balanceOf(alice);
         vm.prank(alice);
-        uint256[] memory paid = impaired.redeemImpaired(f.basketId, 1 ether, alice, new uint256[](2));
+        uint256[] memory paid = impaired.redeemImpaired(f.basketId, 1 ether, alice, LibPackedAmounts.zeros(2));
         assertEq(paid[0], 0);
         assertGt(paid[1], 0);
         assertEq(IERC20(AAPL).balanceOf(alice), apple);
@@ -363,7 +366,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         vm.prank(alice);
         IERC20(AAPL).transfer(bob, 0.001 ether);
         vm.startPrank(bob);
-        position = IStaticsPosition(address(diamond)).createPosition(bob);
+        position = IStaticsPosition(address(diamond)).createPosition{value: positionCreationFee}(bob);
         IERC20(s.f.token).approve(address(diamond), 0.001 ether);
         IERC20(AAPL).approve(address(diamond), 0.001 ether);
         gauge.provideLiquidity(
@@ -404,7 +407,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         vm.prank(alice);
         IERC20(AAPL).transfer(bob, 0.001 ether);
         vm.startPrank(bob);
-        position = IStaticsPosition(address(diamond)).createPosition(bob);
+        position = IStaticsPosition(address(diamond)).createPosition{value: positionCreationFee}(bob);
         IERC20(s.f.token).approve(address(diamond), 0.001 ether);
         IERC20(AAPL).approve(address(diamond), 0.001 ether);
         IERC721(posm).approve(manager, nfts[0]);
@@ -508,7 +511,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         returns (uint256 position)
     {
         vm.startPrank(owner);
-        position = IStaticsPosition(address(diamond)).createPosition(owner);
+        position = IStaticsPosition(address(diamond)).createPosition{value: positionCreationFee}(owner);
         IERC20(f.token).approve(address(diamond), type(uint256).max);
         IERC20(USDG).approve(address(diamond), type(uint256).max);
         PoolKey memory k = _marketKey(pool);
@@ -532,31 +535,44 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         for (uint256 i; i < f.routes.length; ++i) {
             assertEq(f.routes[i].pools.length, 1);
         }
-        _assertUsdGWalletRoundTrips(f);
+        _assertUsdGWalletRoundTrips(f, false);
+    }
+
+    function testUsdGCommittedPresetWalletRoundTripWithSixteenConstituents() public {
+        Fixture memory f = _fixture(16);
+        vm.expectRevert(StaticsBasketConversionHook.OnlyOwner.selector);
+        vm.prank(alice);
+        conversionHook.setPreset(f.poolId, true, f.routes);
+
+        vm.prank(safe);
+        conversionHook.setPreset(f.poolId, true, f.routes);
+        vm.prank(safe);
+        conversionHook.setPreset(f.poolId, false, f.routes);
+        _assertUsdGWalletRoundTrips(f, true);
     }
 
     function testUsdGWalletRoundTripWithZeroHopConstituent() public {
         Fixture memory f = _fixture(4);
         assertEq(f.routes[3].currencies[0], USDG);
         assertEq(f.routes[3].pools.length, 0);
-        _assertUsdGWalletRoundTrips(f);
+        _assertUsdGWalletRoundTrips(f, false);
     }
 
-    function _assertUsdGWalletRoundTrips(Fixture memory f) private {
+    function _assertUsdGWalletRoundTrips(Fixture memory f, bool usePreset) private {
         uint256 snapshot = vm.snapshotState();
-        _assertUsdGWalletRoundTrip(f, false);
+        _assertUsdGWalletRoundTrip(f, false, usePreset);
         assertTrue(vm.revertToState(snapshot));
-        _assertUsdGWalletRoundTrip(f, true);
+        _assertUsdGWalletRoundTrip(f, true, usePreset);
     }
 
-    function _assertUsdGWalletRoundTrip(Fixture memory f, bool throughRouter) private {
+    function _assertUsdGWalletRoundTrip(Fixture memory f, bool throughRouter, bool usePreset) private {
         uint256 startQuote = IERC20(USDG).balanceOf(alice);
         assertEq(IERC721(address(diamond)).balanceOf(alice), 0);
         assertEq(IERC20(f.token).balanceOf(alice), 0);
 
         for (uint256 i; i < 2; ++i) {
             uint256 beforeQuote = IERC20(USDG).balanceOf(alice);
-            uint256 paid = _executeUsdGWalletLeg(f, true, throughRouter, 1 ether);
+            uint256 paid = _executeUsdGWalletLeg(f, true, throughRouter, usePreset, 1 ether);
             assertGt(paid, 0);
             assertEq(IERC20(USDG).balanceOf(alice), beforeQuote - paid);
             assertEq(IERC20(f.token).balanceOf(alice), (i + 1) * 1 ether);
@@ -564,7 +580,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         }
 
         uint256 beforeSale = IERC20(USDG).balanceOf(alice);
-        uint256 proceeds = _executeUsdGWalletLeg(f, false, throughRouter, 2 ether);
+        uint256 proceeds = _executeUsdGWalletLeg(f, false, throughRouter, usePreset, 2 ether);
         assertGt(proceeds, 0);
         assertLt(proceeds, startQuote - beforeSale);
         assertEq(IERC20(USDG).balanceOf(alice), beforeSale + proceeds);
@@ -573,18 +589,14 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         _assertBacking(f);
     }
 
-    function _executeUsdGWalletLeg(Fixture memory f, bool buying, bool throughRouter, uint256 shares)
+    function _executeUsdGWalletLeg(Fixture memory f, bool buying, bool throughRouter, bool usePreset, uint256 shares)
         private
         returns (uint256)
     {
         uint256 maximumQuote = 100e6;
-        BasketConversionRequest memory request = _request(f, buying, false);
+        BasketConversionRequest memory request = _request(f, buying, usePreset);
         request.limit = buying ? maximumQuote : 1;
-        if (buying) {
-            for (uint256 i; i < request.routeLimits.length; ++i) {
-                request.routeLimits[i] = maximumQuote;
-            }
-        }
+        if (buying) request.routeLimits = _uniformRouteLimits(f.routes.length, maximumQuote);
 
         if (!throughRouter) {
             vm.prank(alice);
@@ -607,7 +619,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         Fixture memory f = _fixture(2);
         _matureHolderForPrimaryFees(f);
         uint16 share = 7_500;
-        basketAdmin.setBasketMintRedemptionStakerShareBps(f.basketId, share);
+        _setPrimaryFeeShare(f.basketId, share);
         address[] memory assets = baskets.basket(f.basketId).assets;
         uint256[] memory required = baskets.quoteMint(f.basketId, 10 ether);
         uint256[] memory treasuryBefore = new uint256[](assets.length);
@@ -665,7 +677,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         amounts[0] = 0.5 ether;
         amounts[1] = 0.5 ether;
         vm.prank(alice);
-        baskets.redeem(f.basketId, 1 ether, alice, new uint256[](2));
+        baskets.redeem(f.basketId, 1 ether, alice, LibPackedAmounts.zeros(2));
         vm.startPrank(alice);
         IERC20(AAPL).approve(address(receiver), type(uint256).max);
         IERC20(META).approve(address(receiver), type(uint256).max);
@@ -690,7 +702,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         vm.prank(alice);
         conversionZap.buy(s.f.poolId, 1 ether, address(probe), _request(s.f, true, false));
         vm.prank(alice);
-        baskets.redeem(s.f.basketId, 10 ether, address(probe), new uint256[](2));
+        baskets.redeem(s.f.basketId, 10 ether, address(probe), LibPackedAmounts.zeros(2));
         uint256 minimum = IERC20(AAPL).balanceOf(address(diamond));
         uint256 other = IERC20(META).balanceOf(address(diamond));
         if (other < minimum) minimum = other;
@@ -712,7 +724,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         idle = bound(idle, 0, 48 hours);
         Fixture memory f = _fixture(2);
         _matureHolderForPrimaryFees(f);
-        basketAdmin.setBasketMintRedemptionStakerShareBps(f.basketId, 7_500);
+        _setPrimaryFeeShare(f.basketId, 7_500);
         vm.warp(block.timestamp + idle);
         uint256 baseline = vm.snapshotState();
         for (uint256 direction; direction < 2; ++direction) {

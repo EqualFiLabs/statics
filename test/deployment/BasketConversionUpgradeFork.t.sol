@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {PublicHookUpgradeForkBase, PublicHookCandidateDeployer} from "../helpers/PublicHookUpgradeForkBase.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IStaticsPositionFees} from "../../src/interfaces/IStaticsPosition.sol";
@@ -268,8 +269,10 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
             abi.encodeCall(IStaticsBasketAdmin.setBasketDistributor, (basketId, address(zap), true))
         );
 
-        bytes memory mintCall =
-            abi.encodeCall(IStaticsBasket.mint, (basketId, 1000 ether, alice, baskets.quoteMint(basketId, 1000 ether)));
+        bytes memory mintCall = abi.encodeCall(
+            IStaticsBasket.mint,
+            (basketId, 1000 ether, alice, LibPackedAmounts.pack(baskets.quoteMint(basketId, 1000 ether)))
+        );
         _walletCall("seed-basket-backing", DIAMOND, mintCall);
         _walletCall("wallet-approve", token, abi.encodeCall(IERC20.approve, (address(zap), type(uint256).max)));
         _walletCall("wallet-approve", token, abi.encodeCall(IERC20.approve, (DIAMOND, type(uint256).max)));
@@ -354,10 +357,10 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
     function _request(bool buying) private view returns (BasketConversionRequest memory r) {
         r.deadline = block.timestamp + 30 days;
         r.limit = buying ? 10_000e6 : 0;
-        r.routeLimits = new uint256[](2);
+        uint256[] memory limits = new uint256[](2);
         r.routes = new BasketConversionRoute[](2);
         for (uint256 i; i < 2; ++i) {
-            r.routeLimits[i] = r.limit;
+            limits[i] = r.limit;
             r.routes[i].currencies = new address[](2);
             r.routes[i].currencies[0] = USDG;
             r.routes[i].currencies[1] = i == 0 ? AAPL : META;
@@ -365,6 +368,7 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
             r.routes[i].hookData = new bytes[](1);
             r.routes[i].pools[0] = i == 0 ? generalKey : _key(META, USDG, address(0), 3000, 60);
         }
+        r.routeLimits = LibPackedAmounts.pack(limits);
     }
 
     function _step(PoolKey memory key, address input, int256 amount, bytes memory data)

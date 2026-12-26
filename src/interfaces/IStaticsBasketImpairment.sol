@@ -22,7 +22,8 @@ interface IStaticsBasketImpairment {
     function markBasketAssetImpaired(uint256 basketId, address asset) external;
     function isBasketAssetImpaired(uint256 basketId, address asset) external view returns (bool);
     /// @dev Impaired entries must have zero minimum output; their backing is permanently forfeited.
-    function redeemImpaired(uint256 basketId, uint256 shares, address receiver, uint256[] calldata minAmountsOut)
+    /// @param packedMinAmountsOut Minimums in basket order, using the same encoding as IStaticsBasket.redeem.
+    function redeemImpaired(uint256 basketId, uint256 shares, address receiver, bytes calldata packedMinAmountsOut)
         external
         returns (uint256[] memory amountsOut);
     function quoteRedeemImpaired(uint256 basketId, uint256 shares) external view returns (uint256[] memory amountsOut);
