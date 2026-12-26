@@ -297,6 +297,7 @@ def main():
     print("Passed", args.only or "all required checks", flush=True)
 
 
+REACH_QUERY_MODELS = {"accrual", "claims"}
 MODEL_RULES = {
     "history": {
         "empty", "claimsCovered", "indexToAggregate", "fund", "checkpoint", "claim", "takeDust",
@@ -328,6 +329,26 @@ MODEL_RULES = {
         "custodyFund", "custodyClaim", "custodyRouteDust", "custodyWithdrawFee", "custodyDonate",
         "custodySharedReservation",
     },
+    "accrual": {
+        "accrualProductOrder", "accrualProductAdditivity", "accrualWideComparison", "accrualWideBounds",
+        "accrualCapacityExact", "accrualCapacityRejectsFirstOverflow", "accrualNormalizeIndexDelta",
+        "accrualCapacityAfterRollover", "accrualSplitFunding", "accrualRingCoversIdle", "accrualRingLiveSlotsDistinct",
+        "accrualRingReusePreservesCheckpoint", "accrualWeightedAgeBelowDelay", "accrualTopupStaysInFutureRing",
+        "accrualRingScanPrefix", "accrualRollPartitionsWithoutFunding", "accrualEffectiveWalletFold",
+        "accrualMixedDebitAfterSync", "accrualCreditRebucketsPending", "accrualNoopLeavesDeferredMaturity",
+        "accrualLazyEqualsEagerScaled", "accrualLazyEqualsEagerCredit", "accrualReserveStartsEmpty",
+        "accrualReserveFund", "accrualReserveCheckpoint", "accrualReserveDenominatorChange", "accrualReserveClose",
+        "accrualReserveRestart", "accrualReservePayout", "accrualReserveRouteDust", "accrualFractionRequiresLivePeriod",
+        "accrualClosedFractionCannotResurrect", "accrualSaturationPreservesExitAndClaim",
+    },
+    "claims": {
+        "claimNewMaturityPreservesEntitlement", "claimCachedMaturityPreservesEntitlement",
+        "claimUnselectedPositionFrame", "claimSelectedClearsWholeCreditOnly", "claimRepeatAfterShareReceipt",
+        "claimRollDustAndReservationFrame", "claimBatchOpeningCreditMatchesEntitlement",
+        "claimBatchVisitPreservesBeneficiaryFrame", "claimBatchOptOutKeepsCredit", "claimBatchPrefixPayoutConservation",
+        "claimBatchSuccessfulEndpointRoutesDust", "claimEmptyBatchRoutesOnlyDust",
+        "claimBatchLateFailureRollsBackPrefix", "claimBatchRetryMatchesSuccessfulFold",
+    },
 }
 
 
@@ -338,16 +359,28 @@ def check_inventory(actual, expected, label):
              "duplicate entries", len(actual) - len(measured)))
 
 
-def check_model(query, expected):
+def check_model(query, expected, *, independent_reach=False):
     rules = json.loads((query / "rules.json").read_text())
+    require(isinstance(rules, list) and all(
+        isinstance(rule, dict) and set(rule) == {"rule", "reach", "negated"} and isinstance(rule["rule"], str)
+        for rule in rules
+    ), "Malformed model rules")
     check_inventory([rule["rule"] for rule in rules], expected, "Model rules")
     check_inventory([path.stem for path in query.glob("*.smt2")], expected, "Model queries")
     check_inventory([path.stem for path in query.glob("*.witness")], expected, "Model witnesses")
+    reach = query / "reach"
+    if independent_reach:
+        check_inventory([path.stem for path in reach.glob("*.smt2")], expected, "Model reach queries")
     require(not list(query.glob("*.failure")), "Model counterexample")
     for rule in rules:
         name = rule["rule"]
-        require(rule["reach"] == "sat" and rule["negated"] == "unsat"
-                and (query / (name + ".witness")).read_text().strip(), name)
+        witness = (query / (name + ".witness")).read_text().strip()
+        require(rule["reach"] == "sat" and rule["negated"] == "unsat" and witness, name)
+        if independent_reach:
+            require(witness.startswith("[") and witness.endswith("]") and witness[1:-1].strip(),
+                    (name, "Malformed model reach witness"))
+            with (reach / (name + ".smt2")).open() as script:
+                require(script.readline().rstrip("\n") == f"; reach {name}", (name, "Model reach query identity"))
     return rules
 
 
@@ -358,11 +391,16 @@ def model(out, env):
         d.mkdir(parents=True)
         query = d / "queries"
         run(d, "z3", [sys.executable, KIT / (label + ".py")], dict(env, RESULT_DIR=str(query)))
-        results[label] = check_model(query, expected)
+        independent_reach = label in REACH_QUERY_MODELS
+        results[label] = check_model(query, expected, independent_reach=independent_reach)
         for rule in results[label]:
             name = rule["rule"]
             answer = run(d, name, ["cvc5", "--lang", "smt2", "--tlimit=10000", query / (name + ".smt2")], env, 20)
             require(answer.strip() == "unsat", name)
+            if independent_reach:
+                reach_query = query / "reach" / (name + ".smt2")
+                reach = run(d, "reach-" + name, ["cvc5", "--lang", "smt2", "--tlimit=10000", reach_query], env, 20)
+                require(reach.strip() == "sat", (name, "Model reach result"))
         if label == "masks":
             coverage = json.loads((query / "coverage.json").read_text())
             require(coverage == {"validFullWidthMasks": 131071}, "Full-width mask coverage")
@@ -497,6 +535,44 @@ CREDIT_TRANSITIONS = {
 }
 CREDIT_WITNESSES = {
     ".tooling/proof/CreditBackingFV.t.sol:CreditBackingFV": set().union(*CREDIT_TRANSITIONS.values()),
+}
+
+
+REWARD_FLOWS = {
+    "test/liquidity/AccrualFlowFV.t.sol:AccrualFlowFV": cases("""
+        test_EagerAndDeferredActivationAcrossIdleAndSlotReuse test_MovesWholeCarryToTreasuryOnDenominatorChanges
+        test_ClosedPeriodDustAndRestartDoNotReviveFractions test_SaturationAfterPendingActivationPreservesClaimsAndExit
+    """),
+    "test/liquidity/ClaimHistoryFlowFV.t.sol:ClaimHistoryFlowFV": cases("""
+        test_MaskedClaimCarriesFractionsAtConfiguredPositions test_BeneficiaryBatchLimitLateFailureAndRetry
+    """),
+}
+
+REWARD_TRANSITIONS = {
+    "AccrualFV": {
+        "check_CapacityAfterPendingActivation(bool)": cases("""
+            testReachabilityIndexCapacityAfterActivation testReachabilityIndexedAmountCapacityAfterActivation
+        """),
+        "check_SplitFundingInSamePeriod(bool)": cases("""
+            testReachabilitySplitFundingSmallThenLarge testReachabilitySplitFundingLargeThenSmall
+        """),
+        "check_DeferredActivationAfterIdleAndReuse(bool)": cases("""
+            testReachabilityDeferredActivationAfterPendingDebit testReachabilityDeferredActivationAfterMixedDebit
+        """),
+        "check_ClosedPeriodFractionsStayDiscarded()": cases("testReachabilityClosedPeriodFractionsStayDiscarded"),
+    },
+    "ClaimHistoryFV": {
+        "check_MaskedClaimAfterMaturity(bool)": cases("""
+            test_MaskedClaimRollsMaturity test_MaskedClaimUsesRecordedMaturity
+        """),
+        "check_BeneficiaryBatchRollback(bool)": cases("""
+            test_BeneficiaryBatchRollbackForward test_BeneficiaryBatchRollbackReverse
+        """),
+    },
+}
+REWARD_WITNESSES = {
+    f".tooling/proof/{contract}.t.sol:{contract}": set().union(*checks.values())
+    for contract, checks in REWARD_TRANSITIONS.items()
 }
 
 
@@ -722,11 +798,12 @@ def flows(out, env):
     check_fuzz_runs(compact, [name for names in COMPACT_FLOWS.values()
                              for name in names if name.startswith("testFuzz")], 1024)
     forge_named(d, "credit-flows", CREDIT_FLOWS, forge, default)
+    forge_named(d, "reward-flows", REWARD_FLOWS, forge, default)
 
     rows = {}
     companions = ("StaticsBasketToken StaticsBasketRewardLedger ProtocolPoolMaintenanceFacet "
                   "StaticsBasketHook PositionManager Permit2 BilateralFV FullExitFV WalletHistoryFV").split()
-    flow_contracts = [suite.rsplit(":", 1)[1] for suite in COMPACT_FLOWS | CREDIT_FLOWS]
+    flow_contracts = [suite.rsplit(":", 1)[1] for suite in COMPACT_FLOWS | CREDIT_FLOWS | REWARD_FLOWS]
     for name in (*companions, *COMPACT_ABI, *flow_contracts):
         obj = artifact(d / "out", name, rows)
         if name in COMPACT_ABI:
@@ -751,6 +828,16 @@ def verify_manager(log, pm, rows):
             and runtime[i:i+32] != template[i:i+32], "PoolManager runtime mismatch")
     record(rows, "PoolManager.runtime", data)
 
+
+REWARD_SYMBOLIC = {
+    "AccrualFV": {
+        "check_CapacityAfterPendingActivation(bool)": 2,
+        "check_SplitFundingInSamePeriod(bool)": 2,
+        "check_DeferredActivationAfterIdleAndReuse(bool)": 2,
+        "check_ClosedPeriodFractionsStayDiscarded()": 1,
+    },
+    "ClaimHistoryFV": {"check_MaskedClaimAfterMaturity(bool)": 2, "check_BeneficiaryBatchRollback(bool)": 2},
+}
 
 SYMBOLIC = {
     "MathFV": {"check_age(uint16)": 2, "check_hourCeiling(uint32)": 1, "check_rayCarry(uint128,uint16)": 2},
@@ -781,6 +868,7 @@ SYMBOLIC = {
     "PresetResolutionFV": {"check_DirectionalPresetPreservesIndependentLimits(bool,uint8)": 2},
     "MaskFV": {"check_selected(uint32)": 7, "check_invalid(uint32)": 2},
     "CreditBackingFV": {name: len(witnesses) for name, witnesses in CREDIT_TRANSITIONS.items()},
+    **REWARD_SYMBOLIC,
 }
 
 DIAGNOSTIC_SYMBOLIC = {
@@ -800,23 +888,42 @@ DIAGNOSTIC_SYMBOLIC = {
 }
 
 
+def check_reward_transition_witnesses(transitions, expected):
+    check_inventory(list(transitions), expected, "Reward transition contracts")
+    for contract, checks in transitions.items():
+        check_inventory(list(checks), expected[contract], contract)
+        witnesses = [witness for names in checks.values() for witness in names]
+        require(len(set(witnesses)) == len(witnesses), (contract, "Repeated concrete witness"))
+        for signature, names in checks.items():
+            require(len(names) == expected[contract][signature] > 0, (contract, signature, "Witness count"))
+
+
 def check_symbolic(contract, data, expected, *, diagnostic=False):
-    suite = ".tooling/proof/" + contract + ".t.sol:" + contract
-    require(data["exitcode"] == 0 and set(data["test_results"]) == {suite}, contract)
-    tests = data["test_results"][suite]
+    suite = f".tooling/proof/{contract}.t.sol:{contract}"
+    require(isinstance(data, dict), contract)
+    results = data.get("test_results")
+    require(type(data.get("exitcode")) is int and data["exitcode"] == 0
+            and isinstance(results, dict) and set(results) == {suite}, contract)
+    tests = results[suite]
+    require(isinstance(tests, list) and all(isinstance(test, dict) and isinstance(test.get("name"), str)
+                                           for test in tests), (contract, "Malformed symbolic tests"))
     names = [test["name"] for test in tests]
     check_inventory(names, expected, contract)
     for test in tests:
         name = test["name"]
-        total, successful, blocked = test["num_paths"]
-        require(test["exitcode"] == test["num_models"] == test["num_bounded_loops"] == blocked == 0
-                and total >= successful > 0, name)
+        paths = test.get("num_paths")
+        require(isinstance(paths, list) and len(paths) == 3 and all(type(value) is int for value in paths),
+                (name, "Malformed path counts"))
+        total, successful, blocked = paths
+        statuses = (test.get("exitcode"), test.get("num_models"), test.get("num_bounded_loops"), blocked)
+        require(all(type(value) is int and value == 0 for value in statuses) and total >= successful > 0, name)
         if not diagnostic:
             require(successful == expected[name], (name, successful, expected[name]))
     return names
 
 
 def evm(out, env, only):
+    check_reward_transition_witnesses(REWARD_TRANSITIONS, REWARD_SYMBOLIC)
     pm = flows(out, env)
     d = isolate(out, "symbolic")
     src = ".tooling/proof"
@@ -830,13 +937,14 @@ def evm(out, env, only):
     foundry_config(d, env)
     concrete = dict(env, FOUNDRY_CODE_SIZE_LIMIT="250000")
     tests = ["forge", "test", "--threads", "2", "-vv"]
-    specialized_suites = COMPACT_WITNESSES | CREDIT_WITNESSES | CUSTODY_MATRIX
+    specialized_suites = COMPACT_WITNESSES | CREDIT_WITNESSES | REWARD_WITNESSES | CUSTODY_MATRIX
     excluded = "^(?:" + "|".join(sorted(suite.rsplit(":", 1)[1] for suite in specialized_suites)) + ")$"
     witnesses = run(d, "witness", tests + ["--no-match-contract", excluded], concrete)
     check_forge_inventory(witnesses, WALLET_WITNESSES)
     _, compact_witnesses = forge_named(d, "compact-witnesses", COMPACT_WITNESSES, tests, concrete)
     check_coverage(compact_witnesses[".tooling/proof/PackedFV.t.sol:PackedFV"], PACKED_COVERAGE)
     forge_named(d, "credit-witnesses", CREDIT_WITNESSES, tests, concrete)
+    forge_named(d, "reward-witnesses", REWARD_WITNESSES, tests, concrete)
     matrix = run(d, "matrix", tests + ["--match-contract", "^MatrixFV$", "--match-test", "^test_pair"], concrete)
     check_forge_inventory(matrix, CUSTODY_MATRIX)
     check_forge_sections(matrix, "MatrixFV")
@@ -867,9 +975,15 @@ def evm(out, env, only):
         "compactWitnesses": COMPACT_WITNESSES,
         "creditFlows": CREDIT_FLOWS,
         "creditWitnesses": CREDIT_WITNESSES,
+        "rewardFlows": REWARD_FLOWS,
+        "rewardWitnesses": REWARD_WITNESSES,
     }
     return {
         "halmos": results,
+        "rewardTransitionWitnesses": {
+            contract: {check: sorted(witnesses) for check, witnesses in checks.items()}
+            for contract, checks in REWARD_TRANSITIONS.items() if contract in results
+        },
         "foundry": {**{label: sum(map(len, suites.values())) for label, suites in inventories.items()},
                     **PACKED_COVERAGE},
         "foundryInventories": {

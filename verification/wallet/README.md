@@ -1,7 +1,8 @@
 # Native BasketToken wallet and compact transaction verification
 
 The suite covers wallet accounting, credit locks, backing and custody, packed
-settlement and conversion bounds, and bitmap reward claims. Invoke it
+settlement and conversion bounds, reward accrual and period closure, and bitmap
+and batch reward claims. Invoke it
 separately from the existing Genesis and Phase 1 CI jobs. Local development
 runs use a dedicated Linux verification machine. Independent CI runners are
 also permitted.
@@ -108,11 +109,12 @@ A failed run can leave useful logs but never qualifies as a complete pass.
 | Stage | Required evidence |
 | --- | --- |
 | Local Certora | 22 rules across ten specifications. The ledger spec checks dust separation, funding accounting and isolation of earned amounts on claim. A separate bounded claim rule checks isolation of stored unpaid credit. Assertions, positive witnesses and basic non-vacuity checks must all resolve. |
-| Mathematical models | 41 reward history, 113 packed-format, 7 bitmap and 28 credit, backing and custody obligations. Each requires a satisfiable witness and an unsatisfiable negation in Z3, followed by independent cvc5 validation of the negation. The bitmap model also enumerates the 131,071 valid masks at 17 reward positions. |
-| Halmos | 38 bounded checks, including 10 compact checks for encoding, settlement, preset resolution and bitmap claims, and three credit and backing checks. The collection harness also executes the pinned PoolManager bytecode. Its runtime may differ from the compiler artifact only at the declared immutable slot. |
+| Mathematical models | 41 reward history, 113 packed-format, 7 bitmap, 28 credit, backing and custody, 33 accrual and 14 claim composition obligations. Each requires a satisfiable witness and an unsatisfiable negation in Z3, followed by independent cvc5 validation of the negation. Accrual and claim composition also replay each positive premise in cvc5 with the named scalar assignments from the Z3 witness. The bitmap model also enumerates the 131,071 valid masks at 17 reward positions. |
+| Halmos | 44 bounded checks, including 10 compact checks, three credit and backing checks, four accrual checks and two claim composition checks. The collection harness also executes the pinned PoolManager bytecode. Its runtime may differ from the compiler artifact only at the declared immutable slot. |
 | Foundry wallet suite | 28 existing integration tests, 20 wallet flow tests, 45 concrete witnesses and 64 custody matrix tests covering 65,536 ordered deposit pairs. The flow suite includes 16 bilateral matrix sections covering 128 fixed seed cases. It also runs two 1,024-case fuzz campaigns and a 256-run invariant campaign at depth 50 with zero reverts. |
 | Foundry compact suite | 46 existing regression tests, including unrestricted and restricted production arbitrage, six new composed flows and 16 additional concrete witnesses. The production codec suite checks two independent-reference vectors for each of the 512 supported count and width combinations, all 16 zero-vector counts, 1,520 malformed payloads across the shape matrix and separate header and count boundaries. The compact regressions use 64 cases per fuzz test. The batch history uses 1,024. |
 | Foundry credit and backing suite | Five concrete witnesses for the bounded credit checks and two Diamond flows for the close orders with healthy and impaired redemption. |
+| Foundry reward history suite | Eleven concrete witnesses for the bounded accrual and claim checks and six composed Diamond flow tests. |
 
 - Solidity uses Cancun, 200 optimizer runs and IPFS metadata with CBOR.
   Statics uses solc 0.8.33. Dependency compilation follows the repository's
@@ -195,12 +197,45 @@ A failed run can leave useful logs but never qualifies as a complete pass.
   supported bits. Foundry tests the highest position at the 16-constituent
   boundary and a failed late transfer. The batch history compares against
   sequential claims through warm-up, funding and full exit.
+- The accrual model projects one basket and one reward asset over arbitrary
+  wallet weights and cohort fold steps. It relates the 512-bit funding
+  comparison to index and indexed-amount capacity, normalizes carry after due
+  activation, and proves split funding with a constant denominator inside one
+  period. The 25-slot hourly ring model tracks maturity and slot reuse for
+  monotonic, representable times and authentic token balance notifications.
+  The lazy and eager partition rules assume no intervening funding. Reserve
+  induction assumes checked custody mutations for exact transfers and tracks
+  unpaid whole credits, assigned dust and unassigned indexed value across
+  denominator changes, saturation, closure and restart.
+- The bounded accrual fixture executes the production share token and ledger
+  with two holders and one constituent. Fixed sequences exercise both capacity
+  limits at the boundary, two funding splits, eagerly settled and deferred
+  activation after idle, pending-only and mixed debits, ring slot reuse, and
+  fraction loss when a period closes. The Diamond flows use two constituents
+  with exact ERC-20 transfers, zero primary fees and no liquidity seed. They
+  reconcile funding, principal redemptions, holder payouts, treasury routing
+  and treasury withdrawals against each custody balance.
+- The claim model projects a position at any supported width from 2 through 17
+  including the share token. It compares whole and fractional entitlement
+  across lazy activation and recorded maturities, and checks one batch fold
+  step for lengths 0 through 20 with duplicates and opted-out wallets. It
+  assumes a fixed claim timestamp and index, representable integers, compatible
+  transfers on commit, and EVM atomic rollback on failure. The bounded claim
+  fixture fixes three reward positions and a five-entry recipient list, with
+  two maturity states and both orders for a late payout failure. The Diamond
+  flows cover one and 16 constituents, reordered assets, and batch lengths 0,
+  20 and 21, with failed payout, rollback and retry.
 - The replay pins each required Foundry suite and test signature, the CVL
-  identities and positive expressions, the model witness names and the
-  required count of successful Halmos paths per check. It also verifies codec
-  counts, matrix partitions and named fuzz and invariant campaigns. It records
-  the accepted Foundry inventories in `passed.json`, validates the compiled
-  facet and adapter ABIs and records metadata-bearing bytecode hashes.
+  identities and positive expressions, the model witness names, the identity
+  of each accrual and claim reach query, and the required count of successful
+  Halmos paths per check. Each reach query retains the full positive premise and
+  binds only named scalar constants from the Z3 model. The negation runs over
+  the original rule guard. Each successful branch of a new transition has a
+  distinct named concrete witness. The replay also verifies codec counts, matrix
+  partitions and named fuzz and invariant campaigns. It records the accepted
+  Foundry inventories and reward transition witness mapping in `passed.json`,
+  validates the compiled facet and adapter ABIs, and records metadata-bearing
+  bytecode hashes.
 
 ### Optional diagnostics
 
@@ -210,10 +245,10 @@ leaves the diagnostic incomplete.
 
 | Mode | Queries | Scope |
 | --- | ---: | --- |
-| `claim` | 1 | Simultaneous claim and isolation over wider wallet state. |
-| `partitions` | 3 | Zero, current and accruing claim partitions. |
-| `math` | 3 | Backing round trip, fee remainder and split funding over wider operands. |
-| `custody` | 8 | Wider-amount exit, shared-asset payout, opt-out, duplicate payouts, share-token rewards and primary/v4 fee settlement. |
+| `claim` | 1 | Simultaneous claim and isolation over wider wallet state. Required claim rules check a positional projection and selected EVM histories. |
+| `partitions` | 3 | Zero, current and accruing claim partitions. Required histories check deferred and recorded maturity for fixed inputs. |
+| `math` | 3 | Backing round trip, fee remainder and split funding over wider operands. The required split-funding checks stay within one constant-eligibility period. |
+| `custody` | 8 | Wider-amount exit, shared-asset payout, opt-out, duplicate payouts, share-token rewards and primary/v4 fee settlement. The required histories add selected funding and payout reconciliation and batch rollback at fixed amounts. |
 
 The evidence applies to the listed model assumptions, executable scenarios
 and symbolic bounds. Deployment and live-network behavior are outside this
