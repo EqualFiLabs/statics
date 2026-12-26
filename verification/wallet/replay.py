@@ -297,7 +297,7 @@ def main():
     print("Passed", args.only or "all required checks", flush=True)
 
 
-REACH_QUERY_MODELS = {"accrual", "claims"}
+REACH_QUERY_MODELS = {"accrual", "claims", "isolation"}
 MODEL_RULES = {
     "history": {
         "empty", "claimsCovered", "indexToAggregate", "fund", "checkpoint", "claim", "takeDust",
@@ -349,6 +349,18 @@ MODEL_RULES = {
         "claimBatchSuccessfulEndpointRoutesDust", "claimEmptyBatchRoutesOnlyDust",
         "claimBatchLateFailureRollsBackPrefix", "claimBatchRetryMatchesSuccessfulFold",
     },
+    "isolation": (
+        {f"isolation{transition}{basket}"
+         for transition in ("Mint", "Borrow", "Extend", "Repay", "Recover", "Redeem", "Fund", "Claim", "RouteDust")
+         for basket in ("First", "Second")} |
+        {
+            "isolationInitialize", "isolationAdvanceTime", "isolationDonate", "isolationFundedTreasuryWithdrawal",
+            "isolationRejectBackingOverspend", "isolationRejectRewardsOverspend", "isolationRejectFeesOverspend",
+            "isolationRepayFirstThenRecoverSecond", "isolationRecoverSecondThenRepayFirst",
+            "isolationRepaySecondThenRecoverFirst", "isolationRecoverFirstThenRepaySecond",
+            "isolationTerminalRedemptionDustAndWithdrawal",
+        }
+    ),
 }
 
 
@@ -408,8 +420,8 @@ def model(out, env):
     return results
 
 
-def artifact(out, name, rows):
-    folder = name + (".t.sol" if name.endswith("FV") else ".sol")
+def artifact(out, name, rows, *, source=None):
+    folder = source or name + (".t.sol" if name.endswith("FV") else ".sol")
     obj = json.loads((out / folder / (name + ".json")).read_text())
     require(obj["metadata"]["settings"]["metadata"]["bytecodeHash"] == "ipfs", name)
     for kind in ("bytecode", "deployedBytecode"):
@@ -546,6 +558,9 @@ REWARD_FLOWS = {
     "test/liquidity/ClaimHistoryFlowFV.t.sol:ClaimHistoryFlowFV": cases("""
         test_MaskedClaimCarriesFractionsAtConfiguredPositions test_BeneficiaryBatchLimitLateFailureAndRetry
     """),
+    "test/liquidity/IsolationFlowFV.t.sol:IsolationFlowFV": cases("""
+        test_RepayThenRecoverAcrossBaskets test_RecoverThenRepayAcrossBaskets
+    """),
 }
 
 REWARD_TRANSITIONS = {
@@ -568,6 +583,12 @@ REWARD_TRANSITIONS = {
         "check_BeneficiaryBatchRollback(bool)": cases("""
             test_BeneficiaryBatchRollbackForward test_BeneficiaryBatchRollbackReverse
         """),
+    },
+    "IsolationFV": {
+        "check_CloseAndExitOrder(bool)": cases("""
+            testReachabilityRepayExitThenRecoverExit testReachabilityRecoverExitThenRepayExit
+        """),
+        "check_LateRedemptionRollback()": cases("testReachabilityLateRedemptionRollbackAndRetry"),
     },
 }
 REWARD_WITNESSES = {
@@ -802,7 +823,8 @@ def flows(out, env):
 
     rows = {}
     companions = ("StaticsBasketToken StaticsBasketRewardLedger ProtocolPoolMaintenanceFacet "
-                  "StaticsBasketHook PositionManager Permit2 BilateralFV FullExitFV WalletHistoryFV").split()
+                  "StaticsBasketHook GlobalRewardsFacet PositionManager Permit2 BilateralFV FullExitFV "
+                  "WalletHistoryFV").split()
     flow_contracts = [suite.rsplit(":", 1)[1] for suite in COMPACT_FLOWS | CREDIT_FLOWS | REWARD_FLOWS]
     for name in (*companions, *COMPACT_ABI, *flow_contracts):
         obj = artifact(d / "out", name, rows)
@@ -837,6 +859,7 @@ REWARD_SYMBOLIC = {
         "check_ClosedPeriodFractionsStayDiscarded()": 1,
     },
     "ClaimHistoryFV": {"check_MaskedClaimAfterMaturity(bool)": 2, "check_BeneficiaryBatchRollback(bool)": 2},
+    "IsolationFV": {"check_CloseAndExitOrder(bool)": 2, "check_LateRedemptionRollback()": 1},
 }
 
 SYMBOLIC = {
@@ -964,6 +987,8 @@ def evm(out, env, only):
         artifact(d / "out", contract, rows)
         if contract == "ActualManagerFV":
             verify_manager(log, pm, rows)
+        if contract == "IsolationFV":
+            artifact(d / "out", "IsolationFVHost", rows, source="IsolationFV.t.sol")
     (d / "bytecodes.json").write_text(json.dumps(rows, indent=2))
     inventories = {
         "baseline": BASELINE_REGRESSIONS,

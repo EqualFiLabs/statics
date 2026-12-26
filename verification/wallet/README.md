@@ -1,9 +1,9 @@
 # Native BasketToken wallet and compact transaction verification
 
 The suite covers wallet accounting, credit locks, backing and custody, packed
-settlement and conversion bounds, reward accrual and period closure, and bitmap
-and batch reward claims. Invoke it
-separately from the existing Genesis and Phase 1 CI jobs. Local development
+settlement and conversion bounds, reward accrual and period closure, bitmap
+and batch reward claims, and isolation between baskets sharing a constituent.
+Invoke it separately from the existing Genesis and Phase 1 CI jobs. Local development
 runs use a dedicated Linux verification machine. Independent CI runners are
 also permitted.
 
@@ -109,12 +109,12 @@ A failed run can leave useful logs but never qualifies as a complete pass.
 | Stage | Required evidence |
 | --- | --- |
 | Local Certora | 22 rules across ten specifications. The ledger spec checks dust separation, funding accounting and isolation of earned amounts on claim. A separate bounded claim rule checks isolation of stored unpaid credit. Assertions, positive witnesses and basic non-vacuity checks must all resolve. |
-| Mathematical models | 41 reward history, 113 packed-format, 7 bitmap, 28 credit, backing and custody, 33 accrual and 14 claim composition obligations. Each requires a satisfiable witness and an unsatisfiable negation in Z3, followed by independent cvc5 validation of the negation. Accrual and claim composition also replay each positive premise in cvc5 with the named scalar assignments from the Z3 witness. The bitmap model also enumerates the 131,071 valid masks at 17 reward positions. |
-| Halmos | 44 bounded checks, including 10 compact checks, three credit and backing checks, four accrual checks and two claim composition checks. The collection harness also executes the pinned PoolManager bytecode. Its runtime may differ from the compiler artifact only at the declared immutable slot. |
+| Mathematical models | 41 reward history, 113 packed-format, 7 bitmap, 28 credit, backing and custody, 33 accrual, 14 claim composition and 30 cross-basket isolation obligations. Each requires a satisfiable witness and an unsatisfiable negation in Z3, followed by independent cvc5 validation of the negation. Accrual, claim composition and cross-basket isolation also replay each positive premise in cvc5 with the named scalar assignments from the Z3 witness. The bitmap model also enumerates the 131,071 valid masks at 17 reward positions. |
+| Halmos | 46 bounded checks, including 10 compact checks, three credit and backing checks, four accrual checks, two claim composition checks and two cross-basket isolation checks. The collection harness also executes the pinned PoolManager bytecode. Its runtime may differ from the compiler artifact only at the declared immutable slot. |
 | Foundry wallet suite | 28 existing integration tests, 20 wallet flow tests, 45 concrete witnesses and 64 custody matrix tests covering 65,536 ordered deposit pairs. The flow suite includes 16 bilateral matrix sections covering 128 fixed seed cases. It also runs two 1,024-case fuzz campaigns and a 256-run invariant campaign at depth 50 with zero reverts. |
 | Foundry compact suite | 46 existing regression tests, including unrestricted and restricted production arbitrage, six new composed flows and 16 additional concrete witnesses. The production codec suite checks two independent-reference vectors for each of the 512 supported count and width combinations, all 16 zero-vector counts, 1,520 malformed payloads across the shape matrix and separate header and count boundaries. The compact regressions use 64 cases per fuzz test. The batch history uses 1,024. |
 | Foundry credit and backing suite | Five concrete witnesses for the bounded credit checks and two Diamond flows for the close orders with healthy and impaired redemption. |
-| Foundry reward history suite | Eleven concrete witnesses for the bounded accrual and claim checks and six composed Diamond flow tests. |
+| Foundry reward history suite | Fourteen concrete witnesses for the bounded accrual, claim and isolation checks and eight composed Diamond flow tests. |
 
 - Solidity uses Cancun, 200 optimizer runs and IPFS metadata with CBOR.
   Statics uses solc 0.8.33. Dependency compilation follows the repository's
@@ -225,10 +225,43 @@ A failed run can leave useful logs but never qualifies as a complete pass.
   two maturity states and both orders for a late payout failure. The Diamond
   flows cover one and 16 constituents, reordered assets, and batch lengths 0,
   20 and 21, with failed payout, rollback and retry.
+- The isolation model relates two basket ledgers to custody of one shared
+  constituent. Each basket has one independently owned wallet and at most one
+  live loan. Its fixed positive bundle scales the ceiling backing and floor
+  debt calculations. The model tracks booked and projected eligibility,
+  normalized earned credit, and the basket's reward and backing reservations.
+  The two baskets share the physical balance and fee reserve. Other
+  reservations and unallocated surplus can be nonzero. The hypotheses require
+  healthy backing, distinct custody keys, representable arithmetic, valid
+  configured terms, exact non-reentrant transfers and atomic transactions.
+  Minting starts a fresh pending cohort. Redemptions carry no fee and treasury
+  withdrawals use existing funding. The 30 obligations include both close
+  orders with either basket assigned the repayment, a time step that matures
+  one basket while the other remains pending, rejection of overspending in
+  each reserve class, and a terminal witness with six units funded, five
+  claimable and one unit of dust. The model projects a single currency and
+  does not establish bytecode refinement or deployment reachability.
+- The bounded isolation fixture installs two healthy two-constituent baskets
+  in the same custody host. The baskets have different owners, a separate
+  keeper and treasury, and exact-transfer ERC-20s with one shared constituent.
+  Initial mature shares are 96 and 144, with pending top-ups of 13 and 17 and
+  live debt of 20 and 35 shares. The Boolean close-order check exercises third-party
+  repayment on one basket and permissionless recovery on the other. It fully
+  redeems the first closed basket, routes positive dust, pays both constituent
+  rewards and distributes funded treasury fees while the sibling loan remains
+  live. A separate check fails the second redemption leg and retries while both
+  loans remain live. The checks compare local backing, locks, eligibility,
+  earned credit and reserves against prestate while accounting for global
+  physical and reserved balances, including unallocated donations. The two
+  close orders and rollback with retry have three named concrete witnesses.
+  Two additional Diamond flows put the shared constituent at different
+  positions across the baskets and use staggered maturity and a batch claim
+  with a repeated beneficiary. They execute both close orders, failed late
+  redemption with retry, terminal claims, and treasury settlement.
 - The replay pins each required Foundry suite and test signature, the CVL
   identities and positive expressions, the model witness names, the identity
-  of each accrual and claim reach query, and the required count of successful
-  Halmos paths per check. Each reach query retains the full positive premise and
+  of each accrual, claim and isolation reach query, and the required count of
+  successful Halmos paths per check. Each reach query retains the full positive premise and
   binds only named scalar constants from the Z3 model. The negation runs over
   the original rule guard. Each successful branch of a new transition has a
   distinct named concrete witness. The replay also verifies codec counts, matrix

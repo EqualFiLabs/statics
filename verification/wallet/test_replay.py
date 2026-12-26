@@ -223,6 +223,7 @@ class Acceptance(unittest.TestCase):
                     others,
                     others + [row | {"name": "check_Unrelated(bool)"}],
                     others + [row | {"num_paths": [count, count - 1, 0]}],
+                    others + [row | {"num_paths": [count + 1, count + 1, 0]}],
                     others + [row | {"num_paths": [count, count, 1]}],
                     others + [row | {"num_paths": [count, str(count), 0]}],
                     others + [row | {"num_paths": [count, count]}],
@@ -235,7 +236,10 @@ class Acceptance(unittest.TestCase):
         for inventory in (replay.REWARD_FLOWS, replay.REWARD_WITNESSES):
             log = passing_forge_log(inventory)
             replay.check_forge_inventory(log, inventory)
-            for names in inventory.values():
+            for suite, names in inventory.items():
+                wrong_path = f"other/{suite}"
+                with self.subTest(suite=suite), self.assertRaises(RuntimeError):
+                    replay.check_forge_inventory(log.replace(suite, wrong_path, 1), inventory)
                 for name in names:
                     line = f"[PASS] {name} (gas: 100)"
                     for replacement in (
@@ -245,7 +249,7 @@ class Acceptance(unittest.TestCase):
                             replay.check_forge_inventory(log.replace(line, replacement), inventory)
 
     def test_reward_models_require_the_named_rules_and_witness_files(self):
-        for family in ("accrual", "claims"):
+        for family in sorted(replay.REACH_QUERY_MODELS):
             expected = replay.MODEL_RULES[family]
             rules = [dict(rule=name, reach="sat", negated="unsat") for name in sorted(expected)]
             with tempfile.TemporaryDirectory() as temporary:
@@ -261,6 +265,7 @@ class Acceptance(unittest.TestCase):
                     rules[1:],
                     rules[1:] + [rules[0] | {"rule": "unrelated"}],
                     rules[1:] + [rules[0] | {"reach": "unknown"}],
+                    rules[1:] + [rules[0] | {"reach": "unsat", "negated": "sat"}],
                     rules[1:] + [{"rule": rules[0]["rule"]}],
                 ):
                     report.write_text(json.dumps(altered))
@@ -288,32 +293,68 @@ class Acceptance(unittest.TestCase):
                 second.write_text(original)
                 with self.assertRaises(RuntimeError):
                     check()
+                wrong_path = first.rename(first.parent / "unrelated.smt2")
+                with self.assertRaises(RuntimeError):
+                    check()
+                wrong_path.rename(first)
                 first.write_text(original)
                 second.write_text(other)
                 self.assertEqual(check(), rules)
 
-    def test_reward_models_require_independent_cvc5_sat_reach_result(self):
+    def test_reward_models_require_independent_cvc5_sat_and_unsat_results(self):
         rule = dict(rule="sample", reach="sat", negated="unsat")
-        for reach_answer in ("sat\n", "unsat\n", "unknown\n", "sat\nunknown\n"):
-            with self.subTest(answer=reach_answer), tempfile.TemporaryDirectory() as temporary:
-                calls = []
+        answers = (
+            ("unsat", "sat"),
+            ("unsat", "unsat"),
+            ("unsat", "unknown"),
+            ("unsat", "sat\nunknown"),
+            ("sat", "sat"),
+            ("unknown", "sat"),
+        )
+        for family in ("accrual", "claims", "isolation"):
+            for primary, reach in answers:
+                with self.subTest(family=family, primary=primary, reach=reach), tempfile.TemporaryDirectory() as temporary:
+                    calls = []
 
-                def tool(directory, label, arguments, env, timeout=600):
-                    if label == "z3":
-                        query = Path(env["RESULT_DIR"])
-                        write_model_results(query, [rule], independent_reach=True)
-                        return ""
-                    self.assertEqual(arguments[:3], ["cvc5", "--lang", "smt2"])
-                    calls.append(arguments[-1].relative_to(directory).as_posix())
-                    return reach_answer if label.startswith("reach-") else "unsat\n"
+                    def tool(directory, label, arguments, env, timeout=600):
+                        if label == "z3":
+                            self.assertEqual(arguments[-1].name, f"{family}.py")
+                            write_model_results(Path(env["RESULT_DIR"]), [rule], independent_reach=True)
+                            return ""
+                        self.assertEqual(arguments[:3], ["cvc5", "--lang", "smt2"])
+                        calls.append(arguments[-1].relative_to(directory).as_posix())
+                        return reach if label.startswith("reach-") else primary
 
-                with patch.object(replay, "MODEL_RULES", {"accrual": {"sample"}}), patch.object(replay, "run", tool):
-                    if reach_answer == "sat\n":
-                        self.assertEqual(replay.model(Path(temporary), {}), {"accrual": [rule]})
-                    else:
-                        with self.assertRaises(RuntimeError):
-                            replay.model(Path(temporary), {})
-                self.assertEqual(calls, ["queries/sample.smt2", "queries/reach/sample.smt2"])
+                    with patch.object(replay, "MODEL_RULES", {family: {"sample"}}), patch.object(replay, "run", tool):
+                        if primary == "unsat" and reach == "sat":
+                            self.assertEqual(replay.model(Path(temporary), {}), {family: [rule]})
+                        else:
+                            with self.assertRaises(RuntimeError):
+                                replay.model(Path(temporary), {})
+                    expected = ["queries/sample.smt2"]
+                    if primary == "unsat":
+                        expected.append("queries/reach/sample.smt2")
+                    self.assertEqual(calls, expected)
+
+    def test_cross_basket_gate_requires_both_flow_orders_and_rollback_transition(self):
+        flow_suite = "test/liquidity/IsolationFlowFV.t.sol:IsolationFlowFV"
+        flow_orders = {"test_RepayThenRecoverAcrossBaskets()", "test_RecoverThenRepayAcrossBaskets()"}
+        self.assertEqual(replay.REWARD_FLOWS[flow_suite], flow_orders)
+        flows = passing_forge_log(replay.REWARD_FLOWS)
+        line = "[PASS] test_RepayThenRecoverAcrossBaskets() (gas: 100)"
+        for replacement in ("", "[PASS] test_RepayThenRecoverOnlyOneBasket() (gas: 100)"):
+            with self.subTest(flow=replacement), self.assertRaises(RuntimeError):
+                replay.check_forge_inventory(flows.replace(line, replacement), replay.REWARD_FLOWS)
+
+        proof_suite = ".tooling/proof/IsolationFV.t.sol:IsolationFV"
+        counts = {"check_CloseAndExitOrder(bool)": 2, "check_LateRedemptionRollback()": 1}
+        self.assertEqual(replay.SYMBOLIC["IsolationFV"], counts)
+        rows = [dict(name=name, exitcode=0, num_models=0, num_bounded_loops=0, num_paths=[count, count, 0])
+                for name, count in counts.items()]
+        for replacement in ([], [rows[1] | {"name": "check_RedemptionWithoutRollback()"}]):
+            report = dict(exitcode=0, test_results={proof_suite: rows[:1] + replacement})
+            with self.subTest(rollback=replacement), self.assertRaises(RuntimeError):
+                replay.check_symbolic("IsolationFV", report, replay.SYMBOLIC["IsolationFV"])
 
     def test_optional_diagnostics_stay_outside_required_symbolic_inventory(self):
         optional = 0
@@ -383,12 +424,14 @@ class Acceptance(unittest.TestCase):
 
     def test_required_inventories_keep_all_groups(self):
         self.assertEqual({key: len(rules) for key, rules in replay.MODEL_RULES.items()},
-                         {"history": 41, "encoding": 113, "masks": 7, "credit": 28, "accrual": 33, "claims": 14})
+                         {"history": 41, "encoding": 113, "masks": 7, "credit": 28, "accrual": 33, "claims": 14,
+                          "isolation": 30})
+        self.assertEqual(replay.REACH_QUERY_MODELS, {"accrual", "claims", "isolation"})
         self.assertLessEqual({"creditBackingRepayThenRecover", "creditBackingRecoverThenRepay"},
                              replay.MODEL_RULES["credit"])
-        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 44)
-        self.assertEqual(sum(map(len, replay.REWARD_FLOWS.values())), 6)
-        self.assertEqual(sum(map(len, replay.REWARD_WITNESSES.values())), 11)
+        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 46)
+        self.assertEqual(sum(map(len, replay.REWARD_FLOWS.values())), 8)
+        self.assertEqual(sum(map(len, replay.REWARD_WITNESSES.values())), 14)
         self.assertEqual(sum(map(len, replay.BASELINE_REGRESSIONS.values())), 28)
         self.assertEqual(sum(map(len, replay.WALLET_FLOWS.values())), 20)
         self.assertEqual(sum(map(len, replay.WALLET_WITNESSES.values())), 45)
