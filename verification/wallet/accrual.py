@@ -459,6 +459,7 @@ def reserve_rules(prove):
     def invariant(v):
         return z.And(
             *(value >= 0 for value in vars(v).values()),
+            v.indexed <= v.funded,
             v.funded == v.paid + v.treasury + v.reserve,
             v.reserve == v.unpaid + v.dust + v.indexed - v.assigned,
             (v.indexed - v.assigned) * RAY == v.latent + v.residue + v.discarded,
@@ -471,6 +472,43 @@ def reserve_rules(prove):
 
     def step(name, guard, after, witness):
         prove(name, z.And(invariant(b), guard), invariant(after), witness)
+
+    def witness_book(concrete):
+        return z.And(*(getattr(b, field) == value for field, value in vars(concrete).items()))
+
+    # Fund four units with weights one and two. Settle the larger wallet
+    # before funding again or settling the smaller wallet.
+    small_index, small_carry = divmod(4 * RAY, 3)
+    small_funded = Book(
+        funded=4, paid=0, treasury=0, reserve=4, unpaid=2, dust=0,
+        indexed=4, assigned=2, latent=2 * RAY - small_carry,
+        residue=small_carry, discarded=0, supply=3,
+    )
+    small_fraction = small_index % RAY
+    other_fraction = (2 * small_index) % RAY
+
+    # A separate funding uses weights RAY+1 and RAY+2. The index rises by
+    # one, leaving more than one token unit in the global carry. The first
+    # wallet has settled one whole unit.
+    large_supply = 2 * RAY + 3
+    large_carry = 4 * RAY - large_supply
+    large_funded = replace(
+        small_funded, supply=large_supply, residue=large_carry,
+        unpaid=1, assigned=1, latent=RAY + 3,
+    )
+
+    # In the first history the weight-one wallet also checkpoints. The
+    # other wallet exits, discarding the one-unit scaled carry. The first
+    # wallet then grows to large_supply and four more tokens are funded.
+    # The additional index increment is one.
+    closing = replace(
+        small_funded, funded=8, reserve=8, unpaid=3, indexed=8, assigned=3,
+        supply=large_supply, residue=large_carry, discarded=small_carry,
+        latent=large_supply + small_fraction + other_fraction,
+    )
+    after_close = replace(
+        closing, unpaid=5, dust=3, indexed=0, assigned=0, latent=0, residue=0, discarded=0, supply=0,
+    )
 
     empty = z.And(*(value == 0 for value in vars(b).values()))
     prove("accrualReserveStartsEmpty", empty, invariant(b), empty)
@@ -485,7 +523,7 @@ def reserve_rules(prove):
               weighted >= 0, weighted + residue == amount * RAY + b.residue),
         replace(b, funded=b.funded + amount, reserve=b.reserve + amount,
                 indexed=b.indexed + amount, latent=b.latent + weighted, residue=residue),
-        z.And(b.residue > 0, residue > 0, weighted > 0, amount > 0),
+        z.And(witness_book(small_funded), residue == 2, weighted == 4 * RAY - 1, amount == 4),
     )
 
     wallet_scaled = z.Int("wallet_scaled")
@@ -497,7 +535,7 @@ def reserve_rules(prove):
         z.And(b.supply > 0, wallet_scaled >= 0, wallet_scaled <= b.latent),
         replace(b, assigned=b.assigned + credited, unpaid=b.unpaid + credited,
                 latent=b.latent - wallet_scaled + wallet_scaled % RAY),
-        z.And(wallet_scaled > RAY, wallet_scaled % RAY > 0, b.latent > wallet_scaled),
+        z.And(witness_book(small_funded), wallet_scaled == small_index),
     )
 
     # Snapshotting creates no scaled entitlement for newly activated weight:
@@ -511,8 +549,7 @@ def reserve_rules(prove):
         "accrualReserveDenominatorChange",
         z.And(after_supply > 0, after_supply != b.supply),
         flushed,
-        z.And(b.supply > 0, after_supply > b.supply, b.residue > RAY, b.residue % RAY > 0,
-              b.unpaid > 0, b.latent > 0),
+        z.And(witness_book(large_funded), after_supply == large_supply + 1),
     )
 
     # The supply fold and pending-first debit leave no other live weight on
@@ -556,14 +593,15 @@ def reserve_rules(prove):
             after_last_claim.reserve == b.unpaid - old_credit + closed.dust,
             after_last_claim.unpaid == b.unpaid - old_credit,
         ),
-        z.And(old_credit > 0, b.unpaid > old_credit, selected_whole > 0,
-              selected_fraction > 0, other_fractions > 0, b.residue > RAY, b.discarded > 0),
+        z.And(witness_book(closing), actual_mature == large_supply, other_mature == 0,
+              removed == large_supply, old_credit == 1, selected_whole == 2,
+              selected_fraction == small_fraction + 3, other_fractions == other_fraction),
     )
     step(
         "accrualReserveRestart",
         z.And(b.supply == 0, after_supply > 0),
         replace(b, supply=after_supply),
-        z.And(b.unpaid > 0, b.dust > 0, after_supply > 0),
+        z.And(witness_book(after_close), after_supply == 2),
     )
 
     # Claims and dust routing are the only outflows from this reservation.
@@ -573,13 +611,13 @@ def reserve_rules(prove):
         "accrualReservePayout",
         z.And(due >= 0, due <= b.unpaid),
         replace(b, reserve=b.reserve - due, unpaid=b.unpaid - due, paid=b.paid + due),
-        z.And(b.supply == 0, due > 0, b.dust > 0),
+        z.And(witness_book(after_close), due == 3),
     )
     step(
         "accrualReserveRouteDust",
         b.dust > 0,
         replace(b, treasury=b.treasury + b.dust, reserve=b.reserve - b.dust, dust=0),
-        b.unpaid > 0,
+        witness_book(after_close),
     )
 
     # _unsettled admits saved fractions only from the current period.
@@ -635,6 +673,15 @@ def reserve_rules(prove):
     # Neither last exit nor payment requires another index increment.
     saturated_index = z.Int("saturated_index")
     capacity_limit = (MAX_WORD - saturated_index) * b.supply + b.supply - 1
+    # A previous period reached MAX_WORD - small_index - 1 with supply RAY,
+    # paid all credit, then closed. Repeat the weight-one/weight-two history,
+    # grow the selected wallet to RAY shares, and fund one more token. This
+    # spends the last index unit and leaves five live units in the reserve.
+    old_period_funding = MAX_WORD - small_index - 1
+    saturated = replace(
+        closing, funded=old_period_funding + 5, paid=old_period_funding, reserve=5,
+        indexed=5, supply=RAY, residue=0, latent=RAY + small_fraction + other_fraction,
+    )
     prove(
         "accrualSaturationPreservesExitAndClaim",
         z.And(invariant(b), last_exit, b.supply <= RAY, amount > 0, amount <= MAX_WORD,
@@ -645,8 +692,9 @@ def reserve_rules(prove):
             after_last_claim.reserve == b.unpaid - old_credit + closed.dust,
             after_last_claim.paid == b.paid + selected_due,
         ),
-        z.And(old_credit > 0, selected_whole > 0, b.unpaid > old_credit,
-              b.indexed > b.assigned, other_fractions > 0),
+        z.And(witness_book(saturated), amount == 1, actual_mature == RAY, other_mature == 0,
+              removed == RAY, old_credit == 1, selected_whole == 1,
+              selected_fraction == small_fraction, other_fractions == other_fraction),
     )
 
 
