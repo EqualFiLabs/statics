@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
@@ -78,7 +79,7 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
         uint256[] memory quote = baskets.quoteMint(parent, 4 ether);
         vm.startPrank(alice);
         IERC20(tokens[0]).approve(address(diamond), type(uint256).max);
-        baskets.mint(parent, 4 ether, alice, quote);
+        baskets.mint(parent, 4 ether, alice, LibPackedAmounts.pack(quote));
         IERC20(parentToken).approve(address(v4Router), type(uint256).max);
         vm.stopPrank();
         vm.warp(block.timestamp + 25 hours);
@@ -103,8 +104,8 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
         uint256 beforeChild = IERC20(tokens[0]).balanceOf(alice);
         uint256 beforeParent = IERC20(parentToken).balanceOf(alice);
         vm.startPrank(alice);
-        uint256 childPaid = holderRewards.claimBasketHolderReward(0, tokens[0]);
-        uint256 parentPaid = holderRewards.claimBasketHolderReward(parent, parentToken);
+        uint256 childPaid = holderRewards.claimBasketHolderRewards(0, 1)[0];
+        uint256 parentPaid = holderRewards.claimBasketHolderRewards(parent, 1)[0];
         vm.stopPrank();
         assertApproxEqAbs(childPaid, childFee, 1);
         assertApproxEqAbs(parentPaid, parentFee, 1);
@@ -234,7 +235,7 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
     function _mintTradeShares(uint256 basketId) private {
         uint256[] memory quote = baskets.quoteMint(basketId, 100 ether);
         vm.startPrank(alice);
-        baskets.mint(basketId, 100 ether, alice, quote);
+        baskets.mint(basketId, 100 ether, alice, LibPackedAmounts.pack(quote));
         IERC20(tokens[basketId]).approve(address(v4Router), type(uint256).max);
         vm.stopPrank();
     }
@@ -369,7 +370,7 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
             assertEq(IERC20(tokens[i]).balanceOf(creator) - beforeBalance, pending.creator);
             beforeBalance = IERC20(tokens[i]).balanceOf(alice);
             vm.prank(alice);
-            uint256 paid = holderRewards.claimBasketHolderReward(i, tokens[i]);
+            uint256 paid = holderRewards.claimBasketHolderRewards(i, 1)[0];
             assertApproxEqAbs(paid, pending.basketStaker, 1);
             assertEq(IERC20(tokens[i]).balanceOf(alice) - beforeBalance, paid);
             assertGe(IERC20(tokens[i]).balanceOf(address(diamond)), custody.globalReservedByToken(tokens[i]));

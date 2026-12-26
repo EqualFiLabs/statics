@@ -505,7 +505,7 @@ library StaticsSelectors {
         selectors = new bytes4[](9);
         selectors[0] = IStaticsBasketHolderRewards.fundBasketHolderRewards.selector;
         selectors[1] = IStaticsBasketHolderRewards.basketHolderEarned.selector;
-        selectors[2] = IStaticsBasketHolderRewards.claimBasketHolderReward.selector;
+        selectors[2] = IStaticsBasketHolderRewards.claimBasketHolderRewards.selector;
         selectors[3] = IStaticsBasketHolderRewards.claimBasketHolderRewardFor.selector;
         selectors[4] = IStaticsBasketHolderRewards.claimForMany.selector;
         selectors[5] = IStaticsBasketHolderRewards.basketHolderThirdPartyClaimsAllowed.selector;

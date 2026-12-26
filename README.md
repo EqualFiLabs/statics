@@ -284,30 +284,20 @@ recovery grace period. Both suites use actual Robinhood WETH, USDG, Chainlink
 price feeds, and the Statics sequencer signal, with 24-hour price freshness and
 one-hour sequencer recovery grace. The required Robinhood fork CI job runs both.
 
-#### BasketToken wallet rehearsal
+#### Phase 2 fork rehearsal
 
-From a checkout with submodules initialized, use Foundry (Forge, Cast and
-Anvil) and a Python virtual environment with the following packages. Set
-`ROBINHOOD_MAINNET` to an archive RPC that serves the conversion fork pin.
-The runner requires that pin and enabled Python assertions. It exports fresh
-fixtures from the checkout and submits transactions only to local Anvil.
+Follow the [clean checkout setup and replay instructions](scripts/phase-two-rehearsal/README.md)
+to install the pinned dependencies and supply your Robinhood mainnet RPC through
+`ROBINHOOD_MAINNET`. Run `scripts/phase-two-rehearsal/run-all.sh` from that checkout.
+The runner captures the latest block number and hash once unless you supply a replay pin.
 
-```shell
-python3 -m pip install "eth-abi==5.2.0" "eth-utils==6.0.0" "eth-hash[pycryptodome]" "requests>=2.32,<3"
-python3 scripts/basket-conversion/wallet_rehearsal.py
-```
-
-Select a subset with `--cases edges rounding payouts assets`. The default also
-runs `walk-11480` and `walk-27738`, two 512-step sequences with six wallets,
-16 constituents, basket-share rewards, USDG conversions and overlapping
-loans. Each walk reconciles payouts with token transfers and checks custody
-after all wallet claims and exits. The payout and transfer-behavior cases
-use controlled test assets on separate forks.
-
-Each run creates its own ignored output directory. Inspect the per-case
-summaries and receipts there. The runner writes the final manifest only
-after every selected case passes. To exercise the receipt checks offline,
-run `python3 -m unittest discover -s scripts/basket-conversion -p test_wallet_accounting.py`.
+The runner uses one local Anvil fork of Robinhood mainnet. The existing Safe
+upgrades the deployed Statics Diamond once. The six wallet cases use that upgraded address.
+They include two 512-step sequences with six wallets, 16 constituents,
+basket-share rewards, USDG conversions and overlapping loans. Each walk
+reconciles payouts against token transfers and verifies final custody.
+Case summaries and receipts stay in ignored directories. The release manifest
+requires every wallet case and the conversion, General and Morpho checks.
 
 The historical TPA1 arbitrage replay uses the source-pinned receiver artifact
 in `test/fixtures/tpa1-arbitrage-receiver.json` for its archived Diamond ABI.
@@ -984,6 +974,8 @@ uint256 positionId = globalRewards.createAndStake{value: creationFee}(
 
 **Mint and redeem a static basket**
 
+Use the Solidity encoder for the Diamond’s [packed amount inputs](./docs/integration.md#packed-basket-amounts).
+
 ```solidity
 uint256 shares = 10e18;
 uint256[] memory maximumAmountsIn = basket.quoteMint(basketId, shares);
@@ -992,17 +984,18 @@ for (uint256 i; i < assets.length; ++i) {
     IERC20(assets[i]).approve(staticsDiamond, maximumAmountsIn[i]);
 }
 
-basket.mint(basketId, shares, msg.sender, maximumAmountsIn);
+basket.mint(basketId, shares, msg.sender, LibPackedAmounts.pack(maximumAmountsIn));
 
 uint256[] memory minimumAmountsOut = basket.quoteRedeem(basketId, shares);
-basket.redeem(basketId, shares, msg.sender, minimumAmountsOut);
+basket.redeem(basketId, shares, msg.sender, LibPackedAmounts.pack(minimumAmountsOut));
 ```
 
 **Check and claim wallet holder rewards**
 
 ```solidity
-uint256 earned = holderRewards.basketHolderEarned(basketId, msg.sender, rewardAsset);
-uint256 paid = holderRewards.claimBasketHolderReward(basketId, rewardAsset);
+uint256 earned = holderRewards.basketHolderEarned(basketId, msg.sender, assets[0]);
+uint256[] memory paid = holderRewards.claimBasketHolderRewards(basketId, 0x02);
+uint256 firstConstituentPaid = paid[1];
 ```
 
 **Lock wallet shares and borrow constituents**

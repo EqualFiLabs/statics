@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
@@ -64,9 +65,9 @@ contract BasketImpairmentTest is BasketImpairmentTestBase {
         bytes memory notActive =
             abi.encodeWithSelector(LibBasket.BasketNotActive.selector, pending, IStaticsBasket.BasketStatus.Pending);
         vm.expectRevert(notActive);
-        baskets.mint(pending, 1 ether, alice, quote);
+        baskets.mint(pending, 1 ether, alice, LibPackedAmounts.pack(quote));
         vm.expectRevert(notActive);
-        baskets.redeem(pending, 1 ether, alice, new uint256[](params.assets.length));
+        baskets.redeem(pending, 1 ether, alice, LibPackedAmounts.zeros(params.assets.length));
     }
 
     function testImpairQuarantinedAndExitOnlyBasketsWithoutReactivation() public {
@@ -88,7 +89,7 @@ contract BasketImpairmentTest is BasketImpairmentTestBase {
         baskets.quoteRedeem(id, 1 ether);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(IStaticsBasketImpairment.ImpairedRedemptionRequired.selector, id));
-        baskets.redeem(id, 1 ether, alice, new uint256[](2));
+        baskets.redeem(id, 1 ether, alice, LibPackedAmounts.zeros(2));
     }
 
     function testImpairedRedemptionRequiresMarkedBasket() public {
@@ -96,7 +97,7 @@ contract BasketImpairmentTest is BasketImpairmentTestBase {
         impairment.quoteRedeemImpaired(id, 1 ether);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(IStaticsBasketImpairment.BasketNotImpaired.selector, id));
-        impairment.redeemImpaired(id, 1 ether, alice, new uint256[](2));
+        impairment.redeemImpaired(id, 1 ether, alice, LibPackedAmounts.zeros(2));
     }
 
     function testFrozenAssetDoesNotBlockHealthyExitOrMoveResidual() public {
@@ -112,7 +113,7 @@ contract BasketImpairmentTest is BasketImpairmentTestBase {
         vm.expectEmit(true, true, true, true, address(diamond));
         emit IStaticsBasketImpairment.BasketImpairedRedeemed(id, alice, alice, 10 ether);
         vm.prank(alice);
-        impairment.redeemImpaired(id, 10 ether, alice, quote);
+        impairment.redeemImpaired(id, 10 ether, alice, LibPackedAmounts.pack(quote));
         assertEq(assetA.balanceOf(alice) - beforeHealthy, 20 ether);
         assertEq(IERC20(token).totalSupply(), supply - 10 ether);
         assertEq(IERC20(token).balanceOf(alice), 0);
@@ -127,7 +128,7 @@ contract BasketImpairmentTest is BasketImpairmentTestBase {
         minimums[1] = 1;
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(BasketRedemptionFacet.MinimumOutputNotMet.selector, address(bad), 0, 1));
-        impairment.redeemImpaired(id, 1 ether, alice, minimums);
+        impairment.redeemImpaired(id, 1 ether, alice, LibPackedAmounts.pack(minimums));
         minimums[1] = 0;
         minimums[0] = 2 ether + 1;
         vm.prank(alice);
@@ -136,7 +137,7 @@ contract BasketImpairmentTest is BasketImpairmentTestBase {
                 BasketRedemptionFacet.MinimumOutputNotMet.selector, address(assetA), 2 ether, 2 ether + 1
             )
         );
-        impairment.redeemImpaired(id, 1 ether, alice, minimums);
+        impairment.redeemImpaired(id, 1 ether, alice, LibPackedAmounts.pack(minimums));
         assertEq(IERC20(token).balanceOf(alice), 10 ether);
     }
 
@@ -150,7 +151,7 @@ contract BasketImpairmentTest is BasketImpairmentTestBase {
         assertEq(quote[0], 19.9 ether);
         assertEq(quote[1], 0);
         vm.prank(alice);
-        impairment.redeemImpaired(feeId, 10 ether, alice, quote);
+        impairment.redeemImpaired(feeId, 10 ether, alice, LibPackedAmounts.pack(quote));
         assertEq(baskets.vaultBalance(feeId, address(bad)), residual);
     }
 
@@ -159,7 +160,7 @@ contract BasketImpairmentTest is BasketImpairmentTestBase {
         impairment.markBasketAssetImpaired(id, address(assetA));
         uint256 healthyResidual = baskets.vaultBalance(id, address(assetA));
         vm.prank(alice);
-        impairment.redeemImpaired(id, 10 ether, alice, new uint256[](2));
+        impairment.redeemImpaired(id, 10 ether, alice, LibPackedAmounts.zeros(2));
         assertEq(IERC20(token).balanceOf(alice), 0);
         assertEq(baskets.vaultBalance(id, address(assetA)), healthyResidual);
     }
@@ -171,9 +172,9 @@ contract BasketImpairmentTest is BasketImpairmentTestBase {
         _impair();
         vm.prank(alice);
         vm.expectPartialRevert(StaticsBasketToken.InsufficientSpendableBalance.selector);
-        impairment.redeemImpaired(id, 7 ether, alice, new uint256[](2));
+        impairment.redeemImpaired(id, 7 ether, alice, LibPackedAmounts.zeros(2));
         vm.prank(alice);
-        impairment.redeemImpaired(id, 1 ether, alice, new uint256[](2));
+        impairment.redeemImpaired(id, 1 ether, alice, LibPackedAmounts.zeros(2));
         assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), locked);
     }
 
@@ -182,8 +183,8 @@ contract BasketImpairmentTest is BasketImpairmentTestBase {
         _impair();
         uint256 beforeHealthy = assetA.balanceOf(alice);
         vm.startPrank(alice);
-        impairment.redeemImpaired(id, first, alice, new uint256[](2));
-        impairment.redeemImpaired(id, 10 ether - first, alice, new uint256[](2));
+        impairment.redeemImpaired(id, first, alice, LibPackedAmounts.zeros(2));
+        impairment.redeemImpaired(id, 10 ether - first, alice, LibPackedAmounts.zeros(2));
         vm.stopPrank();
         assertEq(assetA.balanceOf(alice) - beforeHealthy, 20 ether);
         assertEq(

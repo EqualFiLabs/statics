@@ -152,8 +152,8 @@ contract ZapFV is Test {
     function request(uint256 limit) internal view returns (BasketConversionRequest memory r) {
         r.limit = limit;
         r.deadline = 1000 hours;
-        r.routeLimits = new uint256[](1);
-        r.routeLimits[0] = limit;
+        assert(limit <= type(uint8).max);
+        r.routeLimits = abi.encodePacked(bytes1(0x01), uint8(limit));
         r.routes = new BasketConversionRoute[](1);
         r.routes[0].currencies = new address[](1);
         r.routes[0].currencies[0] = address(q);

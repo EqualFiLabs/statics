@@ -4,14 +4,14 @@ import random
 
 import execution as e
 from eth_abi import decode, encode
+from phase_two_pin import CONVERSION_REQUEST
 
-from .model import DAY, ET, MAX, RT, ZT, B, U, WalletModel, cd, selector
+from .model import DAY, ET, MAX, ZT, B, U, WalletModel, cd, selector
 
 
 class Scenarios(WalletModel):
     def exercise(self, seed_value, steps):
         for u in self.wallets:
-            self.rpc("anvil_impersonateAccount", u)
             self.rpc("anvil_setBalance", u, hex(100 * U))
         for u in self.wallets[2:]:
             self.send(
@@ -217,7 +217,6 @@ class Scenarios(WalletModel):
         y, h, c, t = (self.buyer, self.holder, self.core, self.share)
         u = U
         for w in [y, h]:
-            self.rpc("anvil_impersonateAccount", w)
             self.rpc("anvil_setBalance", w, hex(50 * u))
 
         def convert(mode, path, shares, expect="", late=False, expired=False):
@@ -227,8 +226,8 @@ class Scenarios(WalletModel):
             if path == "router":
                 pool, steps, _pre, bounds = decode(ET, bytes.fromhex(raw[10:]))
                 key, params, data = steps[0]
-                req = decode([RT], data)[0]
-                data = encode([RT], [(deadline, *req[1:])])
+                req = decode([CONVERSION_REQUEST], data)[0]
+                data = encode([CONVERSION_REQUEST], [(deadline, *req[1:])])
                 step = (key, (params[0], shares if buy else -shares, params[2]), data)
                 bounds = (
                     1 if late else 10**12,
@@ -246,12 +245,9 @@ class Scenarios(WalletModel):
                     ).hex()
                 )
             before = self.state
-            receipt = self.send(path + "-" + mode, y, self.fixture[path], payload, expect or None)
+            trace = self.send(path + "-" + mode, y, self.fixture[path], payload, expect or None)
             if expect:
                 if late:
-                    trace = self.rpc(
-                        "debug_traceTransaction", receipt["transactionHash"], {"tracer": "callTracer"}
-                    )
                     swaps = [
                         entry
                         for entry in e.trace_calls(trace)
@@ -332,7 +328,6 @@ class Scenarios(WalletModel):
 
     def rounding(self):
         y = self.buyer
-        self.rpc("anvil_impersonateAccount", y)
         self.rpc("anvil_setBalance", y, hex(50 * U))
         self.zap(y, True, 10 * U)
         self.direct(y, False, 3 * U)

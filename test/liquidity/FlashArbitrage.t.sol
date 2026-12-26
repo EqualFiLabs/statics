@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
@@ -255,7 +256,7 @@ contract FlashArbitrageTest is CanonicalPoolTestBase {
         uint256[] memory mintMaximums = baskets.quoteMint(fixture.basketId, donatedBasket);
         _fundAndApprove(alice, mintMaximums[0], mintMaximums[1]);
         vm.prank(alice);
-        baskets.mint(fixture.basketId, donatedBasket, address(receiver), mintMaximums);
+        baskets.mint(fixture.basketId, donatedBasket, address(receiver), LibPackedAmounts.pack(mintMaximums));
 
         vm.prank(alice);
         (, uint256[] memory profits) = receiver.executeBuyAndRedeem(
@@ -719,7 +720,7 @@ contract FlashArbitrageTest is CanonicalPoolTestBase {
             vm.stopPrank();
         }
         vm.prank(alice);
-        baskets.mint(basketId, shares, alice, maximums);
+        baskets.mint(basketId, shares, alice, LibPackedAmounts.pack(maximums));
         vm.prank(alice);
         IERC20(basketToken).approve(address(v4Router), type(uint256).max);
     }

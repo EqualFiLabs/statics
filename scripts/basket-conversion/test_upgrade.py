@@ -1,7 +1,9 @@
 import copy
 import importlib.util
 from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import call, patch
 
 spec = importlib.util.spec_from_file_location("conversion_upgrade", Path(__file__).with_name("upgrade.py"))
 u = importlib.util.module_from_spec(spec)
@@ -30,6 +32,47 @@ class ConversionUpgradeEvidenceTest(unittest.TestCase):
         fixture["generalHook"] = legacy
         with self.assertRaisesRegex(ValueError, "General hook roles drift"):
             u.check_hook_roles(fixture, original)
+
+    def test_staged_replay_uses_exact_historical_tip_and_restores_snapshot(self):
+        endpoint = "http://127.0.0.1:18545"
+        pin = u.json.loads(u.HISTORICAL_PIN.read_text())
+        original = u.json.loads((u.ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
+        general = "0x34" + "00" * 17 + "10ec"
+        fixture = dict(commit="revision", core=original["diamond"], owner=original["owner"], poolManager=u.e.PM,
+                       legacyGeneralHook=original["legacyHook"], generalHook=general, generalHookV2=general,
+                       basketHook="0x56" + "00" * 17 + "1fec", actions=[])
+        post_cut = pin | {"number": hex(int(pin["number"], 16) + 1), "hash": "0x" + "a" * 64}
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(u.os.environ, {"RPC_URL": endpoint}):
+            directory = Path(temporary)
+            (directory / "upgrade-fixture.json").write_text(u.json.dumps(fixture))
+            (directory / "upgrade-state.json").write_text("{}")
+            for header in (post_cut, pin | {"hash": post_cut["hash"]}, pin | {"number": post_cut["number"]}):
+                with patch.object(u.e, "rpc", return_value=header) as rpc, patch.object(u.e, "install") as install:
+                    with self.assertRaisesRegex(ValueError, "unexpected Anvil tip"):
+                        u.run(directory, "revision")
+                    rpc.assert_called_once_with(endpoint, "eth_getBlockByNumber", ["latest", False])
+                    install.assert_not_called()
+            responses = [pin, "0x1234", "0x1", True, "0x1234", pin]
+            with (patch.object(u.e, "rpc", side_effect=responses) as rpc,
+                  patch.object(u.e, "read", return_value=int(fixture["owner"], 16)),
+                  patch.object(u.e, "install") as install,
+                  patch.object(u, "assert_general_integration", side_effect=RuntimeError("fixture applied"))):
+                with self.assertRaisesRegex(RuntimeError, "fixture applied"):
+                    u.run(directory, "revision")
+                install.assert_called_once_with(endpoint, {})
+                self.assertIn(call(endpoint, "evm_revert", ["0x1"]), rpc.call_args_list)
+                self.assertEqual(rpc.call_args, call(endpoint, "eth_getBlockByNumber", ["latest", False]))
+
+            (directory / "historical-fixture.json").write_text(u.json.dumps({"postCutBlock": int(pin["number"], 16)}))
+            candidate_file = directory / "candidate.json"
+            candidate_file.write_text("{}")
+            with (patch.dict(u.os.environ, {"STATICS_CONVERSION_CANDIDATE": str(candidate_file),
+                                          "STATICS_CONVERSION_POSTCUT_HASH": pin["hash"]}),
+                  patch.object(u.e, "rpc") as rpc,
+                  self.assertRaisesRegex(ValueError, "predates the cut")):
+                with u.e.prepared_fixture(directory, "historical", endpoint, pin):
+                    self.fail("post-cut receipts used the historical pre-cut tip")
+            rpc.assert_not_called()
 
     def test_large_fork_runtimes_are_split_below_anvil_request_limit(self):
         actions = [("anvil_setCode", ["0x01", "0x" + "ff" * 550_000]) for _ in range(3)]

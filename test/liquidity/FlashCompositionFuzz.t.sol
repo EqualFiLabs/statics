@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {MockFlashBorrower} from "../mocks/MockFlashBorrower.sol";
@@ -30,13 +31,13 @@ contract FlashCompositionFuzzTest is StaticsTestBase {
         vm.startPrank(alice);
         tokenA.approve(address(diamond), receiverBacking[0]);
         tokenB.approve(address(diamond), receiverBacking[1]);
-        baskets.mint(basketId, shares, address(receiver), receiverBacking);
+        baskets.mint(basketId, shares, address(receiver), LibPackedAmounts.pack(receiverBacking));
         vm.stopPrank();
         // Redemptions round backing down; flash principal deliberately rounds up.
         // Minting to the receiver can make those quotes differ by one base unit.
         uint256[] memory amounts = baskets.quoteRedeem(basketId, shares);
         receiver.setReentryData(
-            abi.encodeCall(IStaticsBasket.redeem, (basketId, shares, address(receiver), new uint256[](2)))
+            abi.encodeCall(IStaticsBasket.redeem, (basketId, shares, address(receiver), LibPackedAmounts.zeros(2)))
         );
         uint256 vaultABefore = baskets.vaultBalance(basketId, address(tokenA));
         uint256 vaultBBefore = baskets.vaultBalance(basketId, address(tokenB));
@@ -84,7 +85,7 @@ contract FlashCompositionFuzzTest is StaticsTestBase {
         vm.startPrank(alice);
         tokenA.approve(address(diamond), initialMaximums[0]);
         tokenB.approve(address(diamond), initialMaximums[1]);
-        baskets.mint(basketId, 10 ether, alice, initialMaximums);
+        baskets.mint(basketId, 10 ether, alice, LibPackedAmounts.pack(initialMaximums));
         vm.stopPrank();
         basketToken = baskets.basket(basketId).token;
     }

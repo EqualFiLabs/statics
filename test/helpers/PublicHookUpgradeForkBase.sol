@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -65,10 +66,10 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
             vm.skip(true);
             return;
         }
-        vm.createSelectFork(vm.envString("ROBINHOOD_MAINNET"), BLOCK);
-        assertEq(block.chainid, 4663);
         fixture = vm.readFile("test/fixtures/immutable-hooks-phase-one.json");
         assertEq(vm.parseJsonUint(fixture, ".block"), BLOCK);
+        uint256 selectedBlock = _selectFork(fixture, BLOCK);
+        assertEq(block.chainid, 4663);
         assertEq(vm.parseJsonAddress(fixture, ".diamond"), DIAMOND);
         owner = IERC173(DIAMOND).owner();
         assertEq(owner, vm.parseJsonAddress(fixture, ".owner"));
@@ -89,12 +90,17 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
         assetB = new MockERC20("Fork B", "FB", 18);
         vm.deal(address(this), 1_000 ether);
         vm.deal(alice, 1_000 ether);
-        assertEq(pools.poolCreationFee(), 0);
+        if (selectedBlock == BLOCK) assertEq(pools.poolCreationFee(), vm.parseJsonUint(fixture, ".poolCreationFee"));
         assertEq(
             address(0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed).codehash,
             bytes32(0xbd8a7ea8cfca7b4e5f5041d7d4b17bc317c5ce42cfbc42066a00cf26b43eb53f)
         );
         // No etching: the actual fork's pinned CreateX deploys restricted tokens.
+    }
+
+    function _selectFork(string memory, uint256 originalBlock) internal virtual returns (uint256) {
+        vm.createSelectFork(vm.envString("ROBINHOOD_MAINNET"), originalBlock);
+        return originalBlock;
     }
 
     function _checkOldTopology() private view {
@@ -461,9 +467,9 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
         _fundAndApprove(alice, 10 ether, 30 ether);
         uint256[] memory amounts = baskets.quoteMint(id, 1 ether);
         vm.prank(alice);
-        baskets.mint(id, 1 ether, alice, amounts);
+        baskets.mint(id, 1 ether, alice, LibPackedAmounts.pack(amounts));
         vm.prank(alice);
-        baskets.redeem(id, 0.1 ether, alice, new uint256[](2));
+        baskets.redeem(id, 0.1 ether, alice, LibPackedAmounts.zeros(2));
         assertGe(IERC20(token).balanceOf(DIAMOND), custody.globalReservedByToken(token));
     }
 
