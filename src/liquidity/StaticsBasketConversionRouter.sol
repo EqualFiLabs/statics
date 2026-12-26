@@ -18,6 +18,7 @@ import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {IStaticsBasket} from "../interfaces/IStaticsBasket.sol";
 import {IStaticsBasketConversion} from "../interfaces/IStaticsBasketConversion.sol";
+import {BasketConversionRequest} from "../interfaces/IStaticsBasketConversionRoutes.sol";
 import {LibBasketConversion} from "../libraries/LibBasketConversion.sol";
 
 struct BasketConversionStep {
@@ -67,8 +68,15 @@ contract StaticsBasketConversionRouter {
                 Currency.unwrap(steps[i].key.currency0) != Currency.unwrap(c.market.key.currency0)
                     || Currency.unwrap(steps[i].key.currency1) != Currency.unwrap(c.market.key.currency1)
             ) revert LibBasketConversion.InvalidConversionRoute();
-            if (PoolId.unwrap(steps[i].key.toId()) == PoolId.unwrap(id)) includesConversion = true;
-            else if (address(steps[i].key.hooks) == hook) revert LibBasketConversion.InvalidConversionRoute();
+            if (PoolId.unwrap(steps[i].key.toId()) == PoolId.unwrap(id)) {
+                // Reject malformed limits before any prefund or earlier route step.
+                LibBasketConversion.validateLimits(
+                    abi.decode(steps[i].data, (BasketConversionRequest)), c.assets.length
+                );
+                includesConversion = true;
+            } else if (address(steps[i].key.hooks) == hook) {
+                revert LibBasketConversion.InvalidConversionRoute();
+            }
         }
         if (!includesConversion) revert LibBasketConversion.InvalidConversionRoute();
         bytes memory data = abi.encode(id, steps, prefund, bounds, msg.sender);

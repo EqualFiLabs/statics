@@ -29,13 +29,13 @@ class ExecutionEvidenceTests(unittest.TestCase):
                         blockFile="block.json", traceFile="trace.json", stateFile="state.json",
                         expectedError="0xaabbccdd", requiredState=["custody", "topology"])
         self.files = dict(
-            receipt=dict(transactionHash=self.tx_hash, to=self.target, status="0x0", logs=[],
+            receipt=dict(transactionHash=self.tx_hash, to=self.target, status="0x0", logs=[], gasUsed="0x5555",
                          blockHash=self.block_hash, blockNumber="0x1", **{"from": self.sender}),
-            transaction=dict(hash=self.tx_hash, to=self.target, input=self.data, blockHash=self.block_hash,
+            transaction=dict(hash=self.tx_hash, to=self.target, input=self.data, value="0x0", blockHash=self.block_hash,
                              blockNumber="0x1", **{"from": self.sender}),
             block=dict(hash=self.block_hash, number="0x1", transactions=[self.tx_hash]),
             trace=dict(type="CALL", to=self.target, input=self.data, error="execution reverted",
-                       output="0xaabbccdd", **{"from": self.sender}),
+                       output="0xaabbccdd", value="0x0", gasUsed="0x5555", **{"from": self.sender}),
             state=dict(before={"custody": {"asset": 17}, "topology": {"owner": "old"}},
                        after={"custody": {"asset": 17}, "topology": {"owner": "old"}}))
         self.requirements = {"late-failure": {key: self.row[key] for key in
@@ -74,6 +74,7 @@ class ExecutionEvidenceTests(unittest.TestCase):
         mutations = [("receipt", "status", None), ("receipt", "transactionHash", "other"),
                      ("transaction", "blockNumber", "0x2"), ("transaction", "input", "0xdeadbeef"),
                      ("transaction", "to", self.sender), ("block", "transactions", []),
+                     ("trace", "gasUsed", "0x5554"), ("trace", "value", "0x1"),
                      ("trace", "input", "0xdeadbeef"), ("trace", "output", "0xffffaabbccdd"),
                      ("trace", "error", None), ("receipt", "logs", [{"address": self.target}]),
                      ("state", "after", {"custody": {"asset": 18}, "topology": {"owner": "old"}})]

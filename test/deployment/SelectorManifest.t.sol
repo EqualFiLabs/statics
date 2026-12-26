@@ -364,7 +364,7 @@ contract SelectorManifestTest is Test {
         bytes4[] memory expected = new bytes4[](9);
         expected[0] = IStaticsBasketHolderRewards.fundBasketHolderRewards.selector;
         expected[1] = IStaticsBasketHolderRewards.basketHolderEarned.selector;
-        expected[2] = IStaticsBasketHolderRewards.claimBasketHolderReward.selector;
+        expected[2] = IStaticsBasketHolderRewards.claimBasketHolderRewards.selector;
         expected[3] = IStaticsBasketHolderRewards.claimBasketHolderRewardFor.selector;
         expected[4] = IStaticsBasketHolderRewards.claimForMany.selector;
         expected[5] = IStaticsBasketHolderRewards.basketHolderThirdPartyClaimsAllowed.selector;

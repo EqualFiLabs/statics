@@ -1,34 +1,29 @@
 #!/usr/bin/env python3
-"""Production conversion receipts on loopback Anvil; private upstream receives reads only."""
+"""Mine conversion receipts against the upgraded Phase 2 Anvil fork."""
 import argparse
 from functools import lru_cache
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
-import socket
 import subprocess
+import sys
 import time
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from packed_amounts import pack_amounts_hex
+
 spec = importlib.util.spec_from_file_location("conversion_fork", Path(__file__).with_name("run-fork.py"))
 fork = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fork)
+rpc = fork.rpc
 CAP = 2**24 * 9 // 10
 PM = "0x8366a39CC670B4001A1121B8F6A443A643e40951"
 SWAP = subprocess.check_output(["cast", "keccak", "Swap(bytes32,address,int128,int128,uint160,uint128,int24,uint24)"], text=True).strip().lower()
-
-
-def rpc(url, method, params):
-    request = urllib.request.Request(url, json.dumps({"jsonrpc":"2.0", "id":1, "method":method, "params":params}).encode(), {"Content-Type":"application/json"})
-    with urllib.request.urlopen(request, timeout=120) as response:
-        result = json.load(response)
-    if "error" in result:
-        raise ValueError(fork.redact(str(result["error"]), os.environ))
-    return result["result"]
 
 
 def wait_receipt(url, tx_hash):
@@ -117,36 +112,47 @@ def state_batches(actions):
         yield chunk
 
 
-def install(url, state):
-    # Vm.dumpState produces a genesis alloc: only cached fork account/slot state.
-    alloc = state.get('alloc', state)
-    actions = []
-    for addr, account in alloc.items():
-        if not isinstance(account,dict) or 'balance' not in account:
-            continue
-        address = '0x' + addr.removeprefix('0x').zfill(40)
-        for field, method in [('balance','anvil_setBalance'),('nonce','anvil_setNonce')]:
-            if field in account:
-                val = account[field]
-                val = int(val,16) if isinstance(val,str) and val.startswith('0x') else int(val)
-                actions.append((method,[address,hex(val)]))
-        if account.get('code'):
-            actions.append(('anvil_setCode',[address,account['code']]))
-        for key, val in account.get('storage',{}).items():
-            actions.append(('anvil_setStorageAt',[address,'0x'+key.removeprefix('0x').zfill(64),
-                                                '0x'+val.removeprefix('0x').zfill(64)]))
-    # Distinct slots/accounts can be set in batches; validate every result.
+def batch(url, actions):
     for chunk in state_batches(actions):
-        request = urllib.request.Request(url,json.dumps([
-            {'jsonrpc':'2.0','id':i,'method':m,'params':p} for i,(m,p) in enumerate(chunk)]).encode(),
-            {'Content-Type':'application/json'})
-        with urllib.request.urlopen(request,timeout=120) as response:
+        request = urllib.request.Request(url, json.dumps([
+            {"jsonrpc": "2.0", "id": i, "method": m, "params": p} for i, (m, p) in enumerate(chunk)
+        ]).encode(), {"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=120) as response:
             result = json.load(response)
-        if not isinstance(result, list):
-            raise ValueError("local fork batch failed: " + fork.redact(str(result), os.environ))
-        if len(result) != len(chunk) or any("error" in x for x in result):
-            errors = [x.get("error") for x in result if "error" in x]
-            raise ValueError("local fork state installation failed: " + fork.redact(str(errors[:2]), os.environ))
+        if not isinstance(result, list) or len(result) != len(chunk) or any("error" in row for row in result):
+            raise ValueError("local fork batch failed")
+        responses = {row["id"]: row["result"] for row in result}
+        for i in range(len(chunk)):
+            yield responses[i]
+
+
+def install(url, state):
+    """Apply Foundry fixture deltas inside a snapshot. Never replace deployed bytecode."""
+    alloc = state.get("alloc", state)
+    accounts = {"0x" + addr.removeprefix("0x").zfill(40).lower(): account for addr, account in alloc.items()
+                if isinstance(account, dict) and "balance" in account}
+    code = batch(url, [("eth_getCode", [a, "latest"]) for a in accounts])
+    actions, slots = [], []
+    for address, runtime in zip(accounts, code, strict=True):
+        account = accounts[address]
+        exported = account.get("code", "0x")
+        if runtime != "0x":
+            if runtime.lower() != exported.lower():
+                raise ValueError("fixture attempts to change a deployed contract")
+        else:
+            if exported != "0x":
+                actions.append(("anvil_setCode", [address, exported]))
+            for field, method in (("balance", "anvil_setBalance"), ("nonce", "anvil_setNonce")):
+                if field in account:
+                    actions.append((method, [address, hex(int(str(account[field]), 0))]))
+        for key, value in account.get("storage", {}).items():
+            slots.append((address, "0x" + key.removeprefix("0x").zfill(64),
+                          "0x" + value.removeprefix("0x").zfill(64)))
+    previous = batch(url, [("eth_getStorageAt", [a, k, "latest"]) for a, k, _ in slots])
+    for (address, key, value), old in zip(slots, previous, strict=True):
+        if int(old, 16) != int(value, 16):
+            actions.append(("anvil_setStorageAt", [address, key, value]))
+    list(batch(url, actions))
 
 
 def trace_calls(trace):
@@ -157,6 +163,18 @@ def trace_calls(trace):
             visit(child)
     visit(trace)
     return calls
+
+
+def check_trace_binding(trace, transaction, receipt):
+    if (not isinstance(trace, dict) or trace.get("type") != "CALL"
+            or receipt["status"] not in ("0x0", "0x1")
+            or bool(trace.get("error")) != (receipt["status"] == "0x0")
+            or trace.get("input", "").lower() != transaction["input"].lower()
+            or "gasUsed" not in trace or int(trace["gasUsed"], 16) != int(receipt["gasUsed"], 16)
+            or "value" not in trace or int(trace["value"], 16) != int(transaction["value"], 16)
+            or any(trace.get(key, "").lower() != transaction[key].lower()
+                   or trace.get(key, "").lower() != receipt[key].lower() for key in ("from", "to"))):
+        raise ValueError("conversion trace is not bound to its transaction and receipt")
 
 
 def qualify(before, after, fixture, receipt, path):
@@ -195,52 +213,74 @@ def qualify(before, after, fixture, receipt, path):
     return quote, underlying
 
 
+def original_deployment(fixture):
+    original = json.loads((ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
+    if (fixture["core"].lower() != original["diamond"].lower()
+            or fixture["owner"].lower() != original["owner"].lower() or fixture["poolManager"].lower() != PM.lower()):
+        raise ValueError("conversion requires the deployed Diamond, Safe and PoolManager")
+
+
+def require_tip(local, expected):
+    fork.require_loopback(local)
+    header = rpc(local, "eth_getBlockByNumber", ["latest", False])
+    if not header or any(header[key] != expected[key] for key in ("number", "hash")):
+        raise ValueError("unexpected Anvil tip")
+
+
 @contextmanager
-def anvil_fork(endpoint, pin):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    local = f"http://127.0.0.1:{port}"
-    node = subprocess.Popen(["anvil", "--fork-url", endpoint, "--fork-block-number", str(int(pin["number"],16)),
-        "--chain-id", str(pin["chainId"]), "--host", "127.0.0.1", "--port", str(port), "--hardfork", "cancun",
-        "--accounts", "0", "--quiet", "--gas-limit", "30000000"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def isolated_fork(local, fixture, expected):
+    if not __debug__:
+        raise ValueError("conversion requires enabled assertions")
+    original_deployment(fixture)
+    require_tip(local, expected)
+    core = fixture["core"]
+    runtime = rpc(local, "eth_getCode", [core, "latest"])
+    if runtime == "0x" or read(local, core, "owner()") != int(fixture["owner"], 16):
+        raise ValueError("deployed Diamond unavailable")
+    checkpoint = rpc(local, "evm_snapshot", [])
     try:
-        for _ in range(240):
-            if node.poll() is not None:
-                raise RuntimeError("local Anvil startup failed")
-            try:
-                if int(rpc(local,"eth_chainId",[]),16) == pin["chainId"]:
-                    break
-            except Exception:
-                time.sleep(.25)
-        else:
-            raise RuntimeError("local Anvil startup timed out")
-        assert rpc(local,"eth_getBlockByNumber",[pin["number"],False])["hash"] == pin["hash"]
-        yield local
+        with ExitStack() as stack:
+            yield stack
     finally:
-        node.terminate()
-        try:
-            node.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            node.kill()
-            node.wait()
+        if (rpc(local, "evm_revert", [checkpoint]) is not True
+                or rpc(local, "eth_getCode", [core, "latest"]) != runtime
+                or read(local, core, "owner()") != int(fixture["owner"], 16)):
+            raise ValueError("conversion did not restore its original fork")
+        require_tip(local, expected)
 
+
+def check_candidate(fixture, candidate, post_cut):
+    original_deployment(fixture)
+    roles = {"core": "diamond", "hook": "conversionHook", "zap": "conversionZap",
+             "router": "conversionRouter", "facet": "conversionFacet"}
+    if (fixture["postCutBlockHash"] != post_cut["hash"] or not post_cut["hash"]
+            or fixture["postCutBlock"] != int(post_cut["number"], 16)
+            or any(fixture[key].lower() != candidate[role].lower() for key, role in roles.items())):
+        raise ValueError("conversion fixture differs from the local Safe upgrade")
 
 
 @contextmanager
-def prepared_fixture(output, name, endpoint, pin):
+def prepared_fixture(output, name, local, pin):
     f = json.loads((output / f"{name}-fixture.json").read_text())
-    with anvil_fork(endpoint, pin) as local:
+    candidate = json.loads(Path(os.environ["STATICS_CONVERSION_CANDIDATE"]).read_text())
+    post_cut = {"number": hex(f["postCutBlock"]), "hash": os.environ["STATICS_CONVERSION_POSTCUT_HASH"]}
+    if f["postCutBlock"] <= int(pin["number"], 16):
+        raise ValueError("conversion fixture predates the cut")
+    check_candidate(f, candidate, post_cut)
+    with isolated_fork(local, f, post_cut) as stack:
+        if read(local, f["core"], "basketCount()") != 0:
+            raise ValueError("conversion must begin before basket creation")
         base = json.loads((output / f"{name}-base-state.json").read_text())
         for address, account in json.loads((output / f"{name}-state.json").read_text()).items():
-            previous = base.get(address,{})
-            account["storage"] = previous.get("storage",{}) | account.get("storage",{})
+            previous = base.get(address, {})
+            account["storage"] = previous.get("storage", {}) | account.get("storage", {})
             base[address] = previous | account
-        install(local,base)
-        rpc(local,"evm_setNextBlockTimestamp",[int(f["blockTimestamp"])+1])
-        rpc(local,"evm_mine",[])
-        assert read(local,f["basket"],"totalSupply()") == int(f["seedSupply"])
-        rpc(local,"anvil_impersonateAccount",[f["buyer"]])
+        install(local, base)
+        rpc(local, "evm_setNextBlockTimestamp", [int(f["blockTimestamp"]) + 1])
+        rpc(local, "evm_mine", [])
+        assert read(local, f["basket"], "totalSupply()") == int(f["seedSupply"])
+        rpc(local, "anvil_impersonateAccount", [f["buyer"]])
+        stack.callback(rpc, local, "anvil_stopImpersonatingAccount", [f["buyer"]])
         assert read(local, f["basket"], "rewardLedger()") == int(f["rewardLedger"], 16), "wallet ledger binding"
         yield local, f
 
@@ -260,7 +300,7 @@ def run(output, count, mode, endpoint, pin, hops=1):
                     case = f"{name}-{path}-idle{idle//3600}h-{'repeat' if repeat else 'first'}"
                     before = snapshot_books(local,f)
                     tx = {"from":f["buyer"], "to":f["router"] if path == "hook" else f["zap"], "data":f[path+"Data"], "gas":hex(CAP)}
-                    # Only a fresh loopback node receives eth_sendTransaction.
+                    # Only the isolated loopback fork receives eth_sendTransaction.
                     rpc(local,"evm_setNextBlockTimestamp",[int(f["blockTimestamp"])+idle+3+int(repeat)])
                     h = rpc(local,"eth_sendTransaction",[tx])
                     receipt = wait_receipt(local,h)
@@ -273,15 +313,16 @@ def run(output, count, mode, endpoint, pin, hops=1):
                     gas = int(receipt["gasUsed"],16)
                     assert gas < CAP, "Ethereum transaction headroom"
                     transaction = rpc(local,"eth_getTransactionByHash",[h])
-                    assert transaction["from"].lower() == f["buyer"].lower() and transaction["input"] == tx["data"], "transaction binding"
-                    calls = trace_calls(rpc(local,"debug_traceTransaction",[h,{"tracer":"callTracer"}]))
-                    assert calls[0]["to"].lower() == tx["to"].lower() and calls[0]["input"] == tx["data"], "trace binding"
-                    assert any(call.get("to","").lower() == f["core"].lower() for call in calls), "missing Diamond call"
+                    assert (transaction["from"].lower() == tx["from"].lower() and transaction["to"].lower() == tx["to"].lower()
+                            and transaction["input"] == tx["data"]), "transaction binding"
+                    trace = rpc(local,"debug_traceTransaction",[h,{"tracer":"callTracer"}])
+                    check_trace_binding(trace, transaction, receipt)
+                    assert any(call.get("to","").lower() == f["core"].lower() for call in trace_calls(trace)), "missing Diamond call"
                     result = {"case":case, "count":count, "mode":mode, "routeHops":hops, "path":path, "idleSeconds":idle,
                         "repeat":repeat, "gasUsed":gas, "quoteDelta":quote, "underlyingSwaps":underlying,
-                        "before":before, "after":after, "receipt":receipt, "transaction":transaction, "calls":calls}
+                        "before":before, "after":after, "receipt":receipt, "transaction":transaction, "trace":trace}
                     (output/f"{case}.json").write_text(json.dumps(result,indent=2)+"\n")
-                    rows.append({k:v for k,v in result.items() if k not in ("before","after","receipt","transaction","calls")})
+                    rows.append({k:v for k,v in result.items() if k not in ("before","after","receipt","transaction","trace")})
                     print(f"{case}: {gas:,} gas",flush=True)
         if mode in ("buy", "sell"):
             for idle in ((26,) if hops == 4 else (0,1,26)):
@@ -320,15 +361,14 @@ def run_wallet_round_trip(directory, profile, endpoint, pin):
             assert liquidation["after"]["buyerPositions"] == 0
             for old, new in zip(purchase["after"]["assets"], liquidation["after"]["assets"]):
                 assert new["basketRewards"]["buyerEarned"] == old["basketRewards"]["buyerEarned"]
-            claim_asset = fixture["assets"][0]
-            claim_data = calldata("claimBasketHolderReward(uint256,address)", fixture["basketId"], claim_asset)
+            claim_data = calldata("claimBasketHolderRewards(uint256,uint32)", fixture["basketId"], 2)
             claim = wallet_receipt(
                 local, directory, fixture, profile, path, "claim", fixture["core"], claim_data, timestamp + 2)
             assert liquidation["after"] == claim["before"], "post-exit claim state is discontinuous"
             assert bool(claim["paid"]) == (profile == "established")
             for item in (purchase, liquidation, claim):
                 rows.append({key: value for key, value in item.items()
-                             if key not in ("before", "after", "receipt", "transaction", "calls")})
+                             if key not in ("before", "after", "receipt", "transaction", "trace")})
     return rows
 
 
@@ -346,14 +386,14 @@ def wallet_receipt(url, directory, fixture, profile, path, direction, target, pa
         (directory/f"{name}-failure.json").write_text(json.dumps(trace, indent=2)+"\n")
         raise ValueError(f"{name} reverted: " + trace.get("output", ""))
     transaction = rpc(url, "eth_getTransactionByHash", [tx_hash])
-    calls = trace_calls(trace)
     assert (transaction["from"].lower() == fixture["buyer"].lower() and transaction["to"].lower() == target.lower()
-            and transaction["input"] == payload and calls[0]["input"] == payload), "wallet transaction binding"
+            and transaction["input"] == payload), "wallet transaction binding"
+    check_trace_binding(trace, transaction, receipt)
     after = snapshot_books(url, fixture)
     gas = int(receipt["gasUsed"], 16)
     assert gas < CAP, "wallet receipt exceeds execution budget"
     row = dict(case=name, profile=profile, path=path, direction=direction, gasUsed=gas,
-               before=before, after=after, receipt=receipt, transaction=transaction, calls=calls)
+               before=before, after=after, receipt=receipt, transaction=transaction, trace=trace)
     if direction == "claim":
         earned = before["assets"][0]["basketRewards"]["buyerEarned"]
         payout = read(url, claim_asset, "balanceOf(address)", fixture["buyer"]) - old_balance
@@ -373,10 +413,10 @@ def wallet_receipt(url, directory, fixture, profile, path, direction, target, pa
 
 def export_fixture(directory, commit, count, mode, hops, profile=""):
     env = {**os.environ, "CONVERSION_ASSETS": str(count), "CONVERSION_ROUTE_HOPS": str(hops), "CONVERSION_MODE": mode,
-           "CONVERSION_EVIDENCE_OUT": str(directory)+"/", "STATICS_CONVERSION_CANDIDATE": commit,
+           "CONVERSION_EVIDENCE_OUT": str(directory)+"/", "STATICS_CONVERSION_COMMIT": commit,
            "CONVERSION_WALLET_PROFILE": profile}
     command = ["forge", "test", "--match-path", "test/liquidity/BasketConversionExecutionFixture.t.sol",
-               "--match-test", "testExportExecutionFixture", "--threads", "1", "--rpc-timeout", "120", "-vv"]
+               "--match-test", "testExportExecutionFixture", "--no-storage-caching", "--threads", "1", "--rpc-timeout", "120", "-vv"]
     with (directory/f"{count}-{mode}{'-' + profile if profile else ''}-export.log").open("w") as log:
         process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         for line in process.stdout:
@@ -391,7 +431,6 @@ def main():
     parser.add_argument("--counts", nargs="+", type=int, default=[2,3,4,7,16])
     parser.add_argument("--modes", nargs="+", choices=["buy","sell","premium","discount"], default=["buy","sell","premium","discount"])
     parser.add_argument("--output", default=".tooling/basket-conversion/execution")
-    parser.add_argument("--reuse-exports", action="store_true")
     parser.add_argument("--route-hops", type=int, choices=[1,4], default=1)
     parser.add_argument("--wallet-roundtrips", action="store_true")
     args = parser.parse_args()
@@ -399,24 +438,20 @@ def main():
         args.counts, args.modes, args.route_hops = [16], ["buy"], 4
     elif args.route_hops == 4 and (args.counts != [16] or set(args.modes) != {"buy","sell"}):
         parser.error("four-hop qualification uses --counts 16 --modes buy sell")
-    endpoint = os.environ.get("ROBINHOOD_MAINNET")
-    if not endpoint:
-        raise ValueError("load the canonical private RPC environment first")
-    pin = fork.verify_pin(endpoint)
+    endpoint = os.environ["STATICS_CONVERSION_POSTCUT_RPC"]
+    pin = fork.verify_pin(endpoint, os.environ)
     output = (ROOT/args.output).resolve()
-    output.mkdir(parents=True,exist_ok=True)
+    output.mkdir(parents=True,exist_ok=False)
     commit = subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()
     rows = []
     if args.wallet_roundtrips:
         for profile in ("fresh", "established"):
-            if not args.reuse_exports:
-                export_fixture(output, commit, 16, "buy", 4, profile)
+            export_fixture(output, commit, 16, "buy", 4, profile)
             rows.extend(run_wallet_round_trip(output, profile, endpoint, pin))
     else:
         for count in args.counts:
             for mode in args.modes:
-                if not args.reuse_exports:
-                    export_fixture(output, commit, count, mode, args.route_hops)
+                export_fixture(output, commit, count, mode, args.route_hops)
                 rows.extend(run(output, count, mode, endpoint, pin, args.route_hops))
     manifest = {"commit":commit,"fork":pin,"kind":"local-anvil-receipts","gasLimit":2**24,"qualifiedGasMaximum":CAP,
         "counts":args.counts,"modes":args.modes,"routeHops":args.route_hops,"walletRoundTrips":args.wallet_roundtrips,
