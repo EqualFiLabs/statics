@@ -107,6 +107,7 @@ contract ProductionAccountingFV is Test {
         _assertArithmeticCutpoint(first, 3);
         _assertArithmeticCutpoint(second, 3);
         _assertArithmeticCutpoint(first + second, 3);
+        _assertOrdinaryCapacityCutpoint(first * RAY / 3, 3);
         _mintPair(1, 2);
         vm.warp(124 hours);
         ledger.accrueReserved(ASSET, first);
@@ -167,6 +168,7 @@ contract ProductionAccountingFV is Test {
         require(first > 0 && first <= type(uint16).max && second > 0 && second <= type(uint16).max);
         _assertArithmeticCutpoint(first, 3);
         _assertArithmeticCutpoint(second, 4);
+        _assertOrdinaryCapacityCutpoint(first * RAY / 3, 4);
         token.mint(ALICE, 3);
         vm.warp(124 hours);
         ledger.accrueReserved(ASSET, first);
@@ -440,6 +442,14 @@ contract ProductionAccountingFV is Test {
         // These bounds and equality uniquely characterize both quotient and remainder.
         assert(carry < 3 && indexedAmount == funded);
         assert(index * 3 + carry == funded * RAY);
+    }
+
+    function _assertOrdinaryCapacityCutpoint(uint256 index, uint256 supply) private pure {
+        assert(index <= type(uint128).max);
+        assert(supply >= 1 && supply <= 4);
+        (uint256 high, uint256 low) = Math.mul512(MAX - index, supply);
+        // Expanding the product yields high word supply-1 and this representable low word.
+        assert(high == supply - 1 && low == MAX - (supply - 1) - index * supply);
     }
 
     function _assertArithmeticCutpoint(uint256 amount, uint256 denominator) private pure {
