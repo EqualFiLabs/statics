@@ -971,6 +971,10 @@ PRODUCTION_TRANSITIONS = {
             testReachabilitySymbolicClaimMinimum testReachabilitySymbolicClaimMaximum
             testReachabilitySymbolicClaimDust testReachabilitySymbolicClaimCarry
         """),
+        "check_SymbolicClaimFrame(uint16,uint16)": cases("""
+            testReachabilitySymbolicClaimMinimum testReachabilitySymbolicClaimMaximum
+            testReachabilitySymbolicClaimDust testReachabilitySymbolicClaimCarry
+        """),
         "check_SymbolicDenominatorChange(uint16,uint16)": cases("""
             testReachabilitySymbolicDenominatorMinimum testReachabilitySymbolicDenominatorMaximum
             testReachabilitySymbolicDenominatorExactSplit testReachabilitySymbolicDenominatorMixedRemainders
@@ -1007,6 +1011,7 @@ PRODUCTION_WITNESSES[".tooling/proof/RouterSettlementFV.t.sol:RouterSettlementFV
 PRODUCTION_SYMBOLIC = {
     "ProductionAccountingFV": {
         "check_SymbolicClaimConservation(uint16,uint16)": 1,
+        "check_SymbolicClaimFrame(uint16,uint16)": 1,
         "check_SymbolicDenominatorChange(uint16,uint16)": 1,
         "check_IndexCapacityFrontier(uint16)": 1,
         "check_IndexedAmountCapacityFrontier(uint16)": 1,

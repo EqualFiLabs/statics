@@ -584,7 +584,7 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(replay.REACH_QUERY_MODELS, {"accrual", "claims", "isolation", "settlement", "conversion"})
         self.assertLessEqual({"creditBackingRepayThenRecover", "creditBackingRecoverThenRepay"},
                              replay.MODEL_RULES["credit"])
-        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 61)
+        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 62)
         self.assertEqual(sum(map(len, replay.REWARD_FLOWS.values())), 8)
         self.assertEqual(sum(map(len, replay.REWARD_WITNESSES.values())), 14)
         self.assertEqual(sum(map(len, replay.SETTLEMENT_FLOWS.values())), 8)
@@ -664,7 +664,7 @@ class Acceptance(unittest.TestCase):
         accepted = replay.check_production_refinements(result)
         self.assertEqual(set(accepted), {"indexCapacity", "rewardsAndClaims", "backingAndCredit",
                                          "custodyIsolation", "routedSettlement"})
-        self.assertEqual(sum(map(len, replay.PRODUCTION_SYMBOLIC.values())), 10)
+        self.assertEqual(sum(map(len, replay.PRODUCTION_SYMBOLIC.values())), 11)
         for key in ("diagnostics", "model", "certora", "evm"):
             with self.subTest(key=key), self.assertRaises(RuntimeError):
                 replay.check_production_refinements({k: v for k, v in result.items() if k != key})
