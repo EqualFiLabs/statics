@@ -663,7 +663,7 @@ class Acceptance(unittest.TestCase):
         accepted = replay.check_production_refinements(result)
         self.assertEqual(set(accepted), {"indexCapacity", "rewardsAndClaims", "backingAndCredit",
                                          "custodyIsolation", "routedSettlement"})
-        self.assertEqual(sum(map(len, replay.PRODUCTION_SYMBOLIC.values())), 8)
+        self.assertEqual(sum(map(len, replay.PRODUCTION_SYMBOLIC.values())), 10)
         for key in ("diagnostics", "model", "certora", "evm"):
             with self.subTest(key=key), self.assertRaises(RuntimeError):
                 replay.check_production_refinements({k: v for k, v in result.items() if k != key})
@@ -720,6 +720,41 @@ class Acceptance(unittest.TestCase):
         with patch.object(replay, "PRODUCTION_FLOWS", {suite: {"test_ThreeBasketCreditSettlementAndRestart()"}}):
             with self.assertRaises(RuntimeError):
                 replay.check_production_refinements(self.refinement_results())
+
+    def test_production_reports_require_every_independent_check(self):
+        contract = "ProductionAccountingFV"
+        expected = replay.PRODUCTION_SYMBOLIC[contract]
+        names = sorted(expected)
+        suite = f".tooling/proof/{contract}.t.sol:{contract}"
+
+        def report_runner(directory, label, args, env, timeout):
+            index = int(label.rsplit("-", 1)[1])
+            name = names[index]
+            row = dict(name=name, exitcode=0, num_models=0, num_bounded_loops=0,
+                       num_paths=[expected[name], expected[name], 0])
+            (directory / (label + ".json")).write_text(json.dumps(dict(exitcode=0, test_results={suite: [row]})))
+            return "proof log"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            with patch.object(replay, "run", report_runner):
+                data, _ = replay.run_symbolic_contract(directory, contract, expected, {})
+            self.assertEqual(len(data["checkedReports"]), len(expected))
+            self.assertEqual({row["name"] for row in data["test_results"][suite]}, set(expected))
+
+        def substituted_runner(directory, label, args, env, timeout):
+            report_runner(directory, label, args, env, timeout)
+            path = directory / (label + ".json")
+            data = json.loads(path.read_text())
+            data["test_results"][suite][0]["name"] = "check_unrelated(uint16)"
+            path.write_text(json.dumps(data))
+            return "substituted log"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            with patch.object(replay, "run", substituted_runner), self.assertRaises(RuntimeError):
+                replay.run_symbolic_contract(directory, contract, expected, {})
+            self.assertFalse((directory / (contract + ".json")).exists())
 
     def test_rejects_missing_metadata(self):
         with self.assertRaises(RuntimeError):

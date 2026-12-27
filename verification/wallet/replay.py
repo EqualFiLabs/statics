@@ -981,6 +981,12 @@ PRODUCTION_TRANSITIONS = {
         "check_IndexedAmountCapacityFrontier(uint16)": cases("""
             testReachabilityIndexedAmountCapacityMinimum testReachabilityIndexedAmountCapacityMaximum
         """),
+        "check_IndexCapacityCommit(uint16)": cases("""
+            testReachabilityIndexCapacityMinimum testReachabilityIndexCapacityMaximum
+        """),
+        "check_IndexedAmountCapacityCommit(uint16)": cases("""
+            testReachabilityIndexedAmountCapacityMinimum testReachabilityIndexedAmountCapacityMaximum
+        """),
     },
     "RouterSettlementFV": {
         "check_RouterSalePreservesOpening(uint256,uint256,uint256)": cases("test_WitnessRouterSalePreservesOpening"),
@@ -1004,6 +1010,8 @@ PRODUCTION_SYMBOLIC = {
         "check_SymbolicDenominatorChange(uint16,uint16)": 1,
         "check_IndexCapacityFrontier(uint16)": 1,
         "check_IndexedAmountCapacityFrontier(uint16)": 1,
+        "check_IndexCapacityCommit(uint16)": 1,
+        "check_IndexedAmountCapacityCommit(uint16)": 1,
     },
     "RouterSettlementFV": {
         "check_RouterSalePreservesOpening(uint256,uint256,uint256)": 1,
@@ -1313,7 +1321,9 @@ def refinement_references():
     for suite, names in SETTLEMENT_FLOWS.items():
         if suite.endswith(":ConversionCustodyFlowFV"):
             references["routedSettlement"].extend(f"foundry|settlementFlows|{suite}|{name}" for name in sorted(names))
-    return references
+    # One complete endpoint history witnesses both frontier prediction and
+    # commitment. Keep that shared evidence once in the property-level union.
+    return {name: list(dict.fromkeys(required)) for name, required in references.items()}
 
 
 def check_production_refinements(results):
@@ -1384,6 +1394,34 @@ def check_symbolic(contract, data, expected, *, diagnostic=False):
     return names
 
 
+
+def run_symbolic_contract(directory, contract, expected, env, diagnostic=False):
+    # Isolate the new composed checks so one contract cannot hide an expensive
+    # property behind another. Every raw report is checked before aggregation.
+    groups = [{name: expected[name]} for name in sorted(expected)] if contract in PRODUCTION_SYMBOLIC else [expected]
+    tests, log, part_paths = [], "", []
+    for index, selected in enumerate(groups):
+        names = (re.escape(signature.split("(", 1)[0]) for signature in sorted(selected))
+        pattern = r"^(?:" + "|".join(names) + r")(?:\(|$)"
+        label = f"{contract}-{index:02d}" if contract in PRODUCTION_SYMBOLIC else contract
+        path = directory / (label + ".json")
+        log = run(directory, label, ["halmos", "--root", directory, "--contract", contract, "--match-test", pattern,
+                                   "--storage-layout", "generic", "--loop", "32", "--solver", "z3",
+                                   "--solver-threads", "2", "--solver-timeout-branching", "5s",
+                                   "--solver-timeout-assertion", "30s", "--solver-max-memory", "2048",
+                                   "--forge-build-out", "out", "--json-output", path], env, 500)
+        data = json.loads(path.read_text())
+        check_symbolic(contract, data, selected, diagnostic=diagnostic)
+        suite = f".tooling/proof/{contract}.t.sol:{contract}"
+        tests.extend(data["test_results"][suite])
+        part_paths.append(path.name)
+    combined = dict(exitcode=0, test_results={f".tooling/proof/{contract}.t.sol:{contract}": tests})
+    check_symbolic(contract, combined, expected, diagnostic=diagnostic)
+    if contract in PRODUCTION_SYMBOLIC:
+        combined["checkedReports"] = part_paths
+        (directory / (contract + ".json")).write_text(json.dumps(combined, indent=2))
+    return combined, log
+
 def evm(out, env, only):
     check_reward_transition_witnesses(REWARD_TRANSITIONS | SETTLEMENT_TRANSITIONS,
                                       REWARD_SYMBOLIC | SETTLEMENT_SYMBOLIC)
@@ -1418,15 +1456,8 @@ def evm(out, env, only):
     selection = DIAGNOSTIC_SYMBOLIC.get(only, SYMBOLIC)
     results, rows = {}, {}
     for contract, expected in selection.items():
-        names = (re.escape(signature.split("(", 1)[0]) for signature in sorted(expected))
-        pattern = r"^(?:" + "|".join(names) + r")(?:\(|$)"
-        path = d / (contract + ".json")
-        log = run(d, contract, ["halmos", "--root", d, "--contract", contract, "--match-test", pattern,
-                                  "--storage-layout", "generic", "--loop", "32", "--solver", "z3",
-                                  "--solver-threads", "2", "--solver-timeout-branching", "5s",
-                                  "--solver-timeout-assertion", "30s", "--solver-max-memory", "2048",
-                                  "--forge-build-out", "out", "--json-output", path], env, 500)
-        results[contract] = check_symbolic(contract, json.loads(path.read_text()), expected,
+        data, log = run_symbolic_contract(d, contract, expected, env, diagnostic=only in DIAGNOSTIC_SYMBOLIC)
+        results[contract] = check_symbolic(contract, data, expected,
                                            diagnostic=only in DIAGNOSTIC_SYMBOLIC)
         artifact(d / "out", contract, rows)
         if contract == "ActualManagerFV":
