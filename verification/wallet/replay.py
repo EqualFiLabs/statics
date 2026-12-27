@@ -1015,9 +1015,9 @@ PRODUCTION_SYMBOLIC = {
     },
     "RouterSettlementFV": {
         "check_RouterSalePreservesOpening(uint256,uint256,uint256)": 2,
-        "check_ExternalSaleAddsInbound(uint256,uint256,uint256)": 1,
+        "check_ExternalSaleAddsInbound(uint256,uint256,uint256)": 2,
         "check_BuyAddsOutbound(uint256,uint256,uint256)": 2,
-        "check_LateBoundRollbackAndRetry(uint256,uint256,uint256)": 1,
+        "check_LateBoundRollbackAndRetry(uint256,uint256,uint256)": 2,
     },
 }
 
