@@ -67,8 +67,14 @@ contract ProductionAccountingFV is Test {
         assert(reached);
     }
 
+    function check_SymbolicClaimFrame(uint16 first, uint16 second) public {
+        vm.assume(first > 0 && second > 0);
+        (bool reached,) = address(this).call(abi.encodeCall(this.path_SymbolicClaimFrame, (first, second)));
+        assert(reached);
+    }
+
     function path_SymbolicClaimConservation(uint256 first, uint256 second) external {
-        ClaimReference memory ref = _claimPrefix(first, second);
+        ClaimReference memory ref = _claimPrefix(first, second, true, true);
         assert(ref.alice == (first + second) / 3 && ref.bob == 2 * (first + second) / 3);
         _burnPair(1, 2);
         assert(ledger.takeReward(ALICE, ASSET) == 0);
@@ -84,10 +90,17 @@ contract ProductionAccountingFV is Test {
 
     /// @dev The symbolic check stops before closure. The concrete path above continues through exit.
     function path_SymbolicClaimPrefix(uint256 first, uint256 second) external {
-        _claimPrefix(first, second);
+        _claimPrefix(first, second, true, false);
     }
 
-    function _claimPrefix(uint256 first, uint256 second) private returns (ClaimReference memory ref) {
+    function path_SymbolicClaimFrame(uint256 first, uint256 second) external {
+        _claimPrefix(first, second, false, true);
+    }
+
+    function _claimPrefix(uint256 first, uint256 second, bool numeric, bool frame)
+        private
+        returns (ClaimReference memory ref)
+    {
         require(msg.sender == address(this));
         require(first > 0 && first <= type(uint16).max && second > 0 && second <= type(uint16).max);
         _mintPair(1, 2);
@@ -95,25 +108,33 @@ contract ProductionAccountingFV is Test {
         ledger.accrueReserved(ASSET, first);
         ledger.accrueReserved(NEIGHBOR, second);
 
-        uint256 bobBefore = ledger.earned(BOB, ASSET);
-        uint256 neighborAlice = ledger.earned(ALICE, NEIGHBOR);
-        uint256 neighborBob = ledger.earned(BOB, NEIGHBOR);
+        // The constant flags select obligations only. Both checks execute every funding and claim.
+        // Their conjunction has the original numeric and frame obligations on the same mutations.
+        uint256[3] memory prior;
+        if (frame) {
+            prior[0] = ledger.earned(BOB, ASSET);
+            prior[1] = ledger.earned(ALICE, NEIGHBOR);
+            prior[2] = ledger.earned(BOB, NEIGHBOR);
+        }
         uint256 firstPaid = ledger.takeReward(ALICE, ASSET);
-        _assertFloor(firstPaid, first, 3);
-        assert(ledger.earned(BOB, ASSET) == bobBefore);
-        assert(ledger.earned(ALICE, NEIGHBOR) == neighborAlice && ledger.earned(BOB, NEIGHBOR) == neighborBob);
+        if (numeric) _assertFloor(firstPaid, first, 3);
+        if (frame) {
+            assert(ledger.earned(BOB, ASSET) == prior[0]);
+            assert(ledger.earned(ALICE, NEIGHBOR) == prior[1] && ledger.earned(BOB, NEIGHBOR) == prior[2]);
+        }
 
         ledger.accrueReserved(ASSET, second);
         uint256 total = first + second;
-        _assertThreeShareBook(total);
+        if (numeric) _assertThreeShareBook(total);
         uint256 secondPaid = ledger.takeReward(ALICE, ASSET);
-        uint256 alice = firstPaid + secondPaid;
-        uint256 bob = ledger.earned(BOB, ASSET);
-        _assertFloor(alice, total, 3);
-        _assertFloor(bob, 2 * total, 3);
-        assert(ledger.earned(ALICE, NEIGHBOR) == neighborAlice && ledger.earned(BOB, NEIGHBOR) == neighborBob);
-
-        ref = ClaimReference(total, alice, bob);
+        if (numeric) {
+            ref = ClaimReference(total, firstPaid + secondPaid, ledger.earned(BOB, ASSET));
+            _assertFloor(ref.alice, total, 3);
+            _assertFloor(ref.bob, 2 * total, 3);
+        }
+        if (frame) {
+            assert(ledger.earned(ALICE, NEIGHBOR) == prior[1] && ledger.earned(BOB, NEIGHBOR) == prior[2]);
+        }
     }
 
     function check_SymbolicDenominatorChange(uint16 first, uint16 second) public {
