@@ -100,10 +100,12 @@ python -B verification/wallet/replay.py --verification-machine "../wallet-$(git 
 Choose a new external output directory for each run. Keep it private. The
 runner records the commit, submodule pins, input hashes, configuration,
 bytecode hashes, individual reports and logs. A full run must exit zero and
-write `passed.json` with **certora**, **model**, **evm** and **diagnostics** sections.
+write `passed.json` with **certora**, **model**, **evm**, **diagnostics** and **refinements** sections.
 The full run also writes `diagnostics.json` with the accepted disposition of
 each retained optional query. A partial replay cannot issue that disposition. A partial
 run with `--only cvl`, `--only model` or `--only evm` covers only that section.
+A complete run also writes `refinements.json`, linking the required model
+properties, production symbolic checks, endpoint witnesses and Diamond flows.
 A failed run can leave useful logs but never qualifies as a complete pass.
 Use the model stage to replay the signed conversion deltas, directional
 permissions and positive premises. Use the EVM stage for the composed
@@ -116,12 +118,13 @@ tests before either stage to check that replay rejects missing evidence.
 | --- | --- |
 | Local Certora | 25 rules across eleven specifications. The ledger spec checks dust separation, funding accounting and isolation of earned amounts on claim. A separate bounded claim rule checks isolation of stored unpaid credit. Three partition witnesses require positive payouts, other-wallet and other-asset entitlement, and dust in zero-mature, current-checkpoint and accruing-checkpoint states. Assertions, positive witnesses and basic non-vacuity checks must all resolve. |
 | Mathematical models | 41 reward history, 113 packed-format, 7 bitmap, 28 credit, backing and custody, 33 accrual, 14 claim composition, 30 cross-basket isolation, 26 fee settlement and 30 conversion custody obligations. Each requires a satisfiable witness and an unsatisfiable negation in Z3, followed by independent cvc5 validation of the negation. Accrual, claim composition, cross-basket isolation, fee settlement and conversion custody also replay each positive premise in cvc5 with the named scalar assignments from the Z3 witness. The bitmap model also enumerates the 131,071 valid masks at 17 reward positions. |
-| Halmos | 51 bounded checks, including 10 compact checks, three credit and backing checks, four accrual checks, two claim composition checks, two cross-basket isolation checks, three fee settlement checks and two conversion custody checks. The collection harness also executes the pinned PoolManager bytecode. Its runtime may differ from the compiler artifact only at the declared immutable slot. |
+| Halmos | 59 bounded checks, including 10 compact checks, three credit and backing checks, four accrual checks, two claim composition checks, two cross-basket isolation checks, three fee settlement checks, two conversion custody checks and eight production refinement checks. The collection harness also executes the pinned PoolManager bytecode. Its runtime may differ from the compiler artifact only at the declared immutable slot. |
 | Foundry wallet suite | 28 existing integration tests, 20 wallet flow tests, 45 concrete witnesses and 64 custody matrix tests covering 65,536 ordered deposit pairs. The flow suite includes 16 bilateral matrix sections covering 128 fixed seed cases. It also runs two 1,024-case fuzz campaigns and a 256-run invariant campaign at depth 50 with zero reverts. |
 | Foundry compact suite | 46 existing regression tests, including unrestricted and restricted production arbitrage, six new composed flows and 16 additional concrete witnesses. The production codec suite checks two independent-reference vectors for each of the 512 supported count and width combinations, all 16 zero-vector counts, 1,520 malformed payloads across the shape matrix and separate header and count boundaries. The compact regressions use 64 cases per fuzz test. The batch history uses 1,024. |
 | Foundry credit and backing suite | Five concrete witnesses for the bounded credit checks and two Diamond flows for the close orders with healthy and impaired redemption. |
 | Foundry reward history suite | Fourteen concrete witnesses for the bounded accrual, claim and isolation checks and eight composed Diamond flow tests. |
 | Foundry fee settlement and conversion custody suite | Nine named witnesses for the bounded checks, eight composed Diamond and PoolManager flows and six named router regressions. |
+| Foundry production refinement suite | Twelve accounting endpoint witnesses, four router transition witnesses, two router rejection tests and two composed Diamond histories. |
 
 - Solidity uses Cancun, 200 optimizer runs and IPFS metadata with CBOR.
   Statics uses solc 0.8.33. Dependency compilation follows the repository's
@@ -328,6 +331,64 @@ tests before either stage to check that replay rejects missing evidence.
   Foundry inventories and transition witness mappings in `passed.json`,
   validates the compiled facet and adapter ABIs, and records metadata-bearing
   bytecode hashes.
+
+### Production correspondence and composed custody
+
+The required refinement gate links five property families to accepted results
+from the same complete replay. Its model dependencies cover capacity and
+rollover, conservation and claim isolation, backing and credit, shared custody,
+and routed settlement. Removing a model result, symbolic check, endpoint
+witness or concrete flow makes the full replay incomplete. A partial run
+cannot issue the refinement record. Existing diagnostic dispositions are also
+required.
+
+`ProductionAccountingFV` executes the production token and ledger for two
+included wallets and two constituent reward positions. Two funding amounts
+range independently from 1 through 65,535. An independent integer reference
+checks floor and carry accounting, an intermediate claim, other-wallet and
+unselected-asset entitlement, activation from three to four shares, terminal
+burns, claims and dust. Separate checks vary uint16 headroom across 65,536
+capacity frontiers constructed in the ledger fixture. They compare the real capacity predicate at
+capacity minus one, capacity and capacity plus one, reject further funding,
+then preserve exit and payout. The indexed-amount check reconciles the
+remaining reserve after a prior payout, avoiding a cumulative uint256 sum
+that would exceed MAX. Ledger inputs represent protocol-reserved receipts.
+The existing accrual flows separately execute real custody movements.
+
+`RouterSettlementFV` calls the production conversion hook through its actual
+external callback. The production conversion, redemption and settlement
+facets, token, ledger and custody code execute with one direct-quote
+constituent. Shares range from 1 through 64 and each opening directional
+budget is bounded by uint64. Configured-router sales preserve opening
+permissions, other callers receive the exact inbound grant, and buys receive
+the exact outbound grant. Late limit failure restores the observed state
+before a successful retry. Closed-market and unrelated-caller tests preserve
+opening budgets. Each transient sequence stays inside one external call
+frame. The manager models an open unlock, exact transfers and an authenticated
+v4 sender. It does not model pricing or delta netting. The fixture bypasses
+only constructor address-bit validation and uses one sorted currency order.
+The existing real PoolManager flows cover complete conversion execution.
+
+`ComposedCustodyFlowFV` installs three baskets through the production Diamond
+with two shared exact-transfer constituents, different whole-unit bundle
+ratios and four concurrent loans. Two fixed histories exercise pending
+top-ups, fee configuration with live liabilities, extension and redemption
+rollback with retry, third-party repayment, permissionless recovery, claims,
+treasury settlement, full exit and healthy restart. Every transition checks
+both passive baskets, all live locks and outstanding principal, wallet
+eligibility, reward conservation and physical custody against the sum of
+backing, reward and fee reservations plus donations. Administrative
+impairment tracks written-off principal and forgone backing separately while
+retaining the impaired vault inventory. Origination principal is observed
+from the opened production loans. These histories do not independently prove
+origination pricing, arbitrary loan counts, physical asset loss or every
+interleaving. Their connection to the isolation model projects each active
+basket against the aggregate reservations of the other two baskets.
+
+Endpoint witnesses establish concrete successful inputs and rounding cases.
+Symbolic path totals also include implementation branches and remain distinct
+from semantic transition coverage. Assumptions and bounds of each existing
+model continue to apply.
 
 ### Reconciliation of retained diagnostics
 

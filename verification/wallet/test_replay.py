@@ -644,6 +644,83 @@ class Acceptance(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         replay.check_forge_sections(log.replace(old, new, 1), contract)
 
+    def refinement_results(self):
+        result = self.diagnostic_results()
+        for group, inventory in (("productionFlows", replay.PRODUCTION_FLOWS),
+                                 ("productionWitnesses", replay.PRODUCTION_WITNESSES),
+                                 ("rewardFlows", replay.REWARD_FLOWS),
+                                 ("settlementFlows", replay.SETTLEMENT_FLOWS)):
+            result["evm"]["foundryInventories"][group] = {suite: sorted(names) for suite, names in inventory.items()}
+        result["evm"]["productionTransitionWitnesses"] = {
+            contract: {check: sorted(witnesses) for check, witnesses in checks.items()}
+            for contract, checks in replay.PRODUCTION_TRANSITIONS.items()
+        }
+        result["diagnostics"] = replay.check_diagnostic_dispositions(result)
+        return result
+
+    def test_production_refinements_require_all_five_property_links(self):
+        result = self.refinement_results()
+        accepted = replay.check_production_refinements(result)
+        self.assertEqual(set(accepted), {"indexCapacity", "rewardsAndClaims", "backingAndCredit",
+                                         "custodyIsolation", "routedSettlement"})
+        self.assertEqual(sum(map(len, replay.PRODUCTION_SYMBOLIC.values())), 8)
+        for key in ("diagnostics", "model", "certora", "evm"):
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                replay.check_production_refinements({k: v for k, v in result.items() if k != key})
+        with patch.object(replay, "REFINEMENT_MODELS", {"indexCapacity": replay.REFINEMENT_MODELS["indexCapacity"]}):
+            with self.assertRaises(RuntimeError):
+                replay.check_production_refinements(result)
+
+    def test_production_refinements_reject_missing_or_replaced_evidence(self):
+        required = {reference for refs in replay.refinement_references().values() for reference in refs}
+        for reference in sorted(required):
+            result = self.refinement_results()
+            family, group, name, *tail = reference.split("|")
+            if family == "model":
+                target = next(row for row in result["model"][group] if row["rule"] == name)
+                target["rule"] = "unrelatedSameCountRule"
+            elif family == "halmos":
+                result["evm"]["halmos"][group].remove(name)
+                result["evm"]["halmos"][group].append("check_unrelated()")
+            else:
+                result["evm"]["foundryInventories"][group][name].remove(tail[0])
+                result["evm"]["foundryInventories"][group][name].append("testUnrelated()")
+            with self.subTest(reference=reference), self.assertRaises(RuntimeError):
+                replay.check_production_refinements(result)
+
+    def test_production_refinements_pin_each_endpoint_witness(self):
+        for contract, checks in replay.PRODUCTION_TRANSITIONS.items():
+            for check, witnesses in checks.items():
+                for witness in witnesses:
+                    result = self.refinement_results()
+                    result["evm"]["productionTransitionWitnesses"][contract][check].remove(witness)
+                    with self.subTest(contract=contract, check=check, witness=witness), self.assertRaises(RuntimeError):
+                        replay.check_production_refinements(result)
+        result = self.refinement_results()
+        replacement = copy.deepcopy(replay.PRODUCTION_TRANSITIONS)
+        replacement["ProductionAccountingFV"]["check_unrelated(uint16)"] = replacement["ProductionAccountingFV"].pop(
+            "check_IndexCapacityFrontier(uint16)")
+        with patch.object(replay, "PRODUCTION_TRANSITIONS", replacement):
+            with self.assertRaises(RuntimeError):
+                replay.check_production_refinements(result)
+
+    def test_production_endpoint_definitions_cannot_shrink_with_their_results(self):
+        for signature in replay.PRODUCTION_TRANSITIONS["ProductionAccountingFV"]:
+            transitions = copy.deepcopy(replay.PRODUCTION_TRANSITIONS)
+            removed = next(iter(transitions["ProductionAccountingFV"][signature]))
+            transitions["ProductionAccountingFV"][signature].remove(removed)
+            suites = copy.deepcopy(replay.PRODUCTION_WITNESSES)
+            suites[".tooling/proof/ProductionAccountingFV.t.sol:ProductionAccountingFV"].remove(removed)
+            with patch.object(replay, "PRODUCTION_TRANSITIONS", transitions), patch.object(
+                    replay, "PRODUCTION_WITNESSES", suites):
+                result = self.refinement_results()
+                with self.subTest(signature=signature), self.assertRaises(RuntimeError):
+                    replay.check_production_refinements(result)
+        suite = "test/liquidity/ComposedCustodyFlowFV.t.sol:ComposedCustodyFlowFV"
+        with patch.object(replay, "PRODUCTION_FLOWS", {suite: {"test_ThreeBasketCreditSettlementAndRestart()"}}):
+            with self.assertRaises(RuntimeError):
+                replay.check_production_refinements(self.refinement_results())
+
     def test_rejects_missing_metadata(self):
         with self.assertRaises(RuntimeError):
             replay.record({}, "sample", "0x6001600000")

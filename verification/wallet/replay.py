@@ -299,6 +299,8 @@ def main():
         dispositions = check_diagnostic_dispositions(results)
         (out / "diagnostics.json").write_text(json.dumps(dispositions, indent=2))
         results["diagnostics"] = dispositions
+        results["refinements"] = check_production_refinements(results)
+        (out / "refinements.json").write_text(json.dumps(results["refinements"], indent=2))
     (out / "passed.json").write_text(json.dumps(results, indent=2))
     print("Passed", args.only or "all required checks", flush=True)
 
@@ -897,6 +899,7 @@ def flows(out, env):
     forge_named(d, "credit-flows", CREDIT_FLOWS, forge, default)
     forge_named(d, "reward-flows", REWARD_FLOWS, forge, default)
     forge_named(d, "settlement-flows", SETTLEMENT_FLOWS, forge, default)
+    forge_named(d, "production-flows", PRODUCTION_FLOWS, forge, default)
     router_tests = sorted(signature.split("(")[0] for tests in ROUTER_REGRESSIONS.values() for signature in tests)
     router_pattern = r"^(?:" + "|".join(map(re.escape, router_tests)) + r")(?:\(\))?$"
     forge_named(d, "router-regressions", ROUTER_REGRESSIONS, forge + ["--match-test", router_pattern], default)
@@ -905,7 +908,7 @@ def flows(out, env):
     companions = ("StaticsBasketToken StaticsBasketRewardLedger ProtocolPoolMaintenanceFacet "
                   "StaticsBasketHook GlobalRewardsFacet PositionManager Permit2 BilateralFV FullExitFV "
                   "WalletHistoryFV").split()
-    flow_suites = COMPACT_FLOWS | CREDIT_FLOWS | REWARD_FLOWS | SETTLEMENT_FLOWS
+    flow_suites = COMPACT_FLOWS | CREDIT_FLOWS | REWARD_FLOWS | SETTLEMENT_FLOWS | PRODUCTION_FLOWS
     flow_contracts = [suite.rsplit(":", 1)[1] for suite in flow_suites]
     for name in (*companions, *COMPACT_ABI, *flow_contracts):
         obj = artifact(d / "out", name, rows)
@@ -956,6 +959,78 @@ SETTLEMENT_SYMBOLIC = {
 }
 
 
+PRODUCTION_FLOWS = {
+    "test/liquidity/ComposedCustodyFlowFV.t.sol:ComposedCustodyFlowFV": cases("""
+        test_ThreeBasketCreditSettlementAndRestart test_ImpairedBasketPreservesHealthySiblings
+    """),
+}
+
+PRODUCTION_TRANSITIONS = {
+    "ProductionAccountingFV": {
+        "check_SymbolicClaimConservation(uint16,uint16)": cases("""
+            testReachabilitySymbolicClaimMinimum testReachabilitySymbolicClaimMaximum
+            testReachabilitySymbolicClaimDust testReachabilitySymbolicClaimCarry
+        """),
+        "check_SymbolicDenominatorChange(uint16,uint16)": cases("""
+            testReachabilitySymbolicDenominatorMinimum testReachabilitySymbolicDenominatorMaximum
+            testReachabilitySymbolicDenominatorExactSplit testReachabilitySymbolicDenominatorMixedRemainders
+        """),
+        "check_IndexCapacityFrontier(uint16)": cases("""
+            testReachabilityIndexCapacityMinimum testReachabilityIndexCapacityMaximum
+        """),
+        "check_IndexedAmountCapacityFrontier(uint16)": cases("""
+            testReachabilityIndexedAmountCapacityMinimum testReachabilityIndexedAmountCapacityMaximum
+        """),
+    },
+    "RouterSettlementFV": {
+        "check_RouterSalePreservesOpening(uint256,uint256,uint256)": cases("test_WitnessRouterSalePreservesOpening"),
+        "check_ExternalSaleAddsInbound(uint256,uint256,uint256)": cases("test_WitnessExternalSaleAddsInbound"),
+        "check_BuyAddsOutbound(uint256,uint256,uint256)": cases("test_WitnessBuyAddsOutbound"),
+        "check_LateBoundRollbackAndRetry(uint256,uint256,uint256)": cases("test_WitnessLateBoundRollbackAndRetry"),
+    },
+}
+
+PRODUCTION_WITNESSES = {
+    f".tooling/proof/{contract}.t.sol:{contract}": set().union(*checks.values())
+    for contract, checks in PRODUCTION_TRANSITIONS.items()
+}
+PRODUCTION_WITNESSES[".tooling/proof/RouterSettlementFV.t.sol:RouterSettlementFV"] |= cases("""
+    test_ClosedMarketRejectsWithoutChangingOpening test_UnrelatedCallerCannotEnterHook
+""")
+
+PRODUCTION_SYMBOLIC = {
+    "ProductionAccountingFV": {
+        "check_SymbolicClaimConservation(uint16,uint16)": 1,
+        "check_SymbolicDenominatorChange(uint16,uint16)": 1,
+        "check_IndexCapacityFrontier(uint16)": 1,
+        "check_IndexedAmountCapacityFrontier(uint16)": 1,
+    },
+    "RouterSettlementFV": {
+        "check_RouterSalePreservesOpening(uint256,uint256,uint256)": 1,
+        "check_ExternalSaleAddsInbound(uint256,uint256,uint256)": 1,
+        "check_BuyAddsOutbound(uint256,uint256,uint256)": 1,
+        "check_LateBoundRollbackAndRetry(uint256,uint256,uint256)": 1,
+    },
+}
+
+
+PRODUCTION_REQUIRED_WITNESSES = {
+    ".tooling/proof/ProductionAccountingFV.t.sol:ProductionAccountingFV": cases("""
+        testReachabilitySymbolicClaimMinimum testReachabilitySymbolicClaimMaximum
+        testReachabilitySymbolicClaimDust testReachabilitySymbolicClaimCarry
+        testReachabilitySymbolicDenominatorMinimum testReachabilitySymbolicDenominatorMaximum
+        testReachabilitySymbolicDenominatorExactSplit testReachabilitySymbolicDenominatorMixedRemainders
+        testReachabilityIndexCapacityMinimum testReachabilityIndexCapacityMaximum
+        testReachabilityIndexedAmountCapacityMinimum testReachabilityIndexedAmountCapacityMaximum
+    """),
+    ".tooling/proof/RouterSettlementFV.t.sol:RouterSettlementFV": cases("""
+        test_WitnessRouterSalePreservesOpening test_WitnessExternalSaleAddsInbound
+        test_WitnessBuyAddsOutbound test_WitnessLateBoundRollbackAndRetry
+        test_ClosedMarketRejectsWithoutChangingOpening test_UnrelatedCallerCannotEnterHook
+    """),
+}
+
+
 SYMBOLIC = {
     "MathFV": {"check_age(uint16)": 2, "check_hourCeiling(uint32)": 1, "check_rayCarry(uint128,uint16)": 2},
     "WalletFV": {
@@ -987,6 +1062,7 @@ SYMBOLIC = {
     "CreditBackingFV": {name: len(witnesses) for name, witnesses in CREDIT_TRANSITIONS.items()},
     **REWARD_SYMBOLIC,
     **SETTLEMENT_SYMBOLIC,
+    **PRODUCTION_SYMBOLIC,
 }
 
 DIAGNOSTIC_SYMBOLIC = {
@@ -1109,6 +1185,29 @@ def diagnostic_identities():
                for contract, names in contracts.items() for name in names})
 
 
+def require_passed_evidence(results, reference, identity):
+    parts = reference.split("|")
+    require(len(parts) >= 3, (identity, "Malformed evidence reference", reference))
+    family, group, name = parts[:3]
+    if family == "certora":
+        actual = results.get("certora", {}).get(group, [])
+        require(name in CVL_WITNESSES[group] and actual.count(name) == 1,
+                (identity, "Missing verified CVL evidence", reference))
+    elif family == "model":
+        actual = [rule for rule in results.get("model", {}).get(group, []) if rule.get("rule") == name]
+        require(name in MODEL_RULES[group] and actual == [dict(rule=name, reach="sat", negated="unsat")],
+                (identity, "Missing model evidence", reference))
+    elif family == "halmos":
+        actual = results.get("evm", {}).get("halmos", {}).get(group, [])
+        require(name in SYMBOLIC[group] and actual.count(name) == 1,
+                (identity, "Missing symbolic evidence", reference))
+    else:
+        require(family == "foundry" and len(parts) == 4, (identity, "Unknown evidence", reference))
+        suite, name = parts[2:]
+        actual = results.get("evm", {}).get("foundryInventories", {}).get(group, {}).get(suite, [])
+        require(actual.count(name) == 1, (identity, "Missing executable evidence", reference))
+
+
 def check_diagnostic_dispositions(results, rows=None):
     """Bind every optional property disposition to evidence accepted in this full run.
 
@@ -1153,31 +1252,103 @@ def check_diagnostic_dispositions(results, rows=None):
             require("assertcurrentContract.wallets[w].pending==0;" in re.sub(r"\s+", "", body),
                     "Claim composition requires pending preservation before clearedView")
         for reference in required:
-            parts = reference.split("|")
-            family, group, name = parts[:3]
-            if family == "certora":
-                actual = results.get("certora", {}).get(group, [])
-                require(name in CVL_WITNESSES[group] and actual.count(name) == 1,
-                        (identity, "Missing verified CVL evidence", reference))
-            elif family == "model":
-                actual = [rule for rule in results.get("model", {}).get(group, []) if rule.get("rule") == name]
-                require(name in MODEL_RULES[group] and actual == [dict(rule=name, reach="sat", negated="unsat")],
-                        (identity, "Missing model evidence", reference))
-            elif family == "halmos":
-                actual = results.get("evm", {}).get("halmos", {}).get(group, [])
-                require(name in SYMBOLIC[group] and actual.count(name) == 1,
-                        (identity, "Missing symbolic evidence", reference))
-            else:
-                require(family == "foundry" and len(parts) == 4, (identity, "Unknown evidence", reference))
-                suite, name = parts[2:]
-                actual = results.get("evm", {}).get("foundryInventories", {}).get(group, {}).get(suite, [])
-                require(actual.count(name) == 1, (identity, "Missing executable evidence", reference))
+            require_passed_evidence(results, reference, identity)
         accepted.append(dict(row, originalQuery="uncredited"))
     sweeps = results.get("evm", {}).get("diagnosticSweeps", {})
     require(sweeps == {name: f"0x{mask:064x}" for name, mask in SWEEP_DOMAINS.items()},
             "Incomplete original custody domains")
     return accepted
 
+
+
+# These links connect quantified model properties to production-code checks and
+# concrete custody histories. Each method retains its own stated input domain.
+REFINEMENT_MODELS = {
+    "indexCapacity": (
+        "model|accrual|accrualCapacityExact", "model|accrual|accrualCapacityAfterRollover",
+        "model|accrual|accrualSaturationPreservesExitAndClaim"),
+    "rewardsAndClaims": (
+        "model|accrual|accrualReserveFund", "model|accrual|accrualReserveClose",
+        "model|accrual|accrualLazyEqualsEagerCredit", "model|claims|claimUnselectedPositionFrame"),
+    "backingAndCredit": (
+        "model|credit|backingBorrow", "model|credit|backingRepay", "model|credit|backingRecover",
+        "model|credit|backingImpairedRecover", "model|credit|backingImpairedRedeem"),
+    "custodyIsolation": (
+        "model|isolation|isolationFundedTreasuryWithdrawal",
+        "model|isolation|isolationRejectRewardsOverspend",
+        "model|isolation|isolationTerminalRedemptionDustAndWithdrawal"),
+    "routedSettlement": (
+        "model|conversion|conversionRoutedSellPreservesOpeningBudget",
+        "model|conversion|conversionExternalSellSettlementPermission",
+        "model|conversion|conversionBuySettlementPermission"),
+}
+
+
+def refinement_references():
+    references = {name: list(required) for name, required in REFINEMENT_MODELS.items()}
+    for contract, checks in PRODUCTION_TRANSITIONS.items():
+        suite = f".tooling/proof/{contract}.t.sol:{contract}"
+        for check, witnesses in checks.items():
+            if contract == "RouterSettlementFV":
+                property_id = "routedSettlement"
+            elif "Capacity" in check:
+                property_id = "indexCapacity"
+            else:
+                property_id = "rewardsAndClaims"
+            references[property_id].append(f"halmos|{contract}|{check}")
+            references[property_id].extend(f"foundry|productionWitnesses|{suite}|{name}"
+                                           for name in sorted(witnesses))
+    for suite, names in PRODUCTION_FLOWS.items():
+        for property_id in ("backingAndCredit", "custodyIsolation"):
+            references[property_id].extend(f"foundry|productionFlows|{suite}|{name}" for name in sorted(names))
+    references["indexCapacity"].append(
+        "foundry|rewardFlows|test/liquidity/AccrualFlowFV.t.sol:AccrualFlowFV|"
+        "test_SaturationAfterPendingActivationPreservesClaimsAndExit()")
+    references["rewardsAndClaims"].append(
+        "foundry|rewardFlows|test/liquidity/AccrualFlowFV.t.sol:AccrualFlowFV|"
+        "test_MovesWholeCarryToTreasuryOnDenominatorChanges()")
+    router_suite = ".tooling/proof/RouterSettlementFV.t.sol:RouterSettlementFV"
+    for name in ("test_ClosedMarketRejectsWithoutChangingOpening()", "test_UnrelatedCallerCannotEnterHook()"):
+        references["routedSettlement"].append(f"foundry|productionWitnesses|{router_suite}|{name}")
+    for suite, names in SETTLEMENT_FLOWS.items():
+        if suite.endswith(":ConversionCustodyFlowFV"):
+            references["routedSettlement"].extend(f"foundry|settlementFlows|{suite}|{name}" for name in sorted(names))
+    return references
+
+
+def check_production_refinements(results):
+    require(set(results) >= {"model", "certora", "evm", "diagnostics"}, "Incomplete full replay")
+    check_inventory([row.get("identity") for row in results["diagnostics"]],
+                    DIAGNOSTIC_REQUIREMENTS, "Required earlier dispositions")
+    references = refinement_references()
+    check_inventory(list(references), {"indexCapacity", "rewardsAndClaims", "backingAndCredit",
+                                       "custodyIsolation", "routedSettlement"}, "Production properties")
+    check_inventory(list(PRODUCTION_TRANSITIONS), PRODUCTION_SYMBOLIC, "Production transition contracts")
+    check_inventory(list(PRODUCTION_WITNESSES), PRODUCTION_REQUIRED_WITNESSES, "Production witness suites")
+    for suite, expected in PRODUCTION_REQUIRED_WITNESSES.items():
+        check_inventory(list(PRODUCTION_WITNESSES[suite]), expected, suite + " endpoint witnesses")
+    required_flows = {"test/liquidity/ComposedCustodyFlowFV.t.sol:ComposedCustodyFlowFV": cases("""
+        test_ThreeBasketCreditSettlementAndRestart test_ImpairedBasketPreservesHealthySiblings
+    """)}
+    check_inventory(list(PRODUCTION_FLOWS), required_flows, "Composed production suites")
+    for suite, expected in required_flows.items():
+        check_inventory(list(PRODUCTION_FLOWS[suite]), expected, suite + " composed histories")
+    for contract, checks in PRODUCTION_TRANSITIONS.items():
+        check_inventory(list(checks), PRODUCTION_SYMBOLIC[contract], contract + " production transitions")
+        require(all(checks.values()), (contract, "Missing production witness"))
+    expected_witnesses = {
+        contract: {check: sorted(witnesses) for check, witnesses in checks.items()}
+        for contract, checks in PRODUCTION_TRANSITIONS.items()
+    }
+    require(results["evm"].get("productionTransitionWitnesses") == expected_witnesses,
+            "Incomplete production transition witnesses")
+    accepted = {}
+    for name, required in references.items():
+        require(len(required) == len(set(required)), (name, "Duplicate refinement evidence"))
+        for reference in required:
+            require_passed_evidence(results, reference, name)
+        accepted[name] = dict(evidence=required, status="passed within documented bounds")
+    return accepted
 
 def check_reward_transition_witnesses(transitions, expected):
     check_inventory(list(transitions), expected, "Reward transition contracts")
@@ -1230,7 +1401,7 @@ def evm(out, env, only):
     concrete = dict(env, FOUNDRY_CODE_SIZE_LIMIT="250000")
     tests = ["forge", "test", "--threads", "2", "-vv"]
     specialized_suites = (COMPACT_WITNESSES | CREDIT_WITNESSES | REWARD_WITNESSES
-                          | SETTLEMENT_WITNESSES | CUSTODY_MATRIX)
+                          | SETTLEMENT_WITNESSES | PRODUCTION_WITNESSES | CUSTODY_MATRIX)
     excluded = "^(?:" + "|".join(sorted(suite.rsplit(":", 1)[1] for suite in specialized_suites)) + ")$"
     witnesses = run(d, "witness", tests + ["--no-match-contract", excluded], concrete)
     check_forge_inventory(witnesses, WALLET_WITNESSES)
@@ -1240,6 +1411,7 @@ def evm(out, env, only):
     forge_named(d, "credit-witnesses", CREDIT_WITNESSES, tests, concrete)
     forge_named(d, "reward-witnesses", REWARD_WITNESSES, tests, concrete)
     forge_named(d, "settlement-witnesses", SETTLEMENT_WITNESSES, tests, concrete)
+    forge_named(d, "production-witnesses", PRODUCTION_WITNESSES, tests, concrete)
     matrix = run(d, "matrix", tests + ["--match-contract", "^MatrixFV$", "--match-test", "^test_pair"], concrete)
     check_forge_inventory(matrix, CUSTODY_MATRIX)
     check_forge_sections(matrix, "MatrixFV")
@@ -1273,6 +1445,12 @@ def evm(out, env, only):
             artifact(d / "out", name, rows, source="ZapFV.t.sol")
         for name in ("BasketConversionFacet", "BasketRedemptionFacet", "StaticsBasketConversionZap"):
             artifact(d / "out", name, rows)
+    if "RouterSettlementFV" in selection:
+        for name in ("RouterSettlementManagerFV", "RouterSettlementHostFV", "RouterSettlementHookFV"):
+            artifact(d / "out", name, rows, source="RouterSettlementFV.t.sol")
+        for name in ("StaticsBasketConversionHook", "BasketConversionFacet", "BasketSettlementFacet",
+                     "BasketRedemptionFacet", "StaticsBasketToken", "StaticsBasketRewardLedger"):
+            artifact(d / "out", name, rows)
     (d / "bytecodes.json").write_text(json.dumps(rows, indent=2))
     inventories = {
         "baseline": BASELINE_REGRESSIONS,
@@ -1289,6 +1467,8 @@ def evm(out, env, only):
         "settlementFlows": SETTLEMENT_FLOWS,
         "settlementWitnesses": SETTLEMENT_WITNESSES,
         "routerRegressions": ROUTER_REGRESSIONS,
+        "productionFlows": PRODUCTION_FLOWS,
+        "productionWitnesses": PRODUCTION_WITNESSES,
     }
     return {
         "halmos": results,
@@ -1300,6 +1480,10 @@ def evm(out, env, only):
         "settlementTransitionWitnesses": {
             contract: {check: sorted(witnesses) for check, witnesses in checks.items()}
             for contract, checks in SETTLEMENT_TRANSITIONS.items() if contract in results
+        },
+        "productionTransitionWitnesses": {
+            contract: {check: sorted(witnesses) for check, witnesses in checks.items()}
+            for contract, checks in PRODUCTION_TRANSITIONS.items() if contract in results
         },
         "foundry": {**{label: sum(map(len, suites.values())) for label, suites in inventories.items()},
                     **PACKED_COVERAGE},
