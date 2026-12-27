@@ -1016,7 +1016,7 @@ PRODUCTION_SYMBOLIC = {
     "RouterSettlementFV": {
         "check_RouterSalePreservesOpening(uint256,uint256,uint256)": 1,
         "check_ExternalSaleAddsInbound(uint256,uint256,uint256)": 1,
-        "check_BuyAddsOutbound(uint256,uint256,uint256)": 1,
+        "check_BuyAddsOutbound(uint256,uint256,uint256)": 2,
         "check_LateBoundRollbackAndRetry(uint256,uint256,uint256)": 1,
     },
 }
@@ -1399,6 +1399,8 @@ def run_symbolic_contract(directory, contract, expected, env, diagnostic=False):
     # Isolate the new composed checks so one contract cannot hide an expensive
     # property behind another. Every raw report is checked before aggregation.
     groups = [{name: expected[name]} for name in sorted(expected)] if contract in PRODUCTION_SYMBOLIC else [expected]
+    solver = (["--solver-command", "cvc5 --lang=smt2 --produce-models"]
+              if contract == "RouterSettlementFV" else ["--solver", "z3"])
     tests, log, part_paths = [], "", []
     for index, selected in enumerate(groups):
         names = (re.escape(signature.split("(", 1)[0]) for signature in sorted(selected))
@@ -1406,7 +1408,7 @@ def run_symbolic_contract(directory, contract, expected, env, diagnostic=False):
         label = f"{contract}-{index:02d}" if contract in PRODUCTION_SYMBOLIC else contract
         path = directory / (label + ".json")
         log = run(directory, label, ["halmos", "--root", directory, "--contract", contract, "--match-test", pattern,
-                                   "--storage-layout", "generic", "--loop", "32", "--solver", "z3",
+                                   "--storage-layout", "generic", "--loop", "32", *solver,
                                    "--solver-threads", "2", "--solver-timeout-branching", "5s",
                                    "--solver-timeout-assertion", "30s", "--solver-max-memory", "2048",
                                    "--forge-build-out", "out", "--json-output", path], env, 500)

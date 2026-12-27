@@ -393,6 +393,8 @@ Each production symbolic check has a separate raw report and execution bound.
 Replay validates every raw report before constructing the contract-level
 inventory. A shared complete endpoint history can witness both frontier
 prediction and commitment.
+The router checks use the pinned cvc5 executable through Halmos. Other
+symbolic checks retain Z3. Both versions are checked before replay begins.
 Symbolic path totals also include implementation branches and remain distinct
 from semantic transition coverage. Assumptions and bounds of each existing
 model continue to apply.
