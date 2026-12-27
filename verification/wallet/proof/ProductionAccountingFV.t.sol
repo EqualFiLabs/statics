@@ -66,6 +66,7 @@ contract ProductionAccountingFV is Test {
 
     function path_SymbolicClaimConservation(uint256 first, uint256 second) external {
         ClaimReference memory ref = _claimPrefix(first, second);
+        assert(ref.alice == (first + second) / 3 && ref.bob == 2 * (first + second) / 3);
         _burnPair(1, 2);
         assert(ledger.takeReward(ALICE, ASSET) == 0);
         assert(ledger.takeReward(BOB, ASSET) == ref.bob);
@@ -95,18 +96,18 @@ contract ProductionAccountingFV is Test {
         uint256 neighborAlice = ledger.earned(ALICE, NEIGHBOR);
         uint256 neighborBob = ledger.earned(BOB, NEIGHBOR);
         uint256 firstPaid = ledger.takeReward(ALICE, ASSET);
-        assert(firstPaid == first / 3);
+        _assertFloor(firstPaid, first, 3);
         assert(ledger.earned(BOB, ASSET) == bobBefore);
         assert(ledger.earned(ALICE, NEIGHBOR) == neighborAlice && ledger.earned(BOB, NEIGHBOR) == neighborBob);
 
         ledger.accrueReserved(ASSET, second);
         uint256 total = first + second;
-        _assertBook(ASSET, total * RAY / 3, total % 3, total);
-        uint256 alice = total / 3;
-        uint256 bob = 2 * total / 3;
+        _assertThreeShareBook(total);
         uint256 secondPaid = ledger.takeReward(ALICE, ASSET);
-        assert(firstPaid + secondPaid == alice);
-        assert(ledger.earned(BOB, ASSET) == bob);
+        uint256 alice = firstPaid + secondPaid;
+        uint256 bob = ledger.earned(BOB, ASSET);
+        _assertFloor(alice, total, 3);
+        _assertFloor(bob, 2 * total, 3);
         assert(ledger.earned(ALICE, NEIGHBOR) == neighborAlice && ledger.earned(BOB, NEIGHBOR) == neighborBob);
 
         ref = ClaimReference(total, alice, bob);
@@ -120,6 +121,8 @@ contract ProductionAccountingFV is Test {
 
     function path_SymbolicDenominatorChange(uint256 first, uint256 second) external {
         ClaimReference memory ref = _denominatorPrefix(first, second);
+        uint256 expectedIndex = first * RAY / 3 + second * (RAY / 4);
+        assert(ref.alice == 3 * expectedIndex / RAY && ref.bob == second / 4);
         _burnPair(3, 1);
         assert(ledger.takeReward(ALICE, ASSET) == ref.alice);
         assert(ledger.takeReward(BOB, ASSET) == ref.bob);
@@ -137,6 +140,7 @@ contract ProductionAccountingFV is Test {
         token.mint(ALICE, 3);
         vm.warp(124 hours);
         ledger.accrueReserved(ASSET, first);
+        uint256 firstIndex = _assertThreeShareBook(first);
         token.mint(BOB, 1);
         assert(ledger.effectiveEligibleShares() == 3);
         vm.warp(148 hours);
@@ -144,11 +148,12 @@ contract ProductionAccountingFV is Test {
 
         ledger.accrueReserved(ASSET, second);
         // The denominator change discards the old sub-unit index remainder.
-        uint256 index = first * RAY / 3 + second * (RAY / 4);
+        uint256 index = firstIndex + second * (RAY / 4);
         _assertBook(ASSET, index, 0, first + second);
-        uint256 alice = 3 * index / RAY;
-        uint256 bob = second / 4;
-        assert(ledger.earned(ALICE, ASSET) == alice && ledger.earned(BOB, ASSET) == bob);
+        uint256 alice = ledger.earned(ALICE, ASSET);
+        uint256 bob = ledger.earned(BOB, ASSET);
+        _assertFloor(alice, 3 * index, RAY);
+        _assertFloor(bob, second, 4);
         assert(ledger.earned(ALICE, NEIGHBOR) == 0 && ledger.earned(BOB, NEIGHBOR) == 0);
 
         ref = ClaimReference(first + second, alice, bob);
@@ -348,6 +353,21 @@ contract ProductionAccountingFV is Test {
     function _assertBook(address asset, uint256 index, uint256 carry, uint256 funded) private view {
         (uint256 actualIndex, uint256 actualCarry, uint256 indexedAmount,) = ledger.rewardIndexState(asset);
         assert(actualIndex == index && actualCarry == carry && indexedAmount == funded);
+    }
+
+    function _assertThreeShareBook(uint256 funded) private view returns (uint256 index) {
+        uint256 carry;
+        uint256 indexedAmount;
+        (index, carry, indexedAmount,) = ledger.rewardIndexState(ASSET);
+        // These bounds and equality uniquely characterize both quotient and remainder.
+        assert(carry < 3 && indexedAmount == funded);
+        assert(index * 3 + carry == funded * RAY);
+    }
+
+    function _assertFloor(uint256 quotient, uint256 numerator, uint256 denominator) private pure {
+        // Exact floor characterization avoids computing a second wide reference division.
+        assert(quotient * denominator <= numerator);
+        assert(numerator < (quotient + 1) * denominator);
     }
 
     function _assertCapacity(uint256 capacity) private {
