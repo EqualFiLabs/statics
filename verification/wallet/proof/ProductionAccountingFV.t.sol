@@ -107,7 +107,7 @@ contract ProductionAccountingFV is Test {
         _assertArithmeticCutpoint(first, 3);
         _assertArithmeticCutpoint(second, 3);
         _assertArithmeticCutpoint(first + second, 3);
-        _assertOrdinaryCapacityCutpoint(first * RAY / 3, 3);
+        _assertOrdinaryCapacityCutpoint(RAY * first / 3, 3);
         _mintPair(1, 2);
         vm.warp(124 hours);
         ledger.accrueReserved(ASSET, first);
@@ -150,7 +150,7 @@ contract ProductionAccountingFV is Test {
 
     function path_SymbolicDenominatorChange(uint256 first, uint256 second) external {
         ClaimReference memory ref = _denominatorPrefix(first, second);
-        uint256 expectedIndex = first * RAY / 3 + second * (RAY / 4);
+        uint256 expectedIndex = RAY * first / 3 + (RAY / 4) * second;
         assert(ref.alice == 3 * expectedIndex / RAY && ref.bob == second / 4);
         _burnPair(3, 1);
         assert(ledger.takeReward(ALICE, ASSET) == ref.alice);
@@ -168,7 +168,7 @@ contract ProductionAccountingFV is Test {
         require(first > 0 && first <= type(uint16).max && second > 0 && second <= type(uint16).max);
         _assertArithmeticCutpoint(first, 3);
         _assertArithmeticCutpoint(second, 4);
-        _assertOrdinaryCapacityCutpoint(first * RAY / 3, 4);
+        _assertOrdinaryCapacityCutpoint(RAY * first / 3, 4);
         token.mint(ALICE, 3);
         vm.warp(124 hours);
         ledger.accrueReserved(ASSET, first);
@@ -180,7 +180,7 @@ contract ProductionAccountingFV is Test {
 
         ledger.accrueReserved(ASSET, second);
         // The denominator change discards the old sub-unit index remainder.
-        uint256 index = firstIndex + second * (RAY / 4);
+        uint256 index = firstIndex + (RAY / 4) * second;
         _assertBook(ASSET, index, 0, first + second);
         uint256 alice = ledger.earned(ALICE, ASSET);
         uint256 bob = ledger.earned(BOB, ASSET);
@@ -239,7 +239,7 @@ contract ProductionAccountingFV is Test {
         // Expanding prefix = INDEX_BASE_PREFIX - headroom gives these same references.
         // A uint16 headroom keeps both subtractions positive and headroom * RAY representable.
         uint256 funded = INDEX_BASE_FUNDED - 3 * headroom;
-        uint256 index = INDEX_BASE_INDEX - headroom * RAY;
+        uint256 index = INDEX_BASE_INDEX - RAY * headroom;
         // The constant seed and small top-up have the same denominator and accounting period.
         // They reach the original symbolic funding's exact index, carry and indexed amount.
         ledger.accrueReserved(ASSET, INDEX_SEED_FUNDED);
@@ -259,7 +259,7 @@ contract ProductionAccountingFV is Test {
 
     function _commitIndexFrontier(Frontier memory ref) private {
         ledger.accrueReserved(ASSET, ref.capacity);
-        _assertBook(ASSET, ref.index + ref.capacity * (RAY / 4), 0, ref.funded + ref.capacity);
+        _assertBook(ASSET, ref.index + (RAY / 4) * ref.capacity, 0, ref.funded + ref.capacity);
     }
 
     function check_IndexedAmountCapacityFrontier(uint16 headroom) public {
@@ -337,7 +337,7 @@ contract ProductionAccountingFV is Test {
 
     function _commitIndexedAmountFrontier(Frontier memory ref) private {
         ledger.accrueReserved(ASSET, ref.capacity);
-        _assertBook(ASSET, ref.index + ref.capacity / 4, (ref.capacity % 4) * RAY, MAX);
+        _assertBook(ASSET, ref.index + ref.capacity / 4, RAY * (ref.capacity % 4), MAX);
         assert(ledger.treasuryDust(ASSET) == 1);
     }
 
@@ -390,7 +390,7 @@ contract ProductionAccountingFV is Test {
     }
 
     function _assertIndexCapacityCutpoints(uint256 headroom) private pure {
-        uint256 index = INDEX_BASE_INDEX - headroom * RAY;
+        uint256 index = INDEX_BASE_INDEX - RAY * headroom;
         uint256 capacity = INDEX_BASE_CAPACITY + 4 * headroom;
         _assertArithmeticCutpoint(3 * (MAX_HEADROOM - headroom), 3);
         _assertArithmeticCutpoint(capacity - 1, 4);
@@ -441,7 +441,7 @@ contract ProductionAccountingFV is Test {
         (index, carry, indexedAmount,) = ledger.rewardIndexState(ASSET);
         // These bounds and equality uniquely characterize both quotient and remainder.
         assert(carry < 3 && indexedAmount == funded);
-        assert(index * 3 + carry == funded * RAY);
+        assert(3 * index + carry == RAY * funded);
     }
 
     function _assertOrdinaryCapacityCutpoint(uint256 index, uint256 supply) private pure {
@@ -449,27 +449,29 @@ contract ProductionAccountingFV is Test {
         assert(supply >= 1 && supply <= 4);
         (uint256 high, uint256 low) = Math.mul512(MAX - index, supply);
         // Expanding the product yields high word supply-1 and this representable low word.
-        assert(high == supply - 1 && low == MAX - (supply - 1) - index * supply);
+        assert(high == supply - 1 && low == MAX - (supply - 1) - supply * index);
     }
 
     function _assertArithmeticCutpoint(uint256 amount, uint256 denominator) private pure {
         // Assert these arithmetic facts before production calls, so each is a checked obligation.
         // Guarded callers use fixed positive denominators and amounts within the uint32 range.
         assert(amount <= type(uint32).max);
-        uint256 product = amount * RAY;
+        // Keep the constant operand first: checked multiplication then avoids
+        // introducing division by a symbolic amount in its overflow guard.
+        uint256 product = RAY * amount;
         assert(product < MAX);
         assert(mulmod(amount, RAY, MAX) == product);
         uint256 quotient = product / denominator;
         uint256 remainder = product % denominator;
         assert(remainder < denominator);
         assert(mulmod(amount, RAY, denominator) == remainder);
-        assert(quotient * denominator + remainder == product);
+        assert(denominator * quotient + remainder == product);
     }
 
     function _assertFloor(uint256 quotient, uint256 numerator, uint256 denominator) private pure {
         // Exact floor characterization avoids computing a second wide reference division.
-        assert(quotient * denominator <= numerator);
-        assert(numerator < (quotient + 1) * denominator);
+        assert(denominator * quotient <= numerator);
+        assert(numerator < denominator * (quotient + 1));
     }
 
     function _assertAliceRewardState(uint256 checkpoint, uint256 pending, uint256 mature, uint256 packedTimes)
