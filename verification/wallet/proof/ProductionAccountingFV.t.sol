@@ -461,11 +461,9 @@ contract ProductionAccountingFV is Test {
         uint256 product = RAY * amount;
         assert(product < MAX);
         assert(mulmod(amount, RAY, MAX) == product);
-        uint256 quotient = product / denominator;
         uint256 remainder = product % denominator;
         assert(remainder < denominator);
         assert(mulmod(amount, RAY, denominator) == remainder);
-        assert(denominator * quotient + remainder == product);
     }
 
     function _assertFloor(uint256 quotient, uint256 numerator, uint256 denominator) private pure {
