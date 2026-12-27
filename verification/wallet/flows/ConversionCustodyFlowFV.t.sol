@@ -47,6 +47,8 @@ contract ConversionCustodyFlowFV is BasketConversionTestBase {
         uint256 managerShares;
         uint256 diamondShares;
         uint256 weight;
+        uint256 inbound;
+        uint256 outbound;
     }
 
     function test_ZapBuyMultihopCustodyAndLateRollback() public {
@@ -61,6 +63,28 @@ contract ConversionCustodyFlowFV is BasketConversionTestBase {
         this.checkConversionCustody(false, true);
     }
 
+    function test_RepeatedRoutedSellsPreserveSettlementState() public {
+        this.checkRepeatedRoutedSells();
+    }
+
+    function checkRepeatedRoutedSells() external {
+        assertEq(msg.sender, address(this));
+        Trade memory t = _prepare(false, true);
+        BasketConversionRequest memory request = _request(t.fixture, false, true);
+        (IERC20 input, address spender) = _approval(t);
+        vm.prank(alice);
+        assertTrue(input.approve(spender, 2 * SHARES));
+        _assertZeroOpeningBudget(t.fixture.token);
+
+        // Traverse two complete unlocks under one finite allowance and in
+        // the same transaction. Each sale reconciles its own custody.
+        assertGt(_accept(t, request, 1), 1);
+        assertEq(input.allowance(alice, spender), SHARES);
+        assertGt(_accept(t, request, 1), 1);
+        assertEq(input.allowance(alice, spender), 0);
+        _checkCallbacks(t, request);
+    }
+
     // Keep the failed trade, retry and terminal transient read in one call frame.
     function checkConversionCustody(bool buying, bool routed) external {
         assertEq(msg.sender, address(this));
@@ -71,10 +95,17 @@ contract ConversionCustodyFlowFV is BasketConversionTestBase {
         vm.prank(alice);
         assertTrue(input.approve(spender, buying ? total : SHARES));
 
+        _assertZeroOpeningBudget(t.fixture.token);
         _rejectLate(t, request, total);
-        _accept(t, request, total);
+        assertEq(_accept(t, request, total), total);
         assertEq(input.allowance(alice, spender), 0);
         _checkCallbacks(t, request);
+    }
+
+    function _assertZeroOpeningBudget(address token) private view {
+        (uint256 inbound, uint256 outbound) = IStaticsBasketToken(token).settlementBudgets();
+        assertEq(inbound, 0);
+        assertEq(outbound, 0);
     }
 
     function _prepare(bool buying, bool routed) private returns (Trade memory t) {
@@ -150,21 +181,24 @@ contract ConversionCustodyFlowFV is BasketConversionTestBase {
         request.limit = original;
     }
 
-    function _accept(Trade memory t, BasketConversionRequest memory request, uint256 total) private {
+    function _accept(Trade memory t, BasketConversionRequest memory request, uint256 limit)
+        private
+        returns (uint256 total)
+    {
         address[4] memory assets = _currencies(t);
         IStaticsBasketRewardLedger ledger = IStaticsBasketToken(t.fixture.token).rewardLedger();
         Snapshot memory before = _snapshot(t, assets, ledger);
         uint256[] memory amounts =
             t.buying ? baskets.quoteMint(t.fixture.basketId, SHARES) : baskets.quoteRedeem(t.fixture.basketId, SHARES);
 
-        request.limit = total;
-        assertEq(_execute(t, request, total), total);
+        request.limit = limit;
+        total = _execute(t, request, limit);
         assertNotEq(_poolBooks(t.fixture.routes[0].pools[0]), before.quotePool);
         assertEq(_adapterBalances(t), before.adapters);
         _assertShareBalances(t, before);
         assertEq(ledger.effectiveEligibleShares(), t.buying ? before.weight : before.weight - SHARES);
         _assertBacking(t.fixture);
-        _assertTerminal(t, ledger, assets);
+        _assertTerminal(t, ledger, assets, before);
         for (uint256 i; i < assets.length; ++i) {
             _assertCurrency(t, assets[i], before.currencies[i], i < amounts.length ? amounts[i] : 0, total);
         }
@@ -187,6 +221,7 @@ contract ConversionCustodyFlowFV is BasketConversionTestBase {
         before.managerShares = basket.balanceOf(address(pm));
         before.diamondShares = basket.balanceOf(address(diamond));
         before.weight = ledger.effectiveEligibleShares();
+        (before.inbound, before.outbound) = IStaticsBasketToken(t.fixture.token).settlementBudgets();
     }
 
     function _assertShareBalances(Trade memory t, Snapshot memory before) private view {
@@ -220,15 +255,19 @@ contract ConversionCustodyFlowFV is BasketConversionTestBase {
         assertEq(afterTrade.fees - before.fees, t.buying ? moved - principal : principal - moved);
     }
 
-    function _assertTerminal(Trade memory t, IStaticsBasketRewardLedger ledger, address[4] memory assets) private view {
+    function _assertTerminal(
+        Trade memory t,
+        IStaticsBasketRewardLedger ledger,
+        address[4] memory assets,
+        Snapshot memory before
+    ) private view {
         assertFalse(pm.isUnlocked());
         assertEq(pm.getNonzeroDeltaCount(), 0);
         (uint256 inbound, uint256 outbound) = IStaticsBasketToken(t.fixture.token).settlementBudgets();
-        // Router prefund and hook settlement net at the manager. The inbound
-        // budget remains transient until the transaction ends. Neither zap
-        // grants a directional budget and no path here grants outbound budget.
-        assertEq(inbound, t.routed ? SHARES : 0);
-        assertEq(outbound, 0);
+        // The exact prefund consumes its own inbound grant. The conversion
+        // hook issues the sell claim without a second directional grant.
+        assertEq(inbound, before.inbound);
+        assertEq(outbound, before.outbound);
         address[5] memory excluded =
             [address(pm), address(diamond), address(conversionZap), address(conversionHook), address(conversionRouter)];
         bytes32 empty = keccak256(abi.encode(uint256(0), uint256(0), uint40(0), uint40(0)));
@@ -240,6 +279,7 @@ contract ConversionCustodyFlowFV is BasketConversionTestBase {
                 assertEq(pm.balanceOf(excluded[i], uint160(assets[j])), 0);
                 if (ledger.isRewardAsset(assets[j])) assertEq(ledger.earned(excluded[i], assets[j]), 0);
             }
+            assertEq(pm.currencyDelta(excluded[i], Currency.wrap(t.fixture.token)), 0);
             assertEq(pm.balanceOf(excluded[i], uint160(t.fixture.token)), 0);
         }
     }
