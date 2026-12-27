@@ -163,7 +163,8 @@ contract ProductionAccountingFV is Test {
     }
 
     function check_IndexCapacityFrontier(uint16 headroom) public {
-        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexCapacityPrediction, (headroom)));
+        uint256 partitioned = _partitionHeadroom(headroom);
+        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexCapacityPrediction, (partitioned)));
         assert(reached);
     }
 
@@ -191,7 +192,8 @@ contract ProductionAccountingFV is Test {
     }
 
     function check_IndexCapacityCommit(uint16 headroom) public {
-        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexCapacityCommit, (headroom)));
+        uint256 partitioned = _partitionHeadroom(headroom);
+        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexCapacityCommit, (partitioned)));
         assert(reached);
     }
 
@@ -233,7 +235,8 @@ contract ProductionAccountingFV is Test {
     }
 
     function check_IndexedAmountCapacityFrontier(uint16 headroom) public {
-        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexedAmountCapacityPrediction, (headroom)));
+        uint256 partitioned = _partitionHeadroom(headroom);
+        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexedAmountCapacityPrediction, (partitioned)));
         assert(reached);
     }
 
@@ -262,7 +265,8 @@ contract ProductionAccountingFV is Test {
     }
 
     function check_IndexedAmountCapacityCommit(uint16 headroom) public {
-        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexedAmountCapacityCommit, (headroom)));
+        uint256 partitioned = _partitionHeadroom(headroom);
+        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexedAmountCapacityCommit, (partitioned)));
         assert(reached);
     }
 
@@ -356,6 +360,22 @@ contract ProductionAccountingFV is Test {
 
     function testReachabilityIndexedAmountCapacityMaximum() public {
         this.path_IndexedAmountCapacityFrontier(type(uint16).max);
+    }
+
+    function _partitionHeadroom(uint16 headroom) private pure returns (uint256 partitioned) {
+        // Six independent high-bit branches expose 64 complete, disjoint solver partitions.
+        // The low ten bits retain their full symbolic range in every partition.
+        uint256 word = headroom;
+        uint256 coarse;
+        if ((word & 32768) != 0) coarse += 32768;
+        if ((word & 16384) != 0) coarse += 16384;
+        if ((word & 8192) != 0) coarse += 8192;
+        if ((word & 4096) != 0) coarse += 4096;
+        if ((word & 2048) != 0) coarse += 2048;
+        if ((word & 1024) != 0) coarse += 1024;
+        uint256 fine = word & 1023;
+        partitioned = coarse + fine;
+        assert(partitioned == word);
     }
 
     function _mintPair(uint256 alice, uint256 bob) private {
