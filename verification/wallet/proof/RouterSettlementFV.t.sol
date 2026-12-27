@@ -65,20 +65,36 @@ contract RouterSettlementHostFV is BasketHolderRewardsFacet {
     {
         conversion = address(new BasketConversionFacet(hook, zap, address(0x42042), IPoolManager(manager)));
         redemption = address(new BasketRedemptionFacet());
+        token = _installToken(quote, manager, zap, hook);
+        (id, key) = _register(token, quote, hook);
+    }
+
+    function _installToken(address quote, address manager, address zap, address hook)
+        private
+        returns (StaticsBasketToken token)
+    {
         token = new StaticsBasketToken("Router Shares", "ROUTE", address(this), 0, IPoolManager(manager));
-        address[] memory constituents = new address[](1);
-        constituents[0] = quote;
-        address[3] memory excluded = [hook, zap, address(0x42042)];
-        StaticsBasketRewardLedger ledger =
-            new StaticsBasketRewardLedger(address(this), manager, address(token), constituents, excluded);
-        token.bindRewardLedger(ledger, ledger.rewardTermsHash());
+        {
+            address[] memory constituents = new address[](1);
+            constituents[0] = quote;
+            address[3] memory excluded = [hook, zap, address(0x42042)];
+            StaticsBasketRewardLedger ledger =
+                new StaticsBasketRewardLedger(address(this), manager, address(token), constituents, excluded);
+            token.bindRewardLedger(ledger, ledger.rewardTermsHash());
+        }
         LibBasket.Basket storage configured = LibBasket.basketStorage().baskets[0];
         configured.token = address(token);
         configured.status = IStaticsBasket.BasketStatus.Active;
-        configured.assets = constituents;
+        configured.assets.push(quote);
         configured.bundleAmounts.push(1 ether);
         LibBasket.basketStorage().basketDistributors[0][zap] = true;
         LibBasket.registerToken(address(token), 0);
+    }
+
+    function _register(StaticsBasketToken token, address quote, address hook)
+        private
+        returns (PoolId id, PoolKey memory key)
+    {
         (address first, address second) = address(token) < quote ? (address(token), quote) : (quote, address(token));
         key = PoolKey(Currency.wrap(first), Currency.wrap(second), 0, 1, IHooks(hook));
         id = key.toId();
