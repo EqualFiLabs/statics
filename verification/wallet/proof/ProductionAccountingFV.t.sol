@@ -8,6 +8,7 @@ import {StaticsBasketToken as Token} from "../../src/tokens/StaticsBasketToken.s
 
 /// @dev Production callbacks, funding, claims and burns refine an independent integer reference.
 /// The ledger assumes protocol-reserved receipts. AccrualFlowFV separately exercises their custody.
+/// Symbolic checks cover the stated prefixes and commits. Concrete witnesses retain full exit histories.
 contract ProductionAccountingFV is Test {
     uint256 private constant RAY = 1e27;
     uint256 private constant MAX = type(uint256).max;
@@ -18,6 +19,18 @@ contract ProductionAccountingFV is Test {
 
     Token private token;
     Ledger private ledger;
+
+    struct ClaimReference {
+        uint256 total;
+        uint256 alice;
+        uint256 bob;
+    }
+
+    struct Frontier {
+        uint256 funded;
+        uint256 index;
+        uint256 capacity;
+    }
 
     function setUp() public {
         vm.warp(100 hours);
@@ -41,11 +54,30 @@ contract ProductionAccountingFV is Test {
 
     function check_SymbolicClaimConservation(uint16 first, uint16 second) public {
         vm.assume(first > 0 && second > 0);
-        (bool reached,) = address(this).call(abi.encodeCall(this.path_SymbolicClaimConservation, (first, second)));
+        (bool reached,) = address(this).call(abi.encodeCall(this.path_SymbolicClaimPrefix, (first, second)));
         assert(reached);
     }
 
     function path_SymbolicClaimConservation(uint256 first, uint256 second) external {
+        ClaimReference memory ref = _claimPrefix(first, second);
+        _burnPair(1, 2);
+        assert(ledger.takeReward(ALICE, ASSET) == 0);
+        assert(ledger.takeReward(BOB, ASSET) == ref.bob);
+        uint256 dust = ledger.takeTreasuryDust(ASSET);
+        assert(ref.alice + ref.bob + dust == ref.total);
+        assert(ledger.takeReward(ALICE, NEIGHBOR) == second / 3);
+        assert(ledger.takeReward(BOB, NEIGHBOR) == 2 * second / 3);
+        assert(second / 3 + 2 * second / 3 + ledger.takeTreasuryDust(NEIGHBOR) == second);
+        _assertCleared(ASSET);
+        _assertCleared(NEIGHBOR);
+    }
+
+    /// @dev The symbolic check stops before closure. The concrete path above continues through exit.
+    function path_SymbolicClaimPrefix(uint256 first, uint256 second) external {
+        _claimPrefix(first, second);
+    }
+
+    function _claimPrefix(uint256 first, uint256 second) private returns (ClaimReference memory ref) {
         require(msg.sender == address(this));
         require(first > 0 && first <= type(uint16).max && second > 0 && second <= type(uint16).max);
         _mintPair(1, 2);
@@ -71,25 +103,29 @@ contract ProductionAccountingFV is Test {
         assert(ledger.earned(BOB, ASSET) == bob);
         assert(ledger.earned(ALICE, NEIGHBOR) == neighborAlice && ledger.earned(BOB, NEIGHBOR) == neighborBob);
 
-        _burnPair(1, 2);
-        assert(ledger.takeReward(ALICE, ASSET) == 0);
-        assert(ledger.takeReward(BOB, ASSET) == bob);
-        uint256 dust = ledger.takeTreasuryDust(ASSET);
-        assert(firstPaid + secondPaid + bob + dust == total);
-        assert(ledger.takeReward(ALICE, NEIGHBOR) == second / 3);
-        assert(ledger.takeReward(BOB, NEIGHBOR) == 2 * second / 3);
-        assert(second / 3 + 2 * second / 3 + ledger.takeTreasuryDust(NEIGHBOR) == second);
-        _assertCleared(ASSET);
-        _assertCleared(NEIGHBOR);
+        ref = ClaimReference(total, alice, bob);
     }
 
     function check_SymbolicDenominatorChange(uint16 first, uint16 second) public {
         vm.assume(first > 0 && second > 0);
-        (bool reached,) = address(this).call(abi.encodeCall(this.path_SymbolicDenominatorChange, (first, second)));
+        (bool reached,) = address(this).call(abi.encodeCall(this.path_SymbolicDenominatorPrefix, (first, second)));
         assert(reached);
     }
 
     function path_SymbolicDenominatorChange(uint256 first, uint256 second) external {
+        ClaimReference memory ref = _denominatorPrefix(first, second);
+        _burnPair(3, 1);
+        assert(ledger.takeReward(ALICE, ASSET) == ref.alice);
+        assert(ledger.takeReward(BOB, ASSET) == ref.bob);
+        assert(ref.alice + ref.bob + ledger.takeTreasuryDust(ASSET) == ref.total);
+        _assertCleared(ASSET);
+    }
+
+    function path_SymbolicDenominatorPrefix(uint256 first, uint256 second) external {
+        _denominatorPrefix(first, second);
+    }
+
+    function _denominatorPrefix(uint256 first, uint256 second) private returns (ClaimReference memory ref) {
         require(msg.sender == address(this));
         require(first > 0 && first <= type(uint16).max && second > 0 && second <= type(uint16).max);
         token.mint(ALICE, 3);
@@ -109,19 +145,49 @@ contract ProductionAccountingFV is Test {
         assert(ledger.earned(ALICE, ASSET) == alice && ledger.earned(BOB, ASSET) == bob);
         assert(ledger.earned(ALICE, NEIGHBOR) == 0 && ledger.earned(BOB, NEIGHBOR) == 0);
 
-        _burnPair(3, 1);
-        assert(ledger.takeReward(ALICE, ASSET) == alice);
-        assert(ledger.takeReward(BOB, ASSET) == bob);
-        assert(alice + bob + ledger.takeTreasuryDust(ASSET) == first + second);
-        _assertCleared(ASSET);
+        ref = ClaimReference(first + second, alice, bob);
     }
 
     function check_IndexCapacityFrontier(uint16 headroom) public {
-        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexCapacityFrontier, (headroom)));
+        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexCapacityPrediction, (headroom)));
         assert(reached);
     }
 
     function path_IndexCapacityFrontier(uint256 headroom) external {
+        Frontier memory ref = _prepareIndexFrontier(headroom);
+        _assertCapacity(ref.capacity);
+        _assertBook(ASSET, ref.index, 1, ref.funded);
+        _commitIndexFrontier(ref);
+        _assertRejected(1);
+
+        _burnPair(3, 1);
+        uint256 alice = ledger.takeReward(ALICE, ASSET);
+        uint256 bob = ledger.takeReward(BOB, ASSET);
+        assert(alice == ref.funded - 1 + (3 * ref.capacity + 3) / 4);
+        assert(bob == ref.capacity / 4);
+        assert(ledger.takeTreasuryDust(ASSET) == 1);
+        assert(alice + bob + 1 == ref.funded + ref.capacity);
+        _assertCleared(ASSET);
+    }
+
+    function path_IndexCapacityPrediction(uint256 headroom) external {
+        Frontier memory ref = _prepareIndexFrontier(headroom);
+        _assertCapacityPrediction(ref.capacity);
+        _assertBook(ASSET, ref.index, 1, ref.funded);
+    }
+
+    function check_IndexCapacityCommit(uint16 headroom) public {
+        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexCapacityCommit, (headroom)));
+        assert(reached);
+    }
+
+    function path_IndexCapacityCommit(uint256 headroom) external {
+        Frontier memory ref = _prepareIndexFrontier(headroom);
+        _commitIndexFrontier(ref);
+        _assertRejectedCall(1);
+    }
+
+    function _prepareIndexFrontier(uint256 headroom) private returns (Frontier memory ref) {
         require(msg.sender == address(this));
         require(headroom <= type(uint16).max);
         token.mint(ALICE, 3);
@@ -136,28 +202,55 @@ contract ProductionAccountingFV is Test {
         assert(ledger.effectiveEligibleShares() == 4);
 
         uint256 capacity = (MAX - index) / (RAY / 4);
-        _assertCapacity(capacity);
-        _assertBook(ASSET, index, 1, funded);
-        ledger.accrueReserved(ASSET, capacity);
-        _assertBook(ASSET, index + capacity * (RAY / 4), 0, funded + capacity);
-        _assertRejected(1);
+        ref = Frontier(funded, index, capacity);
+    }
 
-        _burnPair(3, 1);
-        uint256 alice = ledger.takeReward(ALICE, ASSET);
-        uint256 bob = ledger.takeReward(BOB, ASSET);
-        assert(alice == funded - 1 + (3 * capacity + 3) / 4);
-        assert(bob == capacity / 4);
-        assert(ledger.takeTreasuryDust(ASSET) == 1);
-        assert(alice + bob + 1 == funded + capacity);
-        _assertCleared(ASSET);
+    function _commitIndexFrontier(Frontier memory ref) private {
+        ledger.accrueReserved(ASSET, ref.capacity);
+        _assertBook(ASSET, ref.index + ref.capacity * (RAY / 4), 0, ref.funded + ref.capacity);
     }
 
     function check_IndexedAmountCapacityFrontier(uint16 headroom) public {
-        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexedAmountCapacityFrontier, (headroom)));
+        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexedAmountCapacityPrediction, (headroom)));
         assert(reached);
     }
 
     function path_IndexedAmountCapacityFrontier(uint256 headroom) external {
+        Frontier memory ref = _prepareIndexedAmountFrontier(headroom);
+        _assertCapacity(ref.capacity);
+        _assertBook(ASSET, ref.index, RAY, ref.funded);
+        _commitIndexedAmountFrontier(ref);
+        _assertRejected(1);
+        _burnPair(2 * RAY, 2 * RAY);
+        uint256 alice = ledger.takeReward(ALICE, ASSET);
+        uint256 bob = ledger.takeReward(BOB, ASSET);
+        assert(alice == 2 * (ref.capacity / 4) && bob == alice);
+        uint256 dust = ledger.takeTreasuryDust(ASSET);
+        assert(dust == ref.capacity % 4 + 1);
+        // One unit of the initial funding remains after the first claim.
+        // Reconcile the remaining reserve without forming a lifetime total of MAX+1.
+        assert(alice + bob + dust == ref.capacity + 1);
+        _assertCleared(ASSET);
+    }
+
+    function path_IndexedAmountCapacityPrediction(uint256 headroom) external {
+        Frontier memory ref = _prepareIndexedAmountFrontier(headroom);
+        _assertCapacityPrediction(ref.capacity);
+        _assertBook(ASSET, ref.index, RAY, ref.funded);
+    }
+
+    function check_IndexedAmountCapacityCommit(uint16 headroom) public {
+        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexedAmountCapacityCommit, (headroom)));
+        assert(reached);
+    }
+
+    function path_IndexedAmountCapacityCommit(uint256 headroom) external {
+        Frontier memory ref = _prepareIndexedAmountFrontier(headroom);
+        _commitIndexedAmountFrontier(ref);
+        _assertRejectedCall(1);
+    }
+
+    function _prepareIndexedAmountFrontier(uint256 headroom) private returns (Frontier memory ref) {
         require(msg.sender == address(this));
         require(headroom <= type(uint16).max);
         token.mint(ALICE, 2 * RAY);
@@ -174,23 +267,13 @@ contract ProductionAccountingFV is Test {
         assert(!ledger.canAccrueReserved(ASSET, capacity));
         vm.warp(148 hours);
         assert(ledger.effectiveEligibleShares() == 4 * RAY);
-        _assertCapacity(capacity);
-        _assertBook(ASSET, index, RAY, funded);
+        ref = Frontier(funded, index, capacity);
+    }
 
-        ledger.accrueReserved(ASSET, capacity);
-        _assertBook(ASSET, index + capacity / 4, (capacity % 4) * RAY, MAX);
+    function _commitIndexedAmountFrontier(Frontier memory ref) private {
+        ledger.accrueReserved(ASSET, ref.capacity);
+        _assertBook(ASSET, ref.index + ref.capacity / 4, (ref.capacity % 4) * RAY, MAX);
         assert(ledger.treasuryDust(ASSET) == 1);
-        _assertRejected(1);
-        _burnPair(2 * RAY, 2 * RAY);
-        uint256 alice = ledger.takeReward(ALICE, ASSET);
-        uint256 bob = ledger.takeReward(BOB, ASSET);
-        assert(alice == 2 * (capacity / 4) && bob == alice);
-        uint256 dust = ledger.takeTreasuryDust(ASSET);
-        assert(dust == capacity % 4 + 1);
-        // One unit of the initial funding remains after the first claim.
-        // Reconcile the remaining reserve without forming a lifetime total of MAX+1.
-        assert(alice + bob + dust == capacity + 1);
-        _assertCleared(ASSET);
     }
 
     function testReachabilitySymbolicClaimMinimum() public {
@@ -264,14 +347,25 @@ contract ProductionAccountingFV is Test {
         _assertRejected(capacity + 1);
     }
 
+    function _assertCapacityPrediction(uint256 capacity) private {
+        assert(capacity > 0);
+        assert(ledger.canAccrueReserved(ASSET, capacity - 1));
+        assert(ledger.canAccrueReserved(ASSET, capacity));
+        _assertRejectedCall(capacity + 1);
+    }
+
     function _assertRejected(uint256 amount) private {
         bytes32 before = _fingerprint();
+        _assertRejectedCall(amount);
+        assert(_fingerprint() == before);
+    }
+
+    function _assertRejectedCall(uint256 amount) private {
         assert(!ledger.canAccrueReserved(ASSET, amount));
         (bool ok, bytes memory reason) = address(ledger).call(abi.encodeCall(ledger.accrueReserved, (ASSET, amount)));
         assert(
             !ok && keccak256(reason) == keccak256(abi.encodeWithSelector(Ledger.RewardCapacityExceeded.selector, ASSET))
         );
-        assert(_fingerprint() == before);
     }
 
     function _fingerprint() private view returns (bytes32) {
