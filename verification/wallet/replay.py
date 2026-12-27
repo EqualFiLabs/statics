@@ -25,6 +25,7 @@ CV = {
     "cohorts": (LEDGER, 2, 20),
     "roll": (LEDGER, 2, 20),
     "bounded": (LEDGER, 1, 20),
+    "claimwitnesses": (LEDGER, 1, 20),
 }
 EXTRA = {"claim": (LEDGER, 1, 40), "partitions": (LEDGER, 1, 20)}
 
@@ -72,6 +73,7 @@ CVL_WITNESSES = {
     },
     "roll": {"rollOnClaim": ("m>0 && p>0 && index>0 && paid>0", "m__0__p__0__index__0__paid__0")},
     "bounded": {"claimOnce": CLAIM_WITNESS},
+    "claimwitnesses": dict.fromkeys(("witnessZero", "witnessCurrent", "witnessAccrual"), CLAIM_WITNESS),
     "claim": {"claimOnce": CLAIM_WITNESS},
     "partitions": dict.fromkeys(("claimZero", "claimCurrent", "claimAccrual"), CLAIM_WITNESS),
 }
@@ -293,6 +295,10 @@ def main():
         results["model"] = model(out, env)
     else:
         results["evm"] = evm(out, env, args.only)
+    if not args.only:
+        dispositions = check_diagnostic_dispositions(results)
+        (out / "diagnostics.json").write_text(json.dumps(dispositions, indent=2))
+        results["diagnostics"] = dispositions
     (out / "passed.json").write_text(json.dumps(results, indent=2))
     print("Passed", args.only or "all required checks", flush=True)
 
@@ -1000,6 +1006,179 @@ DIAGNOSTIC_SYMBOLIC = {
 }
 
 
+
+# Independent obligations for every retained optional query. The JSON specification
+# supplies the property, domain, premises and limitations without changing this inventory.
+CLAIM_DECOMPOSITION = (
+    "certora|atomic|exactSingle", "certora|atomic|afterClaim", "certora|atomic|nonInterference",
+    "certora|view|clearedView", "certora|ledger|claimOnce",
+)
+SHARED_ASSET_MATRIX = tuple(
+    f"foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair{index}()" for index in range(64)
+)
+DIAGNOSTIC_REQUIREMENTS = {
+    "cvl|claim|claimOnce": ("composed", CLAIM_DECOMPOSITION),
+    "cvl|partitions|claimZero": ("composed", CLAIM_DECOMPOSITION + ("certora|claimwitnesses|witnessZero",)),
+    "cvl|partitions|claimCurrent": ("composed", CLAIM_DECOMPOSITION + ("certora|claimwitnesses|witnessCurrent",)),
+    "cvl|partitions|claimAccrual": ("composed", CLAIM_DECOMPOSITION + ("certora|claimwitnesses|witnessAccrual",)),
+    "halmos|MathFV|check_backingRoundTrip(uint64,uint64)": ("subsumed", (
+        "certora|terms|backingInverse",
+    )),
+    "halmos|MathFV|check_feeRemainder(uint64)": ("subsumed", (
+        "certora|terms|allocation",
+    )),
+    "halmos|MathFV|check_splitFunding(uint96,uint96,uint16)": ("subsumed", (
+        "certora|terms|twoDeposits",
+        "certora|terms|euclideanCarry",
+    )),
+    "halmos|CustodyFV|check_paysWalletAfterExitAndIsolatesSharedAsset(uint256,uint256)": ("enumerated", (
+        "halmos|CustodyFV|edge_paysWalletAfterExitAndIsolatesSharedAsset(bool)",
+        "model|isolation|isolationClaimFirst",
+    ) + SHARED_ASSET_MATRIX),
+    "halmos|CustodyFV|check_optOutRejectsSingleAndSkipsDuplicateBatch(uint256)": ("enumerated", (
+        "halmos|CustodyFV|edge_optOutRejectsSingleAndSkipsDuplicateBatch(bool)",
+        "model|claims|claimBatchOptOutKeepsCredit",
+        "foundry|witness|.tooling/proof/CustodyFV.t.sol:CustodyFV|test_sweep_optOutRejectsSingleAndSkipsDuplicateBatch()",
+    )),
+    "halmos|CustodyFV|check_duplicateBatchPaysOnlyOnce(uint256)": ("enumerated", (
+        "halmos|CustodyFV|edge_duplicateBatchPaysOnlyOnce(bool)",
+        "model|claims|claimBatchVisitPreservesBeneficiaryFrame",
+        "foundry|witness|.tooling/proof/CustodyFV.t.sol:CustodyFV|test_sweep_duplicateBatchPaysOnlyOnce()",
+    )),
+    "halmos|CustodyFV|check_basketTokenFundingAndPayout(uint256)": ("enumerated", (
+        "halmos|CustodyFV|edge_basketTokenFundingAndPayout(bool)",
+        "model|claims|claimRepeatAfterShareReceipt",
+        "foundry|witness|.tooling/proof/CustodyFV.t.sol:CustodyFV|test_sweep_basketTokenFundingAndPayout()",
+    )),
+    "halmos|CustodyFV|check_primaryFeeWalletSplit(uint256)": ("enumerated", (
+        "halmos|CustodyFV|edge_primaryFeeWalletSplit(bool)",
+        "model|history|feeConservation",
+        "foundry|witness|.tooling/proof/CustodyFV.t.sol:CustodyFV|test_sweep_primaryFeeWalletSplit()",
+    )),
+    "halmos|CustodyFV|check_primaryFeeTreasuryFallback(uint256)": ("enumerated", (
+        "halmos|CustodyFV|edge_primaryFeeTreasuryFallback(bool)",
+        "model|history|feeConservation",
+        "foundry|witness|.tooling/proof/CustodyFV.t.sol:CustodyFV|test_sweep_primaryFeeTreasuryFallback()",
+    )),
+    "halmos|CustodyFV|check_v4FeeReceiptWalletSplit(uint256)": ("enumerated", (
+        "halmos|CustodyFV|edge_v4FeeReceiptWalletSplit(bool)",
+        "model|history|receiptAfterRecheck",
+        "foundry|witness|.tooling/proof/CustodyFV.t.sol:CustodyFV|test_sweep_v4FeeReceiptWalletSplit()",
+    )),
+    "halmos|CustodyFV|check_v4FeeReceiptTreasuryFallback(uint256)": ("enumerated", (
+        "halmos|CustodyFV|edge_v4FeeReceiptTreasuryFallback(bool)",
+        "model|history|receiptAfterRecheck",
+        "foundry|witness|.tooling/proof/CustodyFV.t.sol:CustodyFV|test_sweep_v4FeeReceiptTreasuryFallback()",
+    )),
+}
+
+SWEEP_DOMAINS = {
+    "test_sweep_optOutRejectsSingleAndSkipsDuplicateBatch()": (1 << 256) - 1,
+    "test_sweep_duplicateBatchPaysOnlyOnce()": (1 << 256) - 1,
+    "test_sweep_basketTokenFundingAndPayout()": (1 << 256) - 1,
+    "test_sweep_primaryFeeWalletSplit()": (1 << 256) - 2,
+    "test_sweep_primaryFeeTreasuryFallback()": (1 << 256) - 2,
+    "test_sweep_v4FeeReceiptWalletSplit()": (1 << 256) - 1,
+    "test_sweep_v4FeeReceiptTreasuryFallback()": (1 << 256) - 1,
+}
+
+
+
+def check_diagnostic_sweeps(log):
+    suite = ".tooling/proof/CustodyFV.t.sol:CustodyFV"
+    headers = re.split(r"^Ran \d+ tests? for ([^\n]+)$", log, flags=re.M)
+    blocks = dict(zip(headers[1::2], headers[2::2]))
+    require(suite in blocks, "Missing diagnostic sweep suite")
+    parts = re.split(r"^\[PASS\] (\w+\([^)]*\))[^\n]*$", blocks[suite], flags=re.M)
+    cases = dict(zip(parts[1::2], parts[2::2]))
+    measured = {}
+    for name, expected in SWEEP_DOMAINS.items():
+        require(name in cases, (name, "Missing diagnostic sweep"))
+        masks = re.findall(r"^  diagnostic sweep coverage: (0x[0-9a-fA-F]{64})$", cases[name], re.M)
+        require(len(masks) == 1 and int(masks[0], 16) == expected, (name, "Diagnostic sweep domain"))
+        require(cases[name].count("diagnostic sweep coverage:") == 1, (name, "Malformed diagnostic sweep"))
+        measured[name] = masks[0].lower()
+    require(sum(block.count("diagnostic sweep coverage:") for block in blocks.values()) == len(SWEEP_DOMAINS),
+            "Unexpected diagnostic sweep coverage")
+    return measured
+
+
+def diagnostic_identities():
+    return ({f"cvl|{label}|{name}" for label in EXTRA for name in CVL_WITNESSES[label]}
+            | {f"halmos|{contract}|{name}" for contracts in DIAGNOSTIC_SYMBOLIC.values()
+               for contract, names in contracts.items() for name in names})
+
+
+def check_diagnostic_dispositions(results, rows=None):
+    """Bind every optional property disposition to evidence accepted in this full run.
+
+    A disposition discharges the property in its stated domain. It never credits
+    an unexecuted optional solver query. Partial replays cannot produce this record.
+    """
+    if rows is None:
+        rows = json.loads((KIT / "diagnostic-dispositions.json").read_text())
+    require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows), "Malformed dispositions")
+    check_inventory([row.get("identity") for row in rows], DIAGNOSTIC_REQUIREMENTS, "Diagnostic dispositions")
+    check_inventory(list(DIAGNOSTIC_REQUIREMENTS), diagnostic_identities(), "Retained diagnostics")
+    accepted = []
+    for row in rows:
+        identity = row["identity"]
+        require(set(row) == {"identity", "disposition", "source", "sourceSha256", "domain", "property",
+                             "assumptions", "limitations", "evidence", "supportingSources"}, (identity, "Disposition fields"))
+        mode, required = DIAGNOSTIC_REQUIREMENTS[identity]
+        require(row["disposition"] == mode, (identity, "Unsupported disposition"))
+        for field in ("domain", "property"):
+            require(isinstance(row[field], str) and row[field].strip(), (identity, field))
+        for field in ("assumptions", "limitations", "evidence"):
+            require(isinstance(row[field], list) and row[field]
+                    and all(isinstance(item, str) and item.strip() for item in row[field]), (identity, field))
+        check_inventory(row["evidence"], required, (identity, "Required disposition evidence"))
+        kind, group, _ = identity.split("|", 2)
+        source = f"diagnostics/{group}.spec" if kind == "cvl" else f"proof/{group}.t.sol"
+        require(row["source"] == source and row["sourceSha256"] == digest((KIT / source).read_bytes()),
+                (identity, "Diagnostic source drift"))
+        support = {f"cv/{reference.split('|')[1]}.spec" for reference in required
+                   if reference.startswith("certora|")}
+        if mode == "subsumed":
+            support.add("cv/TermsFV.sol")
+        if identity.endswith("uint256,uint256)"):
+            support.add("proof/MatrixFV.t.sol")
+        require(isinstance(row["supportingSources"], dict), (identity, "Supporting sources"))
+        check_inventory(list(row["supportingSources"]), support, (identity, "Supporting sources"))
+        for path in support:
+            require(row["supportingSources"][path] == digest((KIT / path).read_bytes()),
+                    (identity, "Supporting source drift", path))
+        if mode == "composed":
+            body = (KIT / "cv/atomic.spec").read_text().split("rule afterClaim", 1)[1].split("rule ", 1)[0]
+            require("assertcurrentContract.wallets[w].pending==0;" in re.sub(r"\s+", "", body),
+                    "Claim composition requires pending preservation before clearedView")
+        for reference in required:
+            parts = reference.split("|")
+            family, group, name = parts[:3]
+            if family == "certora":
+                actual = results.get("certora", {}).get(group, [])
+                require(name in CVL_WITNESSES[group] and actual.count(name) == 1,
+                        (identity, "Missing verified CVL evidence", reference))
+            elif family == "model":
+                actual = [rule for rule in results.get("model", {}).get(group, []) if rule.get("rule") == name]
+                require(name in MODEL_RULES[group] and actual == [dict(rule=name, reach="sat", negated="unsat")],
+                        (identity, "Missing model evidence", reference))
+            elif family == "halmos":
+                actual = results.get("evm", {}).get("halmos", {}).get(group, [])
+                require(name in SYMBOLIC[group] and actual.count(name) == 1,
+                        (identity, "Missing symbolic evidence", reference))
+            else:
+                require(family == "foundry" and len(parts) == 4, (identity, "Unknown evidence", reference))
+                suite, name = parts[2:]
+                actual = results.get("evm", {}).get("foundryInventories", {}).get(group, {}).get(suite, [])
+                require(actual.count(name) == 1, (identity, "Missing executable evidence", reference))
+        accepted.append(dict(row, originalQuery="uncredited"))
+    sweeps = results.get("evm", {}).get("diagnosticSweeps", {})
+    require(sweeps == {name: f"0x{mask:064x}" for name, mask in SWEEP_DOMAINS.items()},
+            "Incomplete original custody domains")
+    return accepted
+
+
 def check_reward_transition_witnesses(transitions, expected):
     check_inventory(list(transitions), expected, "Reward transition contracts")
     for contract, checks in transitions.items():
@@ -1055,6 +1234,7 @@ def evm(out, env, only):
     excluded = "^(?:" + "|".join(sorted(suite.rsplit(":", 1)[1] for suite in specialized_suites)) + ")$"
     witnesses = run(d, "witness", tests + ["--no-match-contract", excluded], concrete)
     check_forge_inventory(witnesses, WALLET_WITNESSES)
+    diagnostic_sweeps = check_diagnostic_sweeps(witnesses)
     _, compact_witnesses = forge_named(d, "compact-witnesses", COMPACT_WITNESSES, tests, concrete)
     check_coverage(compact_witnesses[".tooling/proof/PackedFV.t.sol:PackedFV"], PACKED_COVERAGE)
     forge_named(d, "credit-witnesses", CREDIT_WITNESSES, tests, concrete)
@@ -1112,6 +1292,7 @@ def evm(out, env, only):
     }
     return {
         "halmos": results,
+        "diagnosticSweeps": diagnostic_sweeps,
         "rewardTransitionWitnesses": {
             contract: {check: sorted(witnesses) for check, witnesses in checks.items()}
             for contract, checks in REWARD_TRANSITIONS.items() if contract in results

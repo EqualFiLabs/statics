@@ -1,0 +1,447 @@
+[
+  {
+    "identity": "cvl|claim|claimOnce",
+    "disposition": "composed",
+    "source": "diagnostics/claim.spec",
+    "sourceSha256": "87ccd18902749b8f384269d67e8d09356eb819ec69cc9db05f1ed4349ca4d2cc",
+    "domain": "Arbitrary addresses and ledger storage under the original pending==0 guard.",
+    "property": "One claim pays the prior earned amount, normalizes its fraction, clears whole entitlement, preserves other economic entitlement and dust, and makes a repeat claim return zero.",
+    "assumptions": [
+      "Successful takeReward calls, zero message value and the current epoch already rolled.",
+      "The subject wallet has no pending shares and its selected fraction is below RAY.",
+      "Comparison wallets and assets are distinct. The same environment is used before and after the call."
+    ],
+    "limitations": [
+      "The original monolithic optional solver query is not credited as passed. Its assertion is discharged by composition of required production CVL rules.",
+      "The postcondition pending==0 from atomic.afterClaim is required before applying view.clearedView.",
+      "ledger.claimOnce supplies a simultaneous positive witness in a stronger normalized state. A witness does not show deployment reachability of every arbitrary storage state."
+    ],
+    "evidence": [
+      "certora|atomic|exactSingle",
+      "certora|atomic|afterClaim",
+      "certora|atomic|nonInterference",
+      "certora|view|clearedView",
+      "certora|ledger|claimOnce"
+    ],
+    "supportingSources": {
+      "cv/atomic.spec": "104a24bde501e8159f3760476ff04f89b86ecde14a43c598bfe1a08933037dd6",
+      "cv/ledger.spec": "6eb50ee10bb0c5bdba864239eb2a3efed5c2f183f005943f8c59db146b66e0f0",
+      "cv/view.spec": "948361e1963bdd94dba282951c81a5d1c1bbea971797ffc950480686605e2bd5"
+    }
+  },
+  {
+    "identity": "cvl|partitions|claimZero",
+    "disposition": "composed",
+    "source": "diagnostics/partitions.spec",
+    "sourceSha256": "1e235a2cd00e30053ef1fe98e21c8a9c97cf293377661ba47fe7cfdcc78e1712",
+    "domain": "Original claim guard with mature==0.",
+    "property": "The complete claimOnce postcondition on this partition.",
+    "assumptions": [
+      "Successful takeReward calls, zero message value and the current epoch already rolled.",
+      "The subject wallet has no pending shares and its selected fraction is below RAY.",
+      "Comparison wallets and assets are distinct. The same environment is used before and after the call."
+    ],
+    "limitations": [
+      "The original monolithic optional solver query is not credited as passed. Its assertion is discharged by composition of required production CVL rules.",
+      "The postcondition pending==0 from atomic.afterClaim is required before applying view.clearedView.",
+      "The required claimwitnesses rule executes takeReward and requires the simultaneous positive amount, neighbor, other-wallet and dust witness in this partition. Its normalized starting state is a subset of the original guard. It does not show deployment reachability of every modeled state."
+    ],
+    "evidence": [
+      "certora|atomic|exactSingle",
+      "certora|atomic|afterClaim",
+      "certora|atomic|nonInterference",
+      "certora|view|clearedView",
+      "certora|ledger|claimOnce",
+      "certora|claimwitnesses|witnessZero"
+    ],
+    "supportingSources": {
+      "cv/atomic.spec": "104a24bde501e8159f3760476ff04f89b86ecde14a43c598bfe1a08933037dd6",
+      "cv/ledger.spec": "6eb50ee10bb0c5bdba864239eb2a3efed5c2f183f005943f8c59db146b66e0f0",
+      "cv/view.spec": "948361e1963bdd94dba282951c81a5d1c1bbea971797ffc950480686605e2bd5",
+      "cv/claimwitnesses.spec": "c01c1bb302b4b3d95662355595defc1fd1564e2a58326a05650eba08d6c228b5"
+    }
+  },
+  {
+    "identity": "cvl|partitions|claimCurrent",
+    "disposition": "composed",
+    "source": "diagnostics/partitions.spec",
+    "sourceSha256": "1e235a2cd00e30053ef1fe98e21c8a9c97cf293377661ba47fe7cfdcc78e1712",
+    "domain": "Original claim guard with mature>0 and checkpoint==indexRay.",
+    "property": "The complete claimOnce postcondition on this partition.",
+    "assumptions": [
+      "Successful takeReward calls, zero message value and the current epoch already rolled.",
+      "The subject wallet has no pending shares and its selected fraction is below RAY.",
+      "Comparison wallets and assets are distinct. The same environment is used before and after the call."
+    ],
+    "limitations": [
+      "The original monolithic optional solver query is not credited as passed. Its assertion is discharged by composition of required production CVL rules.",
+      "The postcondition pending==0 from atomic.afterClaim is required before applying view.clearedView.",
+      "The required claimwitnesses rule executes takeReward and requires the simultaneous positive amount, neighbor, other-wallet and dust witness in this partition. Its normalized starting state is a subset of the original guard. It does not show deployment reachability of every modeled state."
+    ],
+    "evidence": [
+      "certora|atomic|exactSingle",
+      "certora|atomic|afterClaim",
+      "certora|atomic|nonInterference",
+      "certora|view|clearedView",
+      "certora|ledger|claimOnce",
+      "certora|claimwitnesses|witnessCurrent"
+    ],
+    "supportingSources": {
+      "cv/atomic.spec": "104a24bde501e8159f3760476ff04f89b86ecde14a43c598bfe1a08933037dd6",
+      "cv/ledger.spec": "6eb50ee10bb0c5bdba864239eb2a3efed5c2f183f005943f8c59db146b66e0f0",
+      "cv/view.spec": "948361e1963bdd94dba282951c81a5d1c1bbea971797ffc950480686605e2bd5",
+      "cv/claimwitnesses.spec": "c01c1bb302b4b3d95662355595defc1fd1564e2a58326a05650eba08d6c228b5"
+    }
+  },
+  {
+    "identity": "cvl|partitions|claimAccrual",
+    "disposition": "composed",
+    "source": "diagnostics/partitions.spec",
+    "sourceSha256": "1e235a2cd00e30053ef1fe98e21c8a9c97cf293377661ba47fe7cfdcc78e1712",
+    "domain": "Original claim guard with mature>0 and checkpoint!=indexRay.",
+    "property": "The complete claimOnce postcondition on this partition.",
+    "assumptions": [
+      "Successful takeReward calls, zero message value and the current epoch already rolled.",
+      "The subject wallet has no pending shares and its selected fraction is below RAY.",
+      "Comparison wallets and assets are distinct. The same environment is used before and after the call."
+    ],
+    "limitations": [
+      "The original monolithic optional solver query is not credited as passed. Its assertion is discharged by composition of required production CVL rules.",
+      "The postcondition pending==0 from atomic.afterClaim is required before applying view.clearedView.",
+      "The required claimwitnesses rule executes takeReward and requires the simultaneous positive amount, neighbor, other-wallet and dust witness in this partition. Its normalized starting state is a subset of the original guard. It does not show deployment reachability of every modeled state."
+    ],
+    "evidence": [
+      "certora|atomic|exactSingle",
+      "certora|atomic|afterClaim",
+      "certora|atomic|nonInterference",
+      "certora|view|clearedView",
+      "certora|ledger|claimOnce",
+      "certora|claimwitnesses|witnessAccrual"
+    ],
+    "supportingSources": {
+      "cv/atomic.spec": "104a24bde501e8159f3760476ff04f89b86ecde14a43c598bfe1a08933037dd6",
+      "cv/ledger.spec": "6eb50ee10bb0c5bdba864239eb2a3efed5c2f183f005943f8c59db146b66e0f0",
+      "cv/view.spec": "948361e1963bdd94dba282951c81a5d1c1bbea971797ffc950480686605e2bd5",
+      "cv/claimwitnesses.spec": "c01c1bb302b4b3d95662355595defc1fd1564e2a58326a05650eba08d6c228b5"
+    }
+  },
+  {
+    "identity": "halmos|MathFV|check_backingRoundTrip(uint64,uint64)",
+    "disposition": "subsumed",
+    "source": "proof/MathFV.t.sol",
+    "sourceSha256": "cda8192c1ef920c4d2fe8045e37ff0107dad60784c93bf3db9d7d66d9b935d36",
+    "domain": "uint64 s and d, bundle amount 1e15 and share scale 1e18.",
+    "property": "The production backing reduction equals the difference of ceiling backing amounts and lies between floor(d/1000) and ceil(d/1000).",
+    "assumptions": [
+      "TermsFV.roundtrip calls production backingIncrease and backingReduction.",
+      "The required CVL rule accepts uint96 bundle, supply and increment. Specializing bundle to 1e15 and supply/increment to uint64 fits that domain.",
+      "The optional s+d intermediate fits uint256. No external asset movement is modeled."
+    ],
+    "limitations": [
+      "The original standalone Halmos query is not credited as passed. The stronger required CVL production-wrapper rule discharges its property."
+    ],
+    "evidence": [
+      "certora|terms|backingInverse"
+    ],
+    "supportingSources": {
+      "cv/TermsFV.sol": "f4af69a0cfb8e8d3c43ad252938df82de1c8dcfbb0ea89364ef62a9108c3b076",
+      "cv/terms.spec": "337a1d58ef337aa4e9c12f839bf4329de872e8eab14db5417ff608a30ad6350e"
+    }
+  },
+  {
+    "identity": "halmos|MathFV|check_feeRemainder(uint64)",
+    "disposition": "subsumed",
+    "source": "proof/MathFV.t.sol",
+    "sourceSha256": "cda8192c1ef920c4d2fe8045e37ff0107dad60784c93bf3db9d7d66d9b935d36",
+    "domain": "uint64 gross and a fixed 7500 basis point allocation.",
+    "property": "The holder amount equals floor(3*gross/4) and the treasury residual equals ceil(gross/4).",
+    "assumptions": [
+      "TermsFV.fee calls production eligibleFeeShare.",
+      "The required CVL rule accepts uint128 gross and uint16 bps<=10000. Gross uint64 and bps 7500 fit that domain."
+    ],
+    "limitations": [
+      "The original standalone Halmos query is not credited as passed. The stronger required CVL production-wrapper rule discharges its property."
+    ],
+    "evidence": [
+      "certora|terms|allocation"
+    ],
+    "supportingSources": {
+      "cv/TermsFV.sol": "f4af69a0cfb8e8d3c43ad252938df82de1c8dcfbb0ea89364ef62a9108c3b076",
+      "cv/terms.spec": "337a1d58ef337aa4e9c12f839bf4329de872e8eab14db5417ff608a30ad6350e"
+    }
+  },
+  {
+    "identity": "halmos|MathFV|check_splitFunding(uint96,uint96,uint16)",
+    "disposition": "subsumed",
+    "source": "proof/MathFV.t.sol",
+    "sourceSha256": "cda8192c1ef920c4d2fe8045e37ff0107dad60784c93bf3db9d7d66d9b935d36",
+    "domain": "uint96 first and second funding, uint16 carry and supply 65536.",
+    "property": "Two index updates equal a single update of their combined amount and leave the same remainder.",
+    "assumptions": [
+      "TermsFV.delta calls production indexDelta.",
+      "The required CVL rule uses uint96 funding amounts and uint64 denominator/carry with 0<=carry<denominator. Denominator 65536 and every uint16 carry satisfy these constraints.",
+      "Eligibility and accounting period remain constant between the two deposits.",
+      "Required euclideanCarry proves success and remainder<d for uint128 funding. Each uint96 deposit and their 97-bit sum fit this bound, establishing successful composition of twoDeposits."
+    ],
+    "limitations": [
+      "The original standalone Halmos query is not credited as passed. The stronger required CVL production-wrapper rule discharges its property."
+    ],
+    "evidence": [
+      "certora|terms|twoDeposits",
+      "certora|terms|euclideanCarry"
+    ],
+    "supportingSources": {
+      "cv/TermsFV.sol": "f4af69a0cfb8e8d3c43ad252938df82de1c8dcfbb0ea89364ef62a9108c3b076",
+      "cv/terms.spec": "337a1d58ef337aa4e9c12f839bf4329de872e8eab14db5417ff608a30ad6350e"
+    }
+  },
+  {
+    "identity": "halmos|CustodyFV|check_paysWalletAfterExitAndIsolatesSharedAsset(uint256,uint256)",
+    "disposition": "enumerated",
+    "source": "proof/CustodyFV.t.sol",
+    "sourceSha256": "dc5e9c0cc440ecfe8ea2be08ae3600253b082ef73c2fc10d8bea591ce938f13c",
+    "domain": "Two independently chosen amounts1..256. All 65,536 ordered pairs execute the original check function.",
+    "property": "Payment after full redemption preserves the other basket reward reserve, earnings and backing.",
+    "assumptions": [
+      "The original deterministic fixture and original vm.assume bounds apply. SHARES is 256 raw units.",
+      "Every enumerated path starts from the same setup snapshot, using exact-transfer tokens.",
+      "Primary mint fees use 5000 basis points. The v4 receipt fixture starts after pricing and supplies an authenticated collected distribution."
+    ],
+    "limitations": [
+      "The original optional symbolic query is not credited as passed. Exhaustive concrete execution covers its complete finite input domain and the existing fixture state.",
+      "This does not cover arbitrary production histories, asset behavior, fee configurations or deployment reachability."
+    ],
+    "evidence": [
+      "halmos|CustodyFV|edge_paysWalletAfterExitAndIsolatesSharedAsset(bool)",
+      "model|isolation|isolationClaimFirst",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair0()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair1()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair2()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair3()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair4()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair5()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair6()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair7()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair8()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair9()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair10()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair11()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair12()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair13()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair14()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair15()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair16()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair17()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair18()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair19()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair20()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair21()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair22()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair23()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair24()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair25()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair26()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair27()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair28()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair29()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair30()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair31()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair32()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair33()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair34()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair35()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair36()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair37()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair38()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair39()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair40()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair41()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair42()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair43()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair44()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair45()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair46()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair47()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair48()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair49()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair50()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair51()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair52()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair53()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair54()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair55()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair56()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair57()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair58()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair59()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair60()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair61()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair62()",
+      "foundry|matrix|.tooling/proof/MatrixFV.t.sol:MatrixFV|test_pair63()"
+    ],
+    "supportingSources": {
+      "proof/MatrixFV.t.sol": "5da53ef0a8c70f157364735f9d2e9ad3ac204ad2b2607d6562bed300bd4a807e"
+    }
+  },
+  {
+    "identity": "halmos|CustodyFV|check_optOutRejectsSingleAndSkipsDuplicateBatch(uint256)",
+    "disposition": "enumerated",
+    "source": "proof/CustodyFV.t.sol",
+    "sourceSha256": "dc5e9c0cc440ecfe8ea2be08ae3600253b082ef73c2fc10d8bea591ce938f13c",
+    "domain": "Every amount 1..256 executes the original check function, with exact bit coverage enforced.",
+    "property": "Opt-out rejects a third-party single claim, skips both duplicate batch entries and preserves self-claim entitlement.",
+    "assumptions": [
+      "The original deterministic fixture and original vm.assume bounds apply. SHARES is 256 raw units.",
+      "Every enumerated path starts from the same setup snapshot, using exact-transfer tokens.",
+      "Primary mint fees use 5000 basis points. The v4 receipt fixture starts after pricing and supplies an authenticated collected distribution."
+    ],
+    "limitations": [
+      "The original optional symbolic query is not credited as passed. Exhaustive concrete execution covers its complete finite input domain and the existing fixture state.",
+      "This does not cover arbitrary production histories, asset behavior, fee configurations or deployment reachability."
+    ],
+    "evidence": [
+      "halmos|CustodyFV|edge_optOutRejectsSingleAndSkipsDuplicateBatch(bool)",
+      "model|claims|claimBatchOptOutKeepsCredit",
+      "foundry|witness|.tooling/proof/CustodyFV.t.sol:CustodyFV|test_sweep_optOutRejectsSingleAndSkipsDuplicateBatch()"
+    ],
+    "supportingSources": {}
+  },
+  {
+    "identity": "halmos|CustodyFV|check_duplicateBatchPaysOnlyOnce(uint256)",
+    "disposition": "enumerated",
+    "source": "proof/CustodyFV.t.sol",
+    "sourceSha256": "dc5e9c0cc440ecfe8ea2be08ae3600253b082ef73c2fc10d8bea591ce938f13c",
+    "domain": "Every amount 1..256 executes the original check function, with exact bit coverage enforced.",
+    "property": "A duplicate beneficiary is paid once and the submitter receives nothing.",
+    "assumptions": [
+      "The original deterministic fixture and original vm.assume bounds apply. SHARES is 256 raw units.",
+      "Every enumerated path starts from the same setup snapshot, using exact-transfer tokens.",
+      "Primary mint fees use 5000 basis points. The v4 receipt fixture starts after pricing and supplies an authenticated collected distribution."
+    ],
+    "limitations": [
+      "The original optional symbolic query is not credited as passed. Exhaustive concrete execution covers its complete finite input domain and the existing fixture state.",
+      "This does not cover arbitrary production histories, asset behavior, fee configurations or deployment reachability."
+    ],
+    "evidence": [
+      "halmos|CustodyFV|edge_duplicateBatchPaysOnlyOnce(bool)",
+      "model|claims|claimBatchVisitPreservesBeneficiaryFrame",
+      "foundry|witness|.tooling/proof/CustodyFV.t.sol:CustodyFV|test_sweep_duplicateBatchPaysOnlyOnce()"
+    ],
+    "supportingSources": {}
+  },
+  {
+    "identity": "halmos|CustodyFV|check_basketTokenFundingAndPayout(uint256)",
+    "disposition": "enumerated",
+    "source": "proof/CustodyFV.t.sol",
+    "sourceSha256": "dc5e9c0cc440ecfe8ea2be08ae3600253b082ef73c2fc10d8bea591ce938f13c",
+    "domain": "Every amount 1..256 executes the original check function, with exact bit coverage enforced.",
+    "property": "Funding and payout in BasketTokens reconcile physical balances and add pending rather than mature shares.",
+    "assumptions": [
+      "The original deterministic fixture and original vm.assume bounds apply. SHARES is 256 raw units.",
+      "Every enumerated path starts from the same setup snapshot, using exact-transfer tokens.",
+      "Primary mint fees use 5000 basis points. The v4 receipt fixture starts after pricing and supplies an authenticated collected distribution."
+    ],
+    "limitations": [
+      "The original optional symbolic query is not credited as passed. Exhaustive concrete execution covers its complete finite input domain and the existing fixture state.",
+      "This does not cover arbitrary production histories, asset behavior, fee configurations or deployment reachability."
+    ],
+    "evidence": [
+      "halmos|CustodyFV|edge_basketTokenFundingAndPayout(bool)",
+      "model|claims|claimRepeatAfterShareReceipt",
+      "foundry|witness|.tooling/proof/CustodyFV.t.sol:CustodyFV|test_sweep_basketTokenFundingAndPayout()"
+    ],
+    "supportingSources": {}
+  },
+  {
+    "identity": "halmos|CustodyFV|check_primaryFeeWalletSplit(uint256)",
+    "disposition": "enumerated",
+    "source": "proof/CustodyFV.t.sol",
+    "sourceSha256": "dc5e9c0cc440ecfe8ea2be08ae3600253b082ef73c2fc10d8bea591ce938f13c",
+    "domain": "Every amount 2..256 executes the original check function, with exact bit coverage enforced.",
+    "property": "Primary mint fees fund the eligible holder with floor(gross/2) and preserve backing.",
+    "assumptions": [
+      "The original deterministic fixture and original vm.assume bounds apply. SHARES is 256 raw units.",
+      "Every enumerated path starts from the same setup snapshot, using exact-transfer tokens.",
+      "Primary mint fees use 5000 basis points. The v4 receipt fixture starts after pricing and supplies an authenticated collected distribution."
+    ],
+    "limitations": [
+      "The original optional symbolic query is not credited as passed. Exhaustive concrete execution covers its complete finite input domain and the existing fixture state.",
+      "This does not cover arbitrary production histories, asset behavior, fee configurations or deployment reachability."
+    ],
+    "evidence": [
+      "halmos|CustodyFV|edge_primaryFeeWalletSplit(bool)",
+      "model|history|feeConservation",
+      "foundry|witness|.tooling/proof/CustodyFV.t.sol:CustodyFV|test_sweep_primaryFeeWalletSplit()"
+    ],
+    "supportingSources": {}
+  },
+  {
+    "identity": "halmos|CustodyFV|check_primaryFeeTreasuryFallback(uint256)",
+    "disposition": "enumerated",
+    "source": "proof/CustodyFV.t.sol",
+    "sourceSha256": "dc5e9c0cc440ecfe8ea2be08ae3600253b082ef73c2fc10d8bea591ce938f13c",
+    "domain": "Every amount 2..256 executes the original check function, with exact bit coverage enforced.",
+    "property": "Primary mint fees fall back to treasury without eligible holders and preserve backing.",
+    "assumptions": [
+      "The original deterministic fixture and original vm.assume bounds apply. SHARES is 256 raw units.",
+      "Every enumerated path starts from the same setup snapshot, using exact-transfer tokens.",
+      "Primary mint fees use 5000 basis points. The v4 receipt fixture starts after pricing and supplies an authenticated collected distribution."
+    ],
+    "limitations": [
+      "The original optional symbolic query is not credited as passed. Exhaustive concrete execution covers its complete finite input domain and the existing fixture state.",
+      "This does not cover arbitrary production histories, asset behavior, fee configurations or deployment reachability."
+    ],
+    "evidence": [
+      "halmos|CustodyFV|edge_primaryFeeTreasuryFallback(bool)",
+      "model|history|feeConservation",
+      "foundry|witness|.tooling/proof/CustodyFV.t.sol:CustodyFV|test_sweep_primaryFeeTreasuryFallback()"
+    ],
+    "supportingSources": {}
+  },
+  {
+    "identity": "halmos|CustodyFV|check_v4FeeReceiptWalletSplit(uint256)",
+    "disposition": "enumerated",
+    "source": "proof/CustodyFV.t.sol",
+    "sourceSha256": "dc5e9c0cc440ecfe8ea2be08ae3600253b082ef73c2fc10d8bea591ce938f13c",
+    "domain": "Every amount 1..256 executes the original check function, with exact bit coverage enforced.",
+    "property": "Authenticated fee receipt allocates the holder reward and preserves custody, backing, creator and treasury reserves.",
+    "assumptions": [
+      "The original deterministic fixture and original vm.assume bounds apply. SHARES is 256 raw units.",
+      "Every enumerated path starts from the same setup snapshot, using exact-transfer tokens.",
+      "Primary mint fees use 5000 basis points. The v4 receipt fixture starts after pricing and supplies an authenticated collected distribution."
+    ],
+    "limitations": [
+      "The original optional symbolic query is not credited as passed. Exhaustive concrete execution covers its complete finite input domain and the existing fixture state.",
+      "This does not cover arbitrary production histories, asset behavior, fee configurations or deployment reachability."
+    ],
+    "evidence": [
+      "halmos|CustodyFV|edge_v4FeeReceiptWalletSplit(bool)",
+      "model|history|receiptAfterRecheck",
+      "foundry|witness|.tooling/proof/CustodyFV.t.sol:CustodyFV|test_sweep_v4FeeReceiptWalletSplit()"
+    ],
+    "supportingSources": {}
+  },
+  {
+    "identity": "halmos|CustodyFV|check_v4FeeReceiptTreasuryFallback(uint256)",
+    "disposition": "enumerated",
+    "source": "proof/CustodyFV.t.sol",
+    "sourceSha256": "dc5e9c0cc440ecfe8ea2be08ae3600253b082ef73c2fc10d8bea591ce938f13c",
+    "domain": "Every amount 1..256 executes the original check function, with exact bit coverage enforced.",
+    "property": "Authenticated fee receipt falls back to treasury while preserving custody and backing.",
+    "assumptions": [
+      "The original deterministic fixture and original vm.assume bounds apply. SHARES is 256 raw units.",
+      "Every enumerated path starts from the same setup snapshot, using exact-transfer tokens.",
+      "Primary mint fees use 5000 basis points. The v4 receipt fixture starts after pricing and supplies an authenticated collected distribution."
+    ],
+    "limitations": [
+      "The original optional symbolic query is not credited as passed. Exhaustive concrete execution covers its complete finite input domain and the existing fixture state.",
+      "This does not cover arbitrary production histories, asset behavior, fee configurations or deployment reachability."
+    ],
+    "evidence": [
+      "halmos|CustodyFV|edge_v4FeeReceiptTreasuryFallback(bool)",
+      "model|history|receiptAfterRecheck",
+      "foundry|witness|.tooling/proof/CustodyFV.t.sol:CustodyFV|test_sweep_v4FeeReceiptTreasuryFallback()"
+    ],
+    "supportingSources": {}
+  }
+]
