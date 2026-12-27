@@ -12,6 +12,12 @@ import {StaticsBasketToken as Token} from "../../src/tokens/StaticsBasketToken.s
 contract ProductionAccountingFV is Test {
     uint256 private constant RAY = 1e27;
     uint256 private constant MAX = type(uint256).max;
+    uint256 private constant INDEX_BASE_PREFIX = MAX / RAY - 1;
+    uint256 private constant INDEX_BASE_FUNDED = 3 * INDEX_BASE_PREFIX + 1;
+    uint256 private constant INDEX_BASE_INDEX = INDEX_BASE_PREFIX * RAY + RAY / 3;
+    uint256 private constant INDEX_BASE_CAPACITY = (MAX - INDEX_BASE_INDEX) / (RAY / 4);
+    uint256 private constant AMOUNT_BASE_FUNDED = MAX - 2;
+    uint256 private constant AMOUNT_BASE_INDEX = (MAX - 3) / 2;
     address private constant ALICE = address(0xA111);
     address private constant BOB = address(0xB111);
     address private constant ASSET = address(0xA551);
@@ -192,16 +198,18 @@ contract ProductionAccountingFV is Test {
         require(headroom <= type(uint16).max);
         token.mint(ALICE, 3);
         vm.warp(124 hours);
-        uint256 prefix = MAX / RAY - headroom - 1;
-        uint256 funded = 3 * prefix + 1;
-        uint256 index = prefix * RAY + RAY / 3;
+        // Expanding prefix = INDEX_BASE_PREFIX - headroom gives these same references.
+        // A uint16 headroom keeps both subtractions positive and headroom * RAY representable.
+        uint256 funded = INDEX_BASE_FUNDED - 3 * headroom;
+        uint256 index = INDEX_BASE_INDEX - headroom * RAY;
         ledger.accrueReserved(ASSET, funded);
         _assertBook(ASSET, index, 1, funded);
         token.mint(BOB, 1);
         vm.warp(148 hours);
         assert(ledger.effectiveEligibleShares() == 4);
 
-        uint256 capacity = (MAX - index) / (RAY / 4);
+        // RAY is divisible by four, so adding headroom * RAY to index room adds exactly 4*headroom.
+        uint256 capacity = INDEX_BASE_CAPACITY + 4 * headroom;
         ref = Frontier(funded, index, capacity);
     }
 
@@ -255,8 +263,10 @@ contract ProductionAccountingFV is Test {
         require(headroom <= type(uint16).max);
         token.mint(ALICE, 2 * RAY);
         vm.warp(124 hours);
-        uint256 funded = MAX - 2 * (headroom + 1);
-        uint256 index = (funded - 1) / 2;
+        // funded = MAX - 2*(headroom+1), hence floor((funded-1)/2) = AMOUNT_BASE_INDEX-headroom.
+        // The full uint16 headroom range fits below both compile-time bases.
+        uint256 funded = AMOUNT_BASE_FUNDED - 2 * headroom;
+        uint256 index = AMOUNT_BASE_INDEX - headroom;
         ledger.accrueReserved(ASSET, funded);
         _assertBook(ASSET, index, RAY, funded);
         assert(ledger.takeReward(ALICE, ASSET) == funded - 1);
