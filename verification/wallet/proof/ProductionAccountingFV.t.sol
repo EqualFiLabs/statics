@@ -103,6 +103,9 @@ contract ProductionAccountingFV is Test {
     {
         require(msg.sender == address(this));
         require(first > 0 && first <= type(uint16).max && second > 0 && second <= type(uint16).max);
+        _assertArithmeticCutpoint(first, 3);
+        _assertArithmeticCutpoint(second, 3);
+        _assertArithmeticCutpoint(first + second, 3);
         _mintPair(1, 2);
         vm.warp(124 hours);
         ledger.accrueReserved(ASSET, first);
@@ -161,6 +164,8 @@ contract ProductionAccountingFV is Test {
     function _denominatorPrefix(uint256 first, uint256 second) private returns (ClaimReference memory ref) {
         require(msg.sender == address(this));
         require(first > 0 && first <= type(uint16).max && second > 0 && second <= type(uint16).max);
+        _assertArithmeticCutpoint(first, 3);
+        _assertArithmeticCutpoint(second, 4);
         token.mint(ALICE, 3);
         vm.warp(124 hours);
         ledger.accrueReserved(ASSET, first);
@@ -422,6 +427,20 @@ contract ProductionAccountingFV is Test {
         // These bounds and equality uniquely characterize both quotient and remainder.
         assert(carry < 3 && indexedAmount == funded);
         assert(index * 3 + carry == funded * RAY);
+    }
+
+    function _assertArithmeticCutpoint(uint256 amount, uint256 denominator) private pure {
+        // Assert these arithmetic facts before production calls, so each is a checked obligation.
+        // The guarded callers use only denominators three and four and amounts below uint32.max.
+        assert(amount <= type(uint32).max);
+        uint256 product = amount * RAY;
+        assert(product < MAX);
+        assert(mulmod(amount, RAY, MAX) == product);
+        uint256 quotient = product / denominator;
+        uint256 remainder = product % denominator;
+        assert(remainder < denominator);
+        assert(mulmod(amount, RAY, denominator) == remainder);
+        assert(quotient * denominator + remainder == product);
     }
 
     function _assertFloor(uint256 quotient, uint256 numerator, uint256 denominator) private pure {
