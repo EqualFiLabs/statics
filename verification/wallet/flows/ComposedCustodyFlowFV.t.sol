@@ -365,7 +365,6 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
         }
         _after(i, passive);
         for (uint256 leg; leg < 2; ++leg) {
-            _claim(i, leg);
             passive = _passive(i);
             uint256 dust = b.ledger.treasuryDust(address(currencies[leg]));
             Cash memory beforeDust = _cash(leg, keeper);
@@ -374,8 +373,9 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
             b.routed[leg] += dust;
             fees[leg] += dust;
             _cashMoved(leg, keeper, beforeDust, 0, true);
-            assertEq(holderRewards.basketHolderRewardReserve(b.id, address(currencies[leg])), 0);
             _after(i, passive);
+            _claim(i, leg);
+            assertEq(holderRewards.basketHolderRewardReserve(b.id, address(currencies[leg])), 0);
         }
         _withdrawFees();
     }
@@ -582,8 +582,9 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
     }
 
     function _assertEarned(uint256 i, uint256[2] memory expected) private view {
-        assertEq(_earned(i)[0], expected[0]);
-        assertEq(_earned(i)[1], expected[1]);
+        uint256[2] memory actual = _earned(i);
+        assertEq(actual[0], expected[0]);
+        assertEq(actual[1], expected[1]);
     }
 
     function _approve(MockERC20 asset, address owner, uint256 amount) private {
