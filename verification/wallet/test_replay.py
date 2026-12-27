@@ -2,6 +2,7 @@
 import copy
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -755,6 +756,60 @@ class Acceptance(unittest.TestCase):
             with patch.object(replay, "run", substituted_runner), self.assertRaises(RuntimeError):
                 replay.run_symbolic_contract(directory, contract, expected, {})
             self.assertFalse((directory / (contract + ".json")).exists())
+
+    def test_production_reports_reject_a_later_failed_or_incomplete_part(self):
+        contract = "ProductionAccountingFV"
+        expected = replay.PRODUCTION_SYMBOLIC[contract]
+        names = sorted(expected)
+        suite = f".tooling/proof/{contract}.t.sol:{contract}"
+        failures = {
+            "failed exit": RuntimeError,
+            "unknown exit": RuntimeError,
+            "mistyped exit": RuntimeError,
+            "duplicate rows": RuntimeError,
+            "missing rows": RuntimeError,
+            "missing report": FileNotFoundError,
+            "process failure": subprocess.CalledProcessError,
+            "process timeout": subprocess.TimeoutExpired,
+        }
+        for failure, exception in failures.items():
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                observed = []
+
+                def report_runner(directory, label, args, env, timeout):
+                    index = int(label.rsplit("-", 1)[1])
+                    name = names[index]
+                    observed.append(label)
+                    row = dict(name=name, exitcode=0, num_models=0, num_bounded_loops=0,
+                               num_paths=[expected[name], expected[name], 0])
+                    data = dict(exitcode=0, test_results={suite: [row]})
+                    path = directory / (label + ".json")
+                    if index == 1:
+                        if failure == "missing report":
+                            return "missing report log"
+                        if failure == "failed exit":
+                            data["exitcode"] = 1
+                        elif failure == "unknown exit":
+                            data["exitcode"] = "unknown"
+                        elif failure == "mistyped exit":
+                            data["exitcode"] = False
+                        elif failure == "duplicate rows":
+                            data["test_results"][suite].append(dict(row))
+                        elif failure == "missing rows":
+                            data["test_results"][suite] = []
+                    path.write_text(json.dumps(data))
+                    if index == 1 and failure == "process failure":
+                        raise subprocess.CalledProcessError(124, args)
+                    if index == 1 and failure == "process timeout":
+                        raise subprocess.TimeoutExpired(args, timeout)
+                    return "proof log"
+
+                with patch.object(replay, "run", report_runner), self.assertRaises(exception):
+                    replay.run_symbolic_contract(directory, contract, expected, {})
+                self.assertEqual(observed, [f"{contract}-00", f"{contract}-01"])
+                self.assertTrue((directory / f"{contract}-00.json").exists())
+                self.assertFalse((directory / (contract + ".json")).exists())
 
     def test_rejects_missing_metadata(self):
         with self.assertRaises(RuntimeError):
