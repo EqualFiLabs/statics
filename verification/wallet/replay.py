@@ -1330,9 +1330,10 @@ def check_production_refinements(results):
     require(set(results) >= {"model", "certora", "evm", "diagnostics"}, "Incomplete full replay")
     check_inventory([row.get("identity") for row in results["diagnostics"]],
                     DIAGNOSTIC_REQUIREMENTS, "Required earlier dispositions")
+    properties = {"indexCapacity", "rewardsAndClaims", "backingAndCredit", "custodyIsolation", "routedSettlement"}
+    check_inventory(list(REFINEMENT_MODELS), properties, "Required production model families")
     references = refinement_references()
-    check_inventory(list(references), {"indexCapacity", "rewardsAndClaims", "backingAndCredit",
-                                       "custodyIsolation", "routedSettlement"}, "Production properties")
+    check_inventory(list(references), properties, "Production properties")
     check_inventory(list(PRODUCTION_TRANSITIONS), PRODUCTION_SYMBOLIC, "Production transition contracts")
     check_inventory(list(PRODUCTION_WITNESSES), PRODUCTION_REQUIRED_WITNESSES, "Production witness suites")
     for suite, expected in PRODUCTION_REQUIRED_WITNESSES.items():

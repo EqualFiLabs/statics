@@ -584,7 +584,7 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(replay.REACH_QUERY_MODELS, {"accrual", "claims", "isolation", "settlement", "conversion"})
         self.assertLessEqual({"creditBackingRepayThenRecover", "creditBackingRecoverThenRepay"},
                              replay.MODEL_RULES["credit"])
-        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 51)
+        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 61)
         self.assertEqual(sum(map(len, replay.REWARD_FLOWS.values())), 8)
         self.assertEqual(sum(map(len, replay.REWARD_WITNESSES.values())), 14)
         self.assertEqual(sum(map(len, replay.SETTLEMENT_FLOWS.values())), 8)
