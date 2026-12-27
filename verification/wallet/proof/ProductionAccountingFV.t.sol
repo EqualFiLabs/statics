@@ -18,6 +18,9 @@ contract ProductionAccountingFV is Test {
     uint256 private constant INDEX_BASE_CAPACITY = (MAX - INDEX_BASE_INDEX) / (RAY / 4);
     uint256 private constant AMOUNT_BASE_FUNDED = MAX - 2;
     uint256 private constant AMOUNT_BASE_INDEX = (MAX - 3) / 2;
+    uint256 private constant MAX_HEADROOM = type(uint16).max;
+    uint256 private constant INDEX_SEED_FUNDED = INDEX_BASE_FUNDED - 3 * MAX_HEADROOM;
+    uint256 private constant AMOUNT_SEED_FUNDED = AMOUNT_BASE_FUNDED - 2 * MAX_HEADROOM;
     address private constant ALICE = address(0xA111);
     address private constant BOB = address(0xB111);
     address private constant ASSET = address(0xA551);
@@ -207,8 +210,14 @@ contract ProductionAccountingFV is Test {
         // A uint16 headroom keeps both subtractions positive and headroom * RAY representable.
         uint256 funded = INDEX_BASE_FUNDED - 3 * headroom;
         uint256 index = INDEX_BASE_INDEX - headroom * RAY;
-        ledger.accrueReserved(ASSET, funded);
+        // The constant seed and small top-up have the same denominator and accounting period.
+        // They reach the original symbolic funding's exact index, carry and indexed amount.
+        ledger.accrueReserved(ASSET, INDEX_SEED_FUNDED);
+        ledger.accrueReserved(ASSET, 3 * (MAX_HEADROOM - headroom));
         _assertBook(ASSET, index, 1, funded);
+        (,,, uint256 assigned) = ledger.rewardIndexState(ASSET);
+        assert(assigned == 0 && ledger.treasuryDust(ASSET) == 0);
+        _assertAliceRewardState(0, 3, 0, uint256(100 hours) | (uint256(124 hours) << 40));
         token.mint(BOB, 1);
         vm.warp(148 hours);
         assert(ledger.effectiveEligibleShares() == 4);
@@ -272,9 +281,19 @@ contract ProductionAccountingFV is Test {
         // The full uint16 headroom range fits below both compile-time bases.
         uint256 funded = AMOUNT_BASE_FUNDED - 2 * headroom;
         uint256 index = AMOUNT_BASE_INDEX - headroom;
-        ledger.accrueReserved(ASSET, funded);
+        // Claiming the constant seed before the small top-up avoids a symbolic wide mulDiv.
+        // The second claim restores the original single-funding claim's checkpoint and credit.
+        ledger.accrueReserved(ASSET, AMOUNT_SEED_FUNDED);
+        uint256 paid = ledger.takeReward(ALICE, ASSET);
+        assert(paid == AMOUNT_SEED_FUNDED - 1);
+        ledger.accrueReserved(ASSET, 2 * (MAX_HEADROOM - headroom));
+        paid += ledger.takeReward(ALICE, ASSET);
+        assert(paid == funded - 1);
         _assertBook(ASSET, index, RAY, funded);
-        assert(ledger.takeReward(ALICE, ASSET) == funded - 1);
+        (,,, uint256 assigned) = ledger.rewardIndexState(ASSET);
+        assert(assigned == funded - 1 && ledger.treasuryDust(ASSET) == 0);
+        assert(ledger.earned(ALICE, ASSET) == 0);
+        _assertAliceRewardState(index, 0, 2 * RAY, 0);
 
         token.mint(BOB, 2 * RAY);
         uint256 capacity = 2 * headroom + 3;
@@ -368,6 +387,24 @@ contract ProductionAccountingFV is Test {
         // Exact floor characterization avoids computing a second wide reference division.
         assert(quotient * denominator <= numerator);
         assert(numerator < (quotient + 1) * denominator);
+    }
+
+    function _assertAliceRewardState(uint256 checkpoint, uint256 pending, uint256 mature, uint256 packedTimes)
+        private
+        view
+    {
+        // Read-only inspection uses the pinned solc 0.8.33 layout of the production ledger.
+        // wallets is slot 31. Wallet.rewards is offset 3, and pendingStart/eligibleAt pack at offset 2.
+        // WalletReward stores checkpoint, unpaid, then packed uint96 fraction and uint64 period.
+        bytes32 walletSlot = keccak256(abi.encode(ALICE, uint256(31)));
+        assert(uint256(vm.load(address(ledger), walletSlot)) == pending);
+        assert(uint256(vm.load(address(ledger), bytes32(uint256(walletSlot) + 1))) == mature);
+        assert(uint256(vm.load(address(ledger), bytes32(uint256(walletSlot) + 2))) == packedTimes);
+        bytes32 rewardSlot = keccak256(abi.encode(ASSET, uint256(walletSlot) + 3));
+        assert(uint256(vm.load(address(ledger), rewardSlot)) == checkpoint);
+        assert(vm.load(address(ledger), bytes32(uint256(rewardSlot) + 1)) == bytes32(0));
+        // No period has closed during preparation. Its fraction and period must both remain zero.
+        assert(vm.load(address(ledger), bytes32(uint256(rewardSlot) + 2)) == bytes32(0));
     }
 
     function _assertCapacity(uint256 capacity) private {
