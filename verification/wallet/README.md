@@ -357,6 +357,12 @@ indexed-amount endpoint reconciles the remaining reserve after a prior payout,
 avoiding a cumulative uint256 sum
 that would exceed MAX. Ledger inputs represent protocol-reserved receipts.
 The existing accrual flows separately execute real custody movements.
+The arithmetic reference characterizes floors with exact quotient intervals
+and index/remainder equations. Capacity preparation uses constant seeds and
+small top-ups to reach the same state across the full headroom domain.
+Read-only storage assertions check the private wallet checkpoint and fraction
+against the pinned solc 0.8.33 layout. Source and artifact hashes bind that
+layout dependency to the replay inputs.
 
 `RouterSettlementFV` calls the production conversion hook through its actual
 external callback. The production conversion, redemption and settlement
@@ -393,8 +399,10 @@ Each production symbolic check has a separate raw report and execution bound.
 Replay validates every raw report before constructing the contract-level
 inventory. A shared complete endpoint history can witness both frontier
 prediction and commitment.
-The router checks use the pinned cvc5 executable through Halmos. Other
-symbolic checks retain Z3. Both versions are checked before replay begins.
+The production checks use the pinned cvc5 executable through Halmos, with
+120 seconds per assertion and 900 seconds per independent invocation. Other
+symbolic checks retain Z3 and their existing bounds. Both solver versions
+are checked before replay begins. A timeout never qualifies as proof.
 Symbolic path totals also include implementation branches and remain distinct
 from semantic transition coverage. Assumptions and bounds of each existing
 model continue to apply.
