@@ -3,6 +3,7 @@ pragma solidity 0.8.33;
 
 import {Test} from "forge-std/Test.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {StaticsBasketRewardLedger as Ledger} from "../../src/tokens/StaticsBasketRewardLedger.sol";
 import {StaticsBasketToken as Token} from "../../src/tokens/StaticsBasketToken.sol";
 
@@ -189,8 +190,7 @@ contract ProductionAccountingFV is Test {
     }
 
     function check_IndexCapacityFrontier(uint16 headroom) public {
-        uint256 partitioned = _partitionHeadroom(headroom);
-        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexCapacityPrediction, (partitioned)));
+        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexCapacityPrediction, (headroom)));
         assert(reached);
     }
 
@@ -218,8 +218,7 @@ contract ProductionAccountingFV is Test {
     }
 
     function check_IndexCapacityCommit(uint16 headroom) public {
-        uint256 partitioned = _partitionHeadroom(headroom);
-        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexCapacityCommit, (partitioned)));
+        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexCapacityCommit, (headroom)));
         assert(reached);
     }
 
@@ -232,6 +231,7 @@ contract ProductionAccountingFV is Test {
     function _prepareIndexFrontier(uint256 headroom) private returns (Frontier memory ref) {
         require(msg.sender == address(this));
         require(headroom <= type(uint16).max);
+        _assertIndexCapacityCutpoints(headroom);
         token.mint(ALICE, 3);
         vm.warp(124 hours);
         // Expanding prefix = INDEX_BASE_PREFIX - headroom gives these same references.
@@ -261,8 +261,7 @@ contract ProductionAccountingFV is Test {
     }
 
     function check_IndexedAmountCapacityFrontier(uint16 headroom) public {
-        uint256 partitioned = _partitionHeadroom(headroom);
-        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexedAmountCapacityPrediction, (partitioned)));
+        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexedAmountCapacityPrediction, (headroom)));
         assert(reached);
     }
 
@@ -291,8 +290,7 @@ contract ProductionAccountingFV is Test {
     }
 
     function check_IndexedAmountCapacityCommit(uint16 headroom) public {
-        uint256 partitioned = _partitionHeadroom(headroom);
-        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexedAmountCapacityCommit, (partitioned)));
+        (bool reached,) = address(this).call(abi.encodeCall(this.path_IndexedAmountCapacityCommit, (headroom)));
         assert(reached);
     }
 
@@ -305,6 +303,7 @@ contract ProductionAccountingFV is Test {
     function _prepareIndexedAmountFrontier(uint256 headroom) private returns (Frontier memory ref) {
         require(msg.sender == address(this));
         require(headroom <= type(uint16).max);
+        _assertIndexedAmountCapacityCutpoints(headroom);
         token.mint(ALICE, 2 * RAY);
         vm.warp(124 hours);
         // funded = MAX - 2*(headroom+1), hence floor((funded-1)/2) = AMOUNT_BASE_INDEX-headroom.
@@ -388,20 +387,34 @@ contract ProductionAccountingFV is Test {
         this.path_IndexedAmountCapacityFrontier(type(uint16).max);
     }
 
-    function _partitionHeadroom(uint16 headroom) private pure returns (uint256 partitioned) {
-        // Six independent high-bit branches expose 64 complete, disjoint solver partitions.
-        // The low ten bits retain their full symbolic range in every partition.
-        uint256 word = headroom;
-        uint256 coarse;
-        if ((word & 32768) != 0) coarse += 32768;
-        if ((word & 16384) != 0) coarse += 16384;
-        if ((word & 8192) != 0) coarse += 8192;
-        if ((word & 4096) != 0) coarse += 4096;
-        if ((word & 2048) != 0) coarse += 2048;
-        if ((word & 1024) != 0) coarse += 1024;
-        uint256 fine = word & 1023;
-        partitioned = coarse + fine;
-        assert(partitioned == word);
+    function _assertIndexCapacityCutpoints(uint256 headroom) private pure {
+        uint256 index = INDEX_BASE_INDEX - headroom * RAY;
+        uint256 capacity = INDEX_BASE_CAPACITY + 4 * headroom;
+        _assertArithmeticCutpoint(3 * (MAX_HEADROOM - headroom), 3);
+        _assertArithmeticCutpoint(capacity - 1, 4);
+        _assertArithmeticCutpoint(capacity, 4);
+        _assertArithmeticCutpoint(capacity + 1, 4);
+        uint256 room = MAX - index;
+        (uint256 high, uint256 low) = Math.mul512(room, 4);
+        // The uint16 headroom keeps this product within one limb.
+        assert(high == 0 && low == 4 * room);
+    }
+
+    function _assertIndexedAmountCapacityCutpoints(uint256 headroom) private pure {
+        uint256 index = AMOUNT_BASE_INDEX - headroom;
+        uint256 capacity = 2 * headroom + 3;
+        uint256 topUp = 2 * (MAX_HEADROOM - headroom);
+        _assertArithmeticCutpoint(topUp, 2 * RAY);
+        _assertArithmeticCutpoint(topUp, RAY);
+        _assertArithmeticCutpoint(capacity - 1, 4 * RAY);
+        _assertArithmeticCutpoint(capacity, 4 * RAY);
+        _assertArithmeticCutpoint(capacity + 1, 4 * RAY);
+        uint256 room = MAX - index;
+        // room = 2**255 + 1 + headroom fixes each high limb, with a representable low limb.
+        (uint256 high, uint256 low) = Math.mul512(room, 2 * RAY);
+        assert(high == RAY && low == 2 * RAY * (headroom + 1));
+        (high, low) = Math.mul512(room, 4 * RAY);
+        assert(high == 2 * RAY && low == 4 * RAY * (headroom + 1));
     }
 
     function _mintPair(uint256 alice, uint256 bob) private {
@@ -431,7 +444,7 @@ contract ProductionAccountingFV is Test {
 
     function _assertArithmeticCutpoint(uint256 amount, uint256 denominator) private pure {
         // Assert these arithmetic facts before production calls, so each is a checked obligation.
-        // The guarded callers use only denominators three and four and amounts below uint32.max.
+        // Guarded callers use fixed positive denominators and amounts within the uint32 range.
         assert(amount <= type(uint32).max);
         uint256 product = amount * RAY;
         assert(product < MAX);
