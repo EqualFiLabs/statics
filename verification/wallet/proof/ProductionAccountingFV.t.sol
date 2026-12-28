@@ -630,10 +630,12 @@ contract ProductionAccountingFV is Test {
     }
 
     function testReachabilitySymbolicClaimMinimum() public {
+        _claimWrapperWitnesses(1, 2, vm.snapshotState());
         this.path_SymbolicClaimConservation(1, 2);
     }
 
     function testReachabilitySymbolicClaimMaximum() public {
+        _claimWrapperWitnesses(type(uint16).max, type(uint16).max, vm.snapshotState());
         this.path_SymbolicClaimConservation(type(uint16).max, type(uint16).max);
     }
 
@@ -651,7 +653,7 @@ contract ProductionAccountingFV is Test {
         uint256 histories;
         for (uint256 first = 1; first <= 5; ++first) {
             for (uint256 second = 1; second <= 5; ++second) {
-                vm.warp(100 hours);
+                _claimWrapperWitnesses(uint16(first), uint16(second), snapshot);
                 this.path_SymbolicClaimConservation(first, second);
                 assert(vm.revertToState(snapshot));
                 uint256 bit = uint256(1) << ((first - 1) * 5 + second - 1);
@@ -664,6 +666,17 @@ contract ProductionAccountingFV is Test {
         assert(coverage == 0x1ffffff);
         emit log_named_uint("claim partition histories", histories);
         emit log_named_uint("claim partition coverage", coverage);
+    }
+
+    function _claimWrapperWitnesses(uint16 first, uint16 second, uint256 snapshot) private {
+        // Witness the actual conditional checks from the same independent fixture.
+        vm.warp(100 hours);
+        check_SymbolicClaimConservation(first, second);
+        assert(vm.revertToState(snapshot));
+        vm.warp(100 hours);
+        check_SymbolicClaimFrame(first, second);
+        assert(vm.revertToState(snapshot));
+        vm.warp(100 hours);
     }
 
     function testReachabilitySymbolicDenominatorMinimum() public {
@@ -679,6 +692,34 @@ contract ProductionAccountingFV is Test {
     }
 
     function testReachabilitySymbolicDenominatorMixedRemainders() public {
+        uint16[4] memory first = [uint16(1), type(uint16).max, uint16(3), uint16(2)];
+        uint16[4] memory second = [uint16(1), type(uint16).max, uint16(4), uint16(2)];
+        uint256 snapshot = vm.snapshotState();
+        uint256 coverage;
+        uint256 histories;
+        for (uint256 i; i < first.length; ++i) {
+            vm.warp(100 hours);
+            check_SymbolicDenominatorChange(first[i], second[i]);
+            assert(vm.revertToState(snapshot));
+            uint256 bit;
+            if (first[i] == 1 && second[i] == 1) {
+                bit = 1;
+            } else if (first[i] == type(uint16).max && second[i] == type(uint16).max) {
+                bit = 2;
+            } else if (first[i] == 3 && second[i] == 4) {
+                bit = 4;
+            } else {
+                assert(first[i] == 2 && second[i] == 2);
+                bit = 8;
+            }
+            assert(bit != 0 && (coverage & bit) == 0);
+            coverage |= bit;
+            ++histories;
+        }
+        assert(histories == 4 && coverage == 15);
+        emit log_named_uint("denominator wrapper histories", histories);
+        emit log_named_uint("denominator wrapper coverage", coverage);
+        vm.warp(100 hours);
         this.path_SymbolicDenominatorChange(2, 2);
     }
 
