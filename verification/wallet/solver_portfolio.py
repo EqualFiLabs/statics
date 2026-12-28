@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 MODEL_UNAVAILABLE = b'(error "cannot get model unless after a SAT or UNKNOWN response.")'
+Z3_MODEL_UNAVAILABLE = re.compile(rb'\(error "line [1-9][0-9]* column [1-9][0-9]*: model is not available"\)')
 
 
 def complete_model(data):
@@ -51,11 +52,16 @@ def complete_model(data):
     return closed and depth == 0 and not quoted and not symbol
 
 
-def answer(returncode, output):
-    if returncode != 0:
-        return None
+def answer(returncode, output, *, solver=None, error=b""):
     lines = [line.strip() for line in output.splitlines() if line.strip()]
     if not lines:
+        return None
+    # Halmos requests a model after every query. Pinned Z3 exits 1 after a
+    # completed UNSAT answer solely because that subsequent request has no model.
+    if (solver == "z3" and returncode == 1 and not error and len(lines) == 2
+            and lines[0] == b"unsat" and Z3_MODEL_UNAVAILABLE.fullmatch(lines[1])):
+        return "unsat"
+    if returncode != 0:
         return None
     if lines[0] == b"unsat" and lines[1:] in ([], [MODEL_UNAVAILABLE]):
         return "unsat"
@@ -90,7 +96,8 @@ async def race(arguments, record=None):
             for task in finished:
                 index = tasks[task]
                 output, error = task.result()
-                status = answer(children[index].returncode, output)
+                status = answer(children[index].returncode, output,
+                                solver=Path(arguments[index][0]).name, error=error)
                 if status is not None:
                     accepted.append((index, status, output, error))
             if len({row[1] for row in accepted}) > 1:
@@ -113,7 +120,8 @@ async def race(arguments, record=None):
             row = dict(strategy=index, returncode=children[index].returncode, status="incomplete")
             if not task.cancelled() and task.exception() is None:
                 output, error = task.result()
-                row.update(status=answer(children[index].returncode, output) or "incomplete",
+                row.update(status=answer(children[index].returncode, output,
+                                         solver=Path(arguments[index][0]).name, error=error) or "incomplete",
                            stdout=output, stderr=error)
             records.append(row)
         statuses = {row["status"] for row in records if row["status"] in ("sat", "unsat")}
@@ -171,7 +179,9 @@ def main():
     if winner is None:
         sys.stdout.buffer.write(b"unknown\n")
         return 1
-    sys.stdout.buffer.write(winner[2])
+    # Archive the exact worker response above; the caller only needs the UNSAT
+    # status, not the expected error from the subsequent model request.
+    sys.stdout.buffer.write(b"unsat\n" if winner[1] == "unsat" else winner[2])
     sys.stderr.buffer.write(winner[3])
     return 0
 

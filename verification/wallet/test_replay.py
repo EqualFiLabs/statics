@@ -790,6 +790,42 @@ class Acceptance(unittest.TestCase):
                     self.assertEqual(args[args.index(option) + 1], value)
                 self.assertEqual(args[args.index(solver[0]):args.index(solver[0]) + 2], solver)
 
+    def test_portfolio_accepts_only_the_exact_z3_post_unsat_model_response(self):
+        response = b'unsat\n(error "line 609 column 10: model is not available")\n'
+        self.assertEqual(solver_portfolio.answer(1, response, solver="z3"), "unsat")
+        for solver in (None, "cvc5", "python"):
+            with self.subTest(solver=solver):
+                self.assertIsNone(solver_portfolio.answer(1, response, solver=solver))
+        for code in (-9, 0, 2, 124):
+            with self.subTest(code=code):
+                self.assertIsNone(solver_portfolio.answer(code, response, solver="z3"))
+        for altered in (
+            response.replace(b"unsat", b"sat"), response.replace(b"unsat", b"unknown"),
+            response.replace(b"line 609", b"line 0"), response.replace(b"column 10", b"column 0"),
+            response.replace(b"model is not available", b"invalid expression"),
+            response + b'(error "invalid expression")\n', response + b"sat\n",
+        ):
+            with self.subTest(response=altered):
+                self.assertIsNone(solver_portfolio.answer(1, altered, solver="z3"))
+        self.assertIsNone(solver_portfolio.answer(1, response, solver="z3", error=b"solver failure"))
+
+    def test_portfolio_preserves_z3_unsat_with_an_incomplete_worker(self):
+        response = b'unsat\n(error "line 609 column 10: model is not available")\n'
+        original = asyncio.create_subprocess_exec
+        fake = [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({response!r}); sys.exit(1)"]
+
+        async def spawn(*args, **kwargs):
+            return await original(*(fake if args[0] == "z3" else args), **kwargs)
+
+        with patch.object(solver_portfolio.asyncio, "create_subprocess_exec", spawn):
+            winner, rows = asyncio.run(solver_portfolio.race([
+                ["z3"], [sys.executable, "-c", "print('unknown')"],
+            ]))
+        self.assertEqual(winner[1:3], ("unsat", response))
+        self.assertEqual(rows[0]["returncode"], 1)
+        self.assertEqual(rows[0]["status"], "unsat")
+        self.assertEqual(rows[1]["status"], "incomplete")
+
     def test_portfolio_routes_bounded_workers_by_query_phase(self):
         for name, first in (("7.smt2", "z3"), ("7.refined.smt2", "cvc5")):
             query = Path(name)

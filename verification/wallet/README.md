@@ -429,8 +429,11 @@ unchanged query to two workers. Raw queries race the pinned Z3 against cvc5's
 arithmetic abstraction; refined queries race native cvc5 bit-blasting against
 its abstraction with exact refinement. It forwards the first complete
 SAT/model or UNSAT response, kills and reaps the other worker, and retains
-Halmos's normal model parsing and arithmetic refinement checks. Unknown, errors and
-incomplete model responses cannot win. Completed conflicting responses fail
+Halmos's normal model parsing and arithmetic refinement checks. Z3's exact
+post-UNSAT model-unavailable response is accepted only with exit code 1,
+empty stderr and a completed UNSAT status. The runner emits the UNSAT status
+alone and archives the complete original worker response. Unknown, other
+errors and incomplete model responses cannot win. Completed conflicting responses fail
 closed. The accounting profile uses four query threads, so at most eight solver
 workers share the enclosing job's memory budget. Saved queries, strategy
 responses and termination records stay in the private output's
