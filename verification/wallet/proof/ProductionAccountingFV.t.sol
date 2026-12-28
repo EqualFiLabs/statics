@@ -36,6 +36,12 @@ contract ProductionAccountingFV is Test {
         uint256 bob;
     }
 
+    struct ClaimIndices {
+        uint256 first;
+        uint256 neighbor;
+        uint256 current;
+    }
+
     struct Frontier {
         uint256 funded;
         uint256 index;
@@ -108,24 +114,16 @@ contract ProductionAccountingFV is Test {
         _assertArithmeticCutpoint(second, 3);
         _assertArithmeticCutpoint(first + second, 3);
         _assertOrdinaryCapacityCutpoint(_narrowProduct(RAY, first) / 3, 3);
-        if (frame) {
-            // Prove pure view arithmetic before mutations, then bind the actual indices below.
-            _assertPayoutCutpoint(2, _narrowProduct(RAY, first) / 3);
-            _assertPayoutCutpoint(2, _narrowProduct(RAY, second) / 3);
-        }
+        ClaimIndices memory indices = _assertClaimPayoutCutpoints(first, second, numeric, frame);
         _mintPair(1, 2);
         vm.warp(124 hours);
         ledger.accrueReserved(ASSET, first);
         ledger.accrueReserved(NEIGHBOR, second);
         (uint256 firstIndex,,,) = ledger.rewardIndexState(ASSET);
+        assert(firstIndex == indices.first);
         {
             (uint256 neighborIndex,,,) = ledger.rewardIndexState(NEIGHBOR);
-            _assertPayoutCutpoint(1, firstIndex);
-            _assertPayoutCutpoint(1, neighborIndex);
-            if (frame) {
-                assert(firstIndex == _narrowProduct(RAY, first) / 3);
-                assert(neighborIndex == _narrowProduct(RAY, second) / 3);
-            }
+            assert(neighborIndex == indices.neighbor);
         }
 
         // The constant flags select obligations only. Both checks execute every funding and claim.
@@ -153,8 +151,7 @@ contract ProductionAccountingFV is Test {
         if (numeric) _assertThreeShareBook(total);
         {
             (uint256 currentIndex,,,) = ledger.rewardIndexState(ASSET);
-            _assertPayoutCutpoint(1, currentIndex - firstIndex);
-            if (numeric) _assertPayoutCutpoint(2, currentIndex);
+            assert(currentIndex == indices.current);
         }
         uint256 secondPaid = ledger.takeReward(ALICE, ASSET);
         if (numeric) {
@@ -165,6 +162,25 @@ contract ProductionAccountingFV is Test {
         if (frame) {
             assert(ledger.earned(ALICE, NEIGHBOR) == prior[1] && ledger.earned(BOB, NEIGHBOR) == prior[2]);
         }
+    }
+
+    function _assertClaimPayoutCutpoints(uint256 first, uint256 second, bool numeric, bool frame)
+        private
+        pure
+        returns (ClaimIndices memory indices)
+    {
+        indices.first = _narrowProduct(RAY, first) / 3;
+        indices.neighbor = _narrowProduct(RAY, second) / 3;
+        indices.current = _narrowProduct(RAY, first + second) / 3;
+        // Prove each payout fact before ledger branches, then assert the actual index bindings.
+        _assertPayoutCutpoint(1, indices.first);
+        _assertPayoutCutpoint(1, indices.neighbor);
+        if (frame) {
+            _assertPayoutCutpoint(2, indices.first);
+            _assertPayoutCutpoint(2, indices.neighbor);
+        }
+        _assertPayoutCutpoint(1, indices.current - indices.first);
+        if (numeric) _assertPayoutCutpoint(2, indices.current);
     }
 
     function check_SymbolicDenominatorChange(uint16 first, uint16 second) public {
