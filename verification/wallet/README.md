@@ -385,6 +385,9 @@ fails the guarded symbolic path.
 The bounded fixture also checks uint128 product bounds and exact Euclidean
 quotient-and-remainder identities before production mutations. Funding and
 payout references share the checked 256-bit and 512-bit remainder values.
+Denominator-three references decompose bounded inputs before RAY scaling.
+Assertions bind the resulting indices and payout parts to the original wide
+floor expressions and the production ledger values.
 Capacity preparation uses constant seeds and
 small top-ups to reach the same state across the full headroom domain.
 Read-only storage assertions check the private wallet checkpoint and fraction

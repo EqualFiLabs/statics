@@ -113,8 +113,8 @@ contract ProductionAccountingFV is Test {
         _assertArithmeticCutpoint(first, 3);
         _assertArithmeticCutpoint(second, 3);
         _assertArithmeticCutpoint(first + second, 3);
-        _assertOrdinaryCapacityCutpoint(_narrowProduct(RAY, first) / 3, 3);
         ClaimIndices memory indices = _assertClaimPayoutCutpoints(first, second, numeric, frame);
+        _assertOrdinaryCapacityCutpoint(indices.first, 3);
         _mintPair(1, 2);
         vm.warp(124 hours);
         ledger.accrueReserved(ASSET, first);
@@ -169,12 +169,15 @@ contract ProductionAccountingFV is Test {
         pure
         returns (ClaimIndices memory indices)
     {
-        indices.first = _narrowProduct(RAY, first) / 3;
-        indices.neighbor = _narrowProduct(RAY, second) / 3;
-        // RAY = 3*q + 1, so the index delta is q*second + floor((second + first%3)/3).
-        uint256 carryInput = _smallAmount(_smallAmount(second) + _smallAmount(first) % 3);
-        uint256 delta = _narrowProduct(RAY / 3, second) + carryInput / 3;
+        indices.first = _assertThirdIndex(first);
+        indices.neighbor = _assertThirdIndex(second);
+        // RAY = 3*q + 1. Only the two input residues can add one to the neighbor index.
+        (uint256 residueCarry,) = _assertThirdParts(_smallAmount(_smallAmount(first) % 3 + _smallAmount(second) % 3));
+        uint256 delta = indices.neighbor + residueCarry;
         indices.current = indices.first + delta;
+        assert(indices.current == _narrowProduct(RAY, first + second) / 3);
+        assert(delta / RAY == _smallAmount(second) / 3);
+        assert(delta % RAY == _narrowProduct(RAY / 3, _smallAmount(second) % 3) + residueCarry);
         // Prove each payout fact before ledger branches, then assert the actual index bindings.
         _assertPayoutCutpoint(1, indices.first);
         _assertPayoutCutpoint(1, indices.neighbor);
@@ -184,6 +187,23 @@ contract ProductionAccountingFV is Test {
         }
         _assertPayoutCutpoint(1, delta);
         if (numeric) _assertPayoutCutpoint(2, indices.current);
+    }
+
+    function _assertThirdIndex(uint256 amount) private pure returns (uint256 index) {
+        amount = _smallAmount(amount);
+        (uint256 whole, uint256 residue) = _assertThirdParts(amount);
+        uint256 fraction = _narrowProduct(RAY / 3, residue);
+        index = _narrowProduct(RAY, whole) + fraction;
+        assert(index == _narrowProduct(RAY, amount) / 3);
+        assert(index / RAY == whole && index % RAY == fraction);
+    }
+
+    function _assertThirdParts(uint256 amount) private pure returns (uint256 whole, uint256 residue) {
+        amount = _smallAmount(amount);
+        whole = _smallAmount(amount / 3);
+        residue = _smallAmount(amount % 3);
+        assert(residue < 3);
+        assert(_narrowProduct(whole, 3) + residue == amount);
     }
 
     function check_SymbolicDenominatorChange(uint16 first, uint16 second) public {
@@ -527,6 +547,7 @@ contract ProductionAccountingFV is Test {
         // Assert these arithmetic facts before production calls, so each is a checked obligation.
         // Guarded callers use fixed positive denominators and amounts within the uint32 range.
         amount = _smallAmount(amount);
+        if (denominator == 3) _assertThirdParts(amount);
         uint256 product = _narrowProduct(RAY, amount);
         assert(product < MAX);
         assert(product <= type(uint128).max);
@@ -541,10 +562,21 @@ contract ProductionAccountingFV is Test {
         assert(mulmod(amount, RAY, MAX) == rawProduct);
         uint256 remainder = product % denominator;
         assert(remainder < denominator);
+        assert(remainder / denominator == 0 && remainder % denominator == remainder);
         assert(mulmod(amount, RAY, denominator) == remainder);
         uint256 quotient = product / denominator;
         // Couple the abstract quotient and both remainder forms before ledger arithmetic.
         assert(_narrowProduct(quotient, denominator) + remainder == product);
+        if (denominator == 3) {
+            assert(
+                quotient
+                    == _narrowProduct(RAY, _smallAmount(amount / 3)) + _narrowProduct(RAY / 3, _smallAmount(amount % 3))
+            );
+            assert(remainder == amount % 3);
+        } else if (denominator == 4) {
+            assert(quotient == _narrowProduct(RAY / 4, amount));
+            assert(remainder == 0);
+        }
     }
 
     function _headroomTopUp(uint256 factor, uint256 headroom) private pure returns (uint256) {
@@ -590,6 +622,7 @@ contract ProductionAccountingFV is Test {
         assert(mulmod(shares, delta, RAY) < RAY);
         uint256 fraction = product % RAY;
         assert(fraction < RAY);
+        assert(fraction / RAY == 0 && fraction % RAY == fraction);
         assert(mulmod(shares, delta, RAY) == fraction);
         uint256 quotient = product / RAY;
         assert(_narrowProduct(quotient, RAY) + fraction == product);
