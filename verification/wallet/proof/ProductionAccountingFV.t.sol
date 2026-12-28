@@ -182,6 +182,11 @@ contract ProductionAccountingFV is Test {
         // The denominator change discards the old sub-unit index remainder.
         uint256 index = firstIndex + _narrowProduct(RAY / 4, second);
         _assertBook(ASSET, index, 0, first + second);
+        (uint256 currentIndex,,,) = ledger.rewardIndexState(ASSET);
+        // Prove strict MULMOD bounds before production payout normalization.
+        // These assertions cover the same pending-share deltas used by each wallet.
+        assert(mulmod(3, currentIndex, RAY) < RAY);
+        assert(mulmod(1, currentIndex - firstIndex, RAY) < RAY);
         uint256 alice = ledger.earned(ALICE, ASSET);
         uint256 bob = ledger.earned(BOB, ASSET);
         _assertFloor(alice, _narrowProduct(3, index), RAY);
