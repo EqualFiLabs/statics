@@ -669,7 +669,96 @@ class Acceptance(unittest.TestCase):
         }
         result["diagnostics"] = replay.check_diagnostic_dispositions(result)
         result["evm"]["capacityEvidence"] = replay.capacity_evidence()
+        result["evm"]["claimPartitionCoverage"] = {
+            "claim partition histories": 25, "claim partition coverage": 33554431,
+        }
         return result
+
+    def claim_partition_suites(self):
+        log = passing_forge_log(replay.PRODUCTION_WITNESSES)
+        marker = "[PASS] testReachabilitySymbolicClaimPartitions() (gas: 100)"
+        log = log.replace(marker, marker + "\nLogs:\n  claim partition histories: 25\n"
+                          "  claim partition coverage: 33554431", 1)
+        return replay.check_forge_inventory(log, replay.PRODUCTION_WITNESSES)
+
+    def test_claim_partition_witness_requires_both_exact_coverage_counters(self):
+        self.assertEqual(replay.check_claim_partition_coverage(self.claim_partition_suites()), {
+            "claim partition histories": 25, "claim partition coverage": 33554431,
+        })
+        witness = "testReachabilitySymbolicClaimPartitions()"
+        for signature in ("check_SymbolicClaimConservation(uint16,uint16)",
+                          "check_SymbolicClaimFrame(uint16,uint16)"):
+            self.assertIn(witness, replay.PRODUCTION_TRANSITIONS["ProductionAccountingFV"][signature])
+        suite = ".tooling/proof/ProductionAccountingFV.t.sol:ProductionAccountingFV"
+        self.assertIn(witness, replay.PRODUCTION_REQUIRED_WITNESSES[suite])
+
+    def test_claim_partition_witness_rejects_missing_wrong_or_duplicate_counters(self):
+        suite = ".tooling/proof/ProductionAccountingFV.t.sol:ProductionAccountingFV"
+        for label, count in (("claim partition histories", 25), ("claim partition coverage", 33554431)):
+            line = f"  {label}: {count}"
+            for changed in ("", f"  {label}: {count - 1}", line + "\n" + line,
+                            f"  {label}: 0{count}"):
+                suites = self.claim_partition_suites()
+                suites[suite] = suites[suite].replace(line, changed, 1)
+                with self.subTest(label=label, changed=changed), self.assertRaises(RuntimeError):
+                    replay.check_claim_partition_coverage(suites)
+
+    def test_claim_partition_counters_must_belong_to_the_unique_named_witness(self):
+        suite = ".tooling/proof/ProductionAccountingFV.t.sol:ProductionAccountingFV"
+        witness = "[PASS] testReachabilitySymbolicClaimPartitions() (gas: 100)"
+        counters = "  claim partition histories: 25\n  claim partition coverage: 33554431"
+        altered = []
+        suites = self.claim_partition_suites()
+        suites[suite] = suites[suite].replace(counters, "", 1) + "\n" + counters
+        altered.append(suites)
+        suites = self.claim_partition_suites()
+        suites[suite] = suites[suite].replace(witness, "[PASS] testUnrelated() (gas: 100)", 1)
+        altered.append(suites)
+        suites = self.claim_partition_suites()
+        suites[suite] += "\n" + witness
+        altered.append(suites)
+        suites = self.claim_partition_suites()
+        suites[next(name for name in suites if name != suite)] += "\n" + counters
+        altered.append(suites)
+        suites = self.claim_partition_suites()
+        suites.pop(suite)
+        altered.append(suites)
+        for index, suites in enumerate(altered):
+            with self.subTest(index=index), self.assertRaises(RuntimeError):
+                replay.check_claim_partition_coverage(suites)
+
+    def test_claim_partition_coverage_cannot_shrink_in_full_replay_results(self):
+        for changed in (None, {}, {"claim partition histories": 24, "claim partition coverage": 16777215},
+                        {"claim partition histories": 25.0, "claim partition coverage": 33554431},
+                        {"claim partition histories": 25, "claim partition coverage": "33554431"},
+                        {"claim partition histories": 25, "claim partition coverage": 33554431, "extra": 1}):
+            result = self.refinement_results()
+            if changed is None:
+                result["evm"].pop("claimPartitionCoverage")
+            else:
+                result["evm"]["claimPartitionCoverage"] = changed
+            with self.subTest(changed=changed), self.assertRaises(RuntimeError):
+                replay.check_production_refinements(result)
+
+    def test_claim_partition_witness_cannot_shrink_with_both_claim_transitions(self):
+        suite = ".tooling/proof/ProductionAccountingFV.t.sol:ProductionAccountingFV"
+        witness = "testReachabilitySymbolicClaimPartitions()"
+        for replacement in (None, "testUnrelatedPartitions()"):
+            transitions = copy.deepcopy(replay.PRODUCTION_TRANSITIONS)
+            suites = copy.deepcopy(replay.PRODUCTION_WITNESSES)
+            for signature in ("check_SymbolicClaimConservation(uint16,uint16)",
+                              "check_SymbolicClaimFrame(uint16,uint16)"):
+                transitions["ProductionAccountingFV"][signature].remove(witness)
+                if replacement is not None:
+                    transitions["ProductionAccountingFV"][signature].add(replacement)
+            suites[suite].remove(witness)
+            if replacement is not None:
+                suites[suite].add(replacement)
+            with patch.object(replay, "PRODUCTION_TRANSITIONS", transitions), patch.object(
+                    replay, "PRODUCTION_WITNESSES", suites):
+                result = self.refinement_results()
+                with self.subTest(replacement=replacement), self.assertRaises(RuntimeError):
+                    replay.check_production_refinements(result)
 
     def test_production_refinements_require_all_five_property_links(self):
         result = self.refinement_results()

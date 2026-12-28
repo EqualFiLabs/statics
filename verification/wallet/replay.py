@@ -781,6 +781,19 @@ def check_coverage(log, expected):
         require(seen == [str(count)], (label, count, seen))
 
 
+def check_claim_partition_coverage(suites):
+    suite = ".tooling/proof/ProductionAccountingFV.t.sol:ProductionAccountingFV"
+    require(suite in suites, "Missing claim partition witness suite")
+    parts = re.split(r"^\[PASS\] (\w+\([^)]*\))(?:[ \t].*)?$", suites[suite], flags=re.M)
+    logs = [output for name, output in zip(parts[1::2], parts[2::2])
+            if name == "testReachabilitySymbolicClaimPartitions()"]
+    require(len(logs) == 1, "Missing or duplicate claim partition witness")
+    expected = {"claim partition histories": 25, "claim partition coverage": 33554431}
+    check_coverage("\n".join(suites.values()), expected)
+    check_coverage(logs[0], expected)
+    return expected
+
+
 def check_fuzz_runs(log, signatures, runs):
     for signature in signatures:
         pattern = r"^\[PASS\] " + re.escape(signature) + r" \(runs: (\d+),"
@@ -974,11 +987,11 @@ PRODUCTION_TRANSITIONS = {
     "ProductionAccountingFV": {
         "check_SymbolicClaimConservation(uint16,uint16)": cases("""
             testReachabilitySymbolicClaimMinimum testReachabilitySymbolicClaimMaximum
-            testReachabilitySymbolicClaimDust testReachabilitySymbolicClaimCarry
+            testReachabilitySymbolicClaimDust testReachabilitySymbolicClaimCarry testReachabilitySymbolicClaimPartitions
         """),
         "check_SymbolicClaimFrame(uint16,uint16)": cases("""
             testReachabilitySymbolicClaimMinimum testReachabilitySymbolicClaimMaximum
-            testReachabilitySymbolicClaimDust testReachabilitySymbolicClaimCarry
+            testReachabilitySymbolicClaimDust testReachabilitySymbolicClaimCarry testReachabilitySymbolicClaimPartitions
         """),
         "check_SymbolicDenominatorChange(uint16,uint16)": cases("""
             testReachabilitySymbolicDenominatorMinimum testReachabilitySymbolicDenominatorMaximum
@@ -1056,7 +1069,7 @@ def production_checks(contract):
 PRODUCTION_REQUIRED_WITNESSES = {
     ".tooling/proof/ProductionAccountingFV.t.sol:ProductionAccountingFV": cases("""
         testReachabilitySymbolicClaimMinimum testReachabilitySymbolicClaimMaximum
-        testReachabilitySymbolicClaimDust testReachabilitySymbolicClaimCarry
+        testReachabilitySymbolicClaimDust testReachabilitySymbolicClaimCarry testReachabilitySymbolicClaimPartitions
         testReachabilitySymbolicDenominatorMinimum testReachabilitySymbolicDenominatorMaximum
         testReachabilitySymbolicDenominatorExactSplit testReachabilitySymbolicDenominatorMixedRemainders
         testReachabilityIndexCapacityMinimum testReachabilityIndexCapacityMaximum
@@ -1413,6 +1426,10 @@ def check_production_refinements(results):
     check_inventory(list(PRODUCTION_WITNESSES), PRODUCTION_REQUIRED_WITNESSES, "Production witness suites")
     for suite, expected in PRODUCTION_REQUIRED_WITNESSES.items():
         check_inventory(list(PRODUCTION_WITNESSES[suite]), expected, suite + " endpoint witnesses")
+    coverage = results["evm"].get("claimPartitionCoverage")
+    require(isinstance(coverage, dict) and all(type(value) is int for value in coverage.values())
+            and coverage == {"claim partition histories": 25, "claim partition coverage": 33554431},
+            "Incomplete claim partition coverage")
     required_flows = {"test/liquidity/ComposedCustodyFlowFV.t.sol:ComposedCustodyFlowFV": cases("""
         test_ThreeBasketCreditSettlementAndRestart test_ImpairedBasketPreservesHealthySiblings
     """)}
@@ -1545,7 +1562,8 @@ def evm(out, env, only):
     forge_named(d, "credit-witnesses", CREDIT_WITNESSES, tests, concrete)
     forge_named(d, "reward-witnesses", REWARD_WITNESSES, tests, concrete)
     forge_named(d, "settlement-witnesses", SETTLEMENT_WITNESSES, tests, concrete)
-    forge_named(d, "production-witnesses", PRODUCTION_WITNESSES, tests, concrete)
+    _, production_witnesses = forge_named(d, "production-witnesses", PRODUCTION_WITNESSES, tests, concrete)
+    claim_partition_coverage = check_claim_partition_coverage(production_witnesses)
     matrix = run(d, "matrix", tests + ["--match-contract", "^MatrixFV$", "--match-test", "^test_pair"], concrete)
     check_forge_inventory(matrix, CUSTODY_MATRIX)
     check_forge_sections(matrix, "MatrixFV")
@@ -1603,6 +1621,7 @@ def evm(out, env, only):
     }
     return {
         "halmos": results,
+        "claimPartitionCoverage": claim_partition_coverage,
         "capacityEvidence": capacity_evidence(),
         "diagnosticSweeps": diagnostic_sweeps,
         "rewardTransitionWitnesses": {
