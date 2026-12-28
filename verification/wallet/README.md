@@ -124,7 +124,7 @@ tests before either stage to check that replay rejects missing evidence.
 | Foundry credit and backing suite | Five concrete witnesses for the bounded credit checks and two Diamond flows for the close orders with healthy and impaired redemption. |
 | Foundry reward history suite | Fourteen concrete witnesses for the bounded accrual, claim and isolation checks and eight composed Diamond flow tests. |
 | Foundry fee settlement and conversion custody suite | Nine named witnesses for the bounded checks, eight composed Diamond and PoolManager flows and six named router regressions. |
-| Foundry production refinement suite | Thirteen accounting endpoint witnesses, including a 25-history claim partition census, four router transition witnesses, two router rejection tests and two composed Diamond histories. It also requires 128 capacity matrix sections covering 131,072 complete production-ledger histories over both full uint16 headroom domains. |
+| Foundry production refinement suite | Thirteen accounting endpoint witnesses, including a 25-history claim partition census, six arithmetic endpoint witnesses, four router transition witnesses, two router rejection tests and two composed Diamond histories. It also requires 128 capacity matrix sections covering 131,072 complete production-ledger histories, and 64 arithmetic sections covering all 196,608 quotient/residue pairs in the shared lemma domain. |
 
 - Solidity uses Cancun, 200 optimizer runs and IPFS metadata with CBOR.
   Statics uses solc 0.8.33. Dependency compilation follows the repository's
@@ -357,8 +357,8 @@ assertion groups.
 The claim checks dispatch exhaustively over the nine input remainder pairs
 modulo three. Literal remainders are asserted equal to the actual input
 remainders; no partition narrows the combined positive uint16 domain. A
-checked reconstruction of each amount bounds the quotient before narrowing
-and preserves exact equality between reference and production funding inputs. A
+small-input bridge checks additive quotients and residues and binds the
+scaled total to the normalized operand before wide arithmetic. A
 concrete witness runs all 25 ordered funding pairs from one through five,
 restoring the fixture and resetting time for each complete history. The
 replay requires its exact history count and unique-case mask within that
@@ -404,6 +404,30 @@ small top-ups to reach the same state across the full headroom domain.
 Read-only storage assertions check the private wallet checkpoint and fraction
 against the pinned solc 0.8.33 layout. Source and artifact hashes bind that
 layout dependency to the replay inputs.
+
+The three symbolic accounting consumers use a shared pure arithmetic summary
+from `FundingArithmeticFacts.holds`. They assert the amount domain,
+quotient/remainder reconstruction and exact scaled-product correspondence
+before applying it. The summary contains funding, index normalization and
+payout arithmetic; it assumes no ledger index, stored balance or payout
+result. Every existing production-output assertion remains in the consumer.
+Payout projections assert the matching funding quotient and permit weights
+one and two at zero offset, or weight one at a one-unit offset. The matrix
+validates all three projections in each arithmetic history.
+Complete concrete endpoint histories leave summary mode disabled and execute
+the original arithmetic assertions directly.
+
+`FundingArithmeticMatrixFV` establishes the summary by finite exhaustive EVM
+execution. Its 64 sections cover all 65,536 uint16 quotients and residues
+zero, one and two, giving 196,608 distinct amounts from zero through 196,607.
+Each section executes 3,072 assumption-free histories, checks every inner
+quotient and residue bit, and emits its exact section mask and count. The
+consumer's largest funding sum is 131,070 and lies inside this domain.
+The full refinement gate requires every section, source and artifact binding,
+and the dependency links from all three consumers. A missing or changed
+component prevents full verification credit. These arithmetic lemmas are
+finite exhaustive results, not SMT proofs. A standalone symbolic consumer
+result remains conditional until the complete arithmetic evidence is accepted.
 
 `RouterSettlementFV` calls the production conversion hook through its actual
 external callback. The production conversion, redemption and settlement

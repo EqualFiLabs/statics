@@ -614,6 +614,7 @@ class Acceptance(unittest.TestCase):
             ("BilateralFV", "test_matrix", 16, 8),
             ("IndexCapacityMatrixFV", "test_headroom", 64, 4),
             ("IndexedAmountCapacityMatrixFV", "test_headroom", 64, 4),
+            ("FundingArithmeticMatrixFV", "test_quotient", 64, 4),
         ):
             masks = [sum(1 << bit for bit in range(start, start + width))
                      for start in range(0, sections * width, width)]
@@ -660,6 +661,8 @@ class Acceptance(unittest.TestCase):
         for group, inventory in (("productionFlows", replay.PRODUCTION_FLOWS),
                                  ("productionWitnesses", replay.PRODUCTION_WITNESSES),
                                  ("capacityMatrix", replay.CAPACITY_MATRIX),
+                                 ("fundingArithmeticMatrix", replay.FUNDING_ARITHMETIC_MATRIX),
+                                 ("fundingArithmeticWitnesses", replay.FUNDING_ARITHMETIC_WITNESSES),
                                  ("rewardFlows", replay.REWARD_FLOWS),
                                  ("settlementFlows", replay.SETTLEMENT_FLOWS)):
             result["evm"]["foundryInventories"][group] = {suite: sorted(names) for suite, names in inventory.items()}
@@ -669,10 +672,161 @@ class Acceptance(unittest.TestCase):
         }
         result["diagnostics"] = replay.check_diagnostic_dispositions(result)
         result["evm"]["capacityEvidence"] = replay.capacity_evidence()
+        keys = sorted(name + "." + kind for name in replay.FUNDING_ARITHMETIC_ARTIFACTS
+                      for kind in ("bytecode", "deployedBytecode"))
+        result["evm"]["bytecodes"] = {key: f"{index + 1:064x}" for index, key in enumerate(keys)}
+        result["evm"]["fundingArithmeticEvidence"] = replay.funding_arithmetic_evidence(
+            result["evm"]["bytecodes"], self.funding_arithmetic_coverage())
         result["evm"]["claimPartitionCoverage"] = {
             "claim partition histories": 25, "claim partition coverage": 33554431,
         }
         return result
+
+    def funding_arithmetic_coverage(self):
+        return {f"test_quotient{i}()": {
+            "mask": f"0x{15 << (4 * i):064x}", "funding arithmetic histories": 3072} for i in range(64)}
+
+    def funding_arithmetic_log(self):
+        log = passing_forge_log(replay.FUNDING_ARITHMETIC_MATRIX)
+        for name, row in self.funding_arithmetic_coverage().items():
+            line = f"[PASS] {name} (gas: 100)"
+            log = log.replace(line, line + f"\nLogs:\n  matrix coverage: {row['mask']}\n"
+                              "  funding arithmetic histories: 3072")
+        return log
+
+    def test_funding_arithmetic_matrix_requires_all_masks_and_history_counts(self):
+        log = self.funding_arithmetic_log()
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(replay, "run", return_value=log) as executed:
+                _, observed = replay.run_funding_arithmetic_matrix(Path(tmp), ["forge", "test"], {})
+            self.assertEqual(observed, self.funding_arithmetic_coverage())
+            command = executed.call_args.args[2]
+            self.assertEqual(command[command.index("--match-contract") + 1], "^FundingArithmeticMatrixFV$")
+            self.assertEqual(command[command.index("--match-test") + 1], r"^test_quotient[0-9]+(?:\(|$)")
+            for old, new in (
+                ("  funding arithmetic histories: 3072", ""),
+                ("  funding arithmetic histories: 3072", "  funding arithmetic histories: 3071"),
+                ("  funding arithmetic histories: 3072", "  funding arithmetic histories: 3072\n"
+                 "  funding arithmetic histories: 3072"),
+            ):
+                with self.subTest(new=new), patch.object(replay, "run", return_value=log.replace(old, new, 1)):
+                    with self.assertRaises(RuntimeError):
+                        replay.run_funding_arithmetic_matrix(Path(tmp), ["forge", "test"], {})
+
+    def test_funding_arithmetic_evidence_pins_domain_and_execution_method(self):
+        result = self.refinement_results()
+        self.assertIn("rewardsAndClaims", replay.check_production_refinements(result))
+        record = result["evm"]["fundingArithmeticEvidence"]
+        self.assertEqual(record["kind"], "finite exhaustive EVM execution")
+        self.assertEqual(len(record["dependencies"]), 70)
+        self.assertEqual(len(record["consumers"]), 3)
+        self.assertNotIn("FundingArithmeticFV", replay.SYMBOLIC)
+        self.assertEqual(sum(map(len, replay.PRODUCTION_SYMBOLIC.values())), 7)
+        self.assertEqual(len(replay.DIAGNOSTIC_REQUIREMENTS), 15)
+        changes = {
+            "status": "unknown", "kind": "SMT proof", "quotientMin": False, "quotientMax": 65534,
+            "residues": [0, 1], "amountMin": 1, "amountMax": 196606,
+            "histories": 196608.0, "historiesPerSection": 3071, "suite": "unrelated",
+        }
+        for key, value in changes.items():
+            altered = copy.deepcopy(result)
+            altered["evm"]["fundingArithmeticEvidence"][key] = value
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                replay.check_production_refinements(altered)
+        for field in ("fundingArithmeticEvidence", "bytecodes"):
+            altered = copy.deepcopy(result)
+            altered["evm"].pop(field)
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                replay.check_production_refinements(altered)
+
+    def test_funding_arithmetic_rejects_stale_or_substituted_bindings(self):
+        result = self.refinement_results()
+        record = result["evm"]["fundingArithmeticEvidence"]
+        for field in ("sourceBindings", "artifactBindings"):
+            keys = sorted(record[field])
+            for key in keys:
+                for replacement in (None, "0" * 64, record[field][keys[(keys.index(key) + 1) % len(keys)]]):
+                    altered = copy.deepcopy(result)
+                    bindings = altered["evm"]["fundingArithmeticEvidence"][field]
+                    if replacement is None:
+                        bindings.pop(key)
+                    else:
+                        bindings[key] = replacement
+                    with self.subTest(field=field, key=key, replacement=replacement), self.assertRaises(RuntimeError):
+                        replay.check_production_refinements(altered)
+        altered = copy.deepcopy(result)
+        key = next(iter(record["artifactBindings"]))
+        altered["evm"]["bytecodes"][key] = "f" * 64
+        with self.assertRaises(RuntimeError):
+            replay.check_production_refinements(altered)
+
+    def test_funding_arithmetic_requires_every_section_counter(self):
+        result = self.refinement_results()
+        coverage = result["evm"]["fundingArithmeticEvidence"]["sectionCoverage"]
+        for name in coverage:
+            for change in (None, coverage[name] | {"funding arithmetic histories": 3071},
+                           coverage[name] | {"funding arithmetic histories": 3072.0}):
+                altered = copy.deepcopy(result)
+                sections = altered["evm"]["fundingArithmeticEvidence"]["sectionCoverage"]
+                if change is None:
+                    sections.pop(name)
+                else:
+                    sections[name] = change
+                with self.subTest(name=name, change=change), self.assertRaises(RuntimeError):
+                    replay.check_production_refinements(altered)
+
+    def test_funding_arithmetic_validator_is_independent_of_record_producer(self):
+        result = self.refinement_results()
+        record = result["evm"]["fundingArithmeticEvidence"]
+        stale_sources = record["sourceBindings"] | {"proof/FundingArithmeticFacts.sol": "0" * 64}
+        artifact_key = next(iter(record["artifactBindings"]))
+        stale_artifacts = record["artifactBindings"] | {artifact_key: "0" * 64}
+        for changed in (
+            record | {"quotientMax": 65534}, record | {"kind": "SMT proof"},
+            record | {"dependencies": record["dependencies"][1:]},
+            record | {"consumers": record["consumers"][:-1]},
+            record | {"sourceBindings": stale_sources}, record | {"artifactBindings": stale_artifacts},
+        ):
+            altered = copy.deepcopy(result)
+            altered["evm"]["fundingArithmeticEvidence"] = changed
+            with patch.object(replay, "funding_arithmetic_evidence", return_value=changed):
+                with self.subTest(changed=changed), self.assertRaises(RuntimeError):
+                    replay.check_production_refinements(altered)
+
+    def test_funding_arithmetic_definitions_cannot_shrink_with_results(self):
+        matrix_suite = ".tooling/proof/FundingArithmeticMatrixFV.t.sol:FundingArithmeticMatrixFV"
+        witness_suite = ".tooling/proof/FundingArithmeticFV.t.sol:FundingArithmeticFV"
+        smaller_matrix = copy.deepcopy(replay.FUNDING_ARITHMETIC_MATRIX)
+        smaller_matrix[matrix_suite].remove("test_quotient63()")
+        smaller_witnesses = copy.deepcopy(replay.FUNDING_ARITHMETIC_WITNESSES)
+        smaller_witnesses[witness_suite].remove("test_ResidueTwoMaximum()")
+        smaller_consumers = set(replay.FUNDING_ARITHMETIC_CONSUMERS)
+        smaller_consumers.remove("halmos|ProductionAccountingFV|check_SymbolicClaimFrame(uint16,uint16)")
+        for name, value in (("FUNDING_ARITHMETIC_MATRIX", smaller_matrix),
+                            ("FUNDING_ARITHMETIC_WITNESSES", smaller_witnesses),
+                            ("FUNDING_ARITHMETIC_CONSUMERS", smaller_consumers),
+                            ("FUNDING_ARITHMETIC_COUNTS", {"funding arithmetic histories": 3071}),
+                            ("MATRICES", replay.MATRICES | {"FundingArithmeticMatrixFV": ("test_quotient", 128, 4)})):
+            with patch.object(replay, name, value):
+                altered = self.refinement_results()
+                with self.subTest(name=name), self.assertRaises(RuntimeError):
+                    replay.check_production_refinements(altered)
+
+    def test_funding_arithmetic_requires_every_consumer_dependency(self):
+        result = self.refinement_results()
+        record = result["evm"]["fundingArithmeticEvidence"]
+        for field in ("consumers", "dependencies"):
+            for reference in record[field]:
+                altered = copy.deepcopy(result)
+                altered["evm"]["fundingArithmeticEvidence"][field].remove(reference)
+                with self.subTest(field=field, reference=reference), self.assertRaises(RuntimeError):
+                    replay.check_production_refinements(altered)
+        for reference in [*record["consumers"], *record["dependencies"]]:
+            references = replay.refinement_references()
+            references["rewardsAndClaims"].remove(reference)
+            with patch.object(replay, "refinement_references", return_value=references):
+                with self.subTest(reference=reference), self.assertRaises(RuntimeError):
+                    replay.check_production_refinements(result)
 
     def claim_partition_suites(self):
         log = passing_forge_log(replay.PRODUCTION_WITNESSES)

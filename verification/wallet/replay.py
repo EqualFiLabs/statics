@@ -481,6 +481,7 @@ MATRICES = {
     "MatrixFV": ("test_pair", 256, 4), "BilateralFV": ("test_matrix", 128, 8),
     "IndexCapacityMatrixFV": ("test_headroom", 256, 4),
     "IndexedAmountCapacityMatrixFV": ("test_headroom", 256, 4),
+    "FundingArithmeticMatrixFV": ("test_quotient", 256, 4),
 }
 
 
@@ -806,14 +807,14 @@ def check_invariant_runs(log, signature, runs, calls, reverts):
             (signature, runs, calls, reverts))
 
 
-def check_forge_sections(log, contract):
+def check_forge_sections(log, contract, expected_counts=None):
     prefix, _, _ = MATRICES[contract]
     expected = matrix_sections(contract)
     parts = re.split(r"^Ran \d+ tests? for .+:(\w+)$", log, flags=re.M)
     suites = [output for name, output in zip(parts[1::2], parts[2::2]) if name == contract]
     require(len(suites) == 1, f"Expected one Forge suite for {contract}")
     tests = re.split(r"^\[PASS\] (\w+\([^)]*\))(?:[ \t].*)?$", suites[0], flags=re.M)
-    seen = set()
+    seen, coverage = set(), {}
     for name, output in zip(tests[1::2], tests[2::2]):
         if not name.startswith(prefix):
             continue
@@ -821,9 +822,12 @@ def check_forge_sections(log, contract):
         masks = re.findall(r"^[ \t]+matrix coverage: (.*)$", output, flags=re.M)
         require(len(masks) == 1 and re.fullmatch(r"0x[0-9a-fA-F]{64}", masks[0])
                 and int(masks[0], 16) == expected[name], f"Incomplete matrix coverage for {contract}.{name}")
+        check_coverage(output, expected_counts or {})
+        coverage[name] = dict(mask=f"0x{int(masks[0], 16):064x}", **(expected_counts or {}))
         seen.add(name)
     missing = sorted(expected.keys() - seen)
     require(not missing, f"Missing Forge sections for {contract}: {missing}")
+    return coverage
 
 
 POOL_KEY = "(address,address,uint24,int24,address)"
@@ -1051,6 +1055,64 @@ CAPACITY_MATRIX = {
     f".tooling/proof/CapacityMatrixFV.t.sol:{contract}": set(matrix_sections(contract))
     for contract in ("IndexCapacityMatrixFV", "IndexedAmountCapacityMatrixFV")
 }
+
+FUNDING_ARITHMETIC_WITNESSES = {
+    ".tooling/proof/FundingArithmeticFV.t.sol:FundingArithmeticFV": cases("""
+        test_ResidueZeroMinimum test_ResidueZeroMaximum test_ResidueOneMinimum
+        test_ResidueOneMaximum test_ResidueTwoMinimum test_ResidueTwoMaximum
+    """),
+}
+FUNDING_ARITHMETIC_MATRIX = {
+    ".tooling/proof/FundingArithmeticMatrixFV.t.sol:FundingArithmeticMatrixFV":
+        set(matrix_sections("FundingArithmeticMatrixFV")),
+}
+FUNDING_ARITHMETIC_COUNTS = {"funding arithmetic histories": 3072}
+FUNDING_ARITHMETIC_ARTIFACTS = {
+    "FundingArithmeticFacts": "FundingArithmeticFacts.sol",
+    "FundingArithmeticFV": "FundingArithmeticFV.t.sol",
+    "FundingArithmeticMatrixFV": "FundingArithmeticMatrixFV.t.sol",
+    "ProductionAccountingFV": "ProductionAccountingFV.t.sol",
+}
+FUNDING_ARITHMETIC_CONSUMERS = {
+    "halmos|ProductionAccountingFV|check_SymbolicClaimConservation(uint16,uint16)",
+    "halmos|ProductionAccountingFV|check_SymbolicClaimFrame(uint16,uint16)",
+    "halmos|ProductionAccountingFV|check_SymbolicDenominatorChange(uint16,uint16)",
+}
+
+
+def funding_arithmetic_references():
+    return sorted(
+        f"foundry|{group}|{suite}|{name}"
+        for group, inventory in (("fundingArithmeticWitnesses", FUNDING_ARITHMETIC_WITNESSES),
+                                 ("fundingArithmeticMatrix", FUNDING_ARITHMETIC_MATRIX))
+        for suite, names in inventory.items() for name in names
+    )
+
+
+def funding_arithmetic_sources(base=None):
+    base = KIT if base is None else base
+    return {"proof/" + source: digest((base / "proof" / source).read_bytes())
+            for source in FUNDING_ARITHMETIC_ARTIFACTS.values()}
+
+
+def funding_arithmetic_evidence(bytecodes, coverage, sources=None):
+    keys = {name + "." + kind for name in FUNDING_ARITHMETIC_ARTIFACTS
+            for kind in ("bytecode", "deployedBytecode")}
+    require(isinstance(bytecodes, dict) and keys <= set(bytecodes)
+            and all(isinstance(bytecodes[key], str) and re.fullmatch(r"[0-9a-f]{64}", bytecodes[key])
+                    for key in keys), "Missing funding arithmetic bytecodes")
+    expected_coverage = {f"test_quotient{i}()": {
+        "mask": f"0x{15 << (4 * i):064x}", "funding arithmetic histories": 3072} for i in range(64)}
+    require(isinstance(coverage, dict) and all(isinstance(row, dict)
+            and type(row.get("funding arithmetic histories")) is int for row in coverage.values())
+            and coverage == expected_coverage, "Incomplete funding arithmetic execution")
+    return dict(kind="finite exhaustive EVM execution", status="passed",
+                quotientMin=0, quotientMax=65535, residues=[0, 1, 2], amountMin=0, amountMax=196607,
+                histories=196608, historiesPerSection=3072,
+                suite=".tooling/proof/FundingArithmeticMatrixFV.t.sol:FundingArithmeticMatrixFV",
+                sectionCoverage=coverage, sourceBindings=funding_arithmetic_sources() if sources is None else sources,
+                artifactBindings={key: bytecodes[key] for key in sorted(keys)},
+                consumers=sorted(FUNDING_ARITHMETIC_CONSUMERS), dependencies=funding_arithmetic_references())
 
 
 def capacity_evidence():
@@ -1366,6 +1428,7 @@ def refinement_references():
     references["rewardsAndClaims"].append(
         "foundry|rewardFlows|test/liquidity/AccrualFlowFV.t.sol:AccrualFlowFV|"
         "test_MovesWholeCarryToTreasuryOnDenominatorChanges()")
+    references["rewardsAndClaims"].extend(funding_arithmetic_references())
     router_suite = ".tooling/proof/RouterSettlementFV.t.sol:RouterSettlementFV"
     for name in ("test_ClosedMarketRejectsWithoutChangingOpening()", "test_UnrelatedCallerCannotEnterHook()"):
         references["routedSettlement"].append(f"foundry|productionWitnesses|{router_suite}|{name}")
@@ -1375,6 +1438,76 @@ def refinement_references():
     # One complete endpoint history witnesses both frontier prediction and
     # commitment. Keep that shared evidence once in the property-level union.
     return {name: list(dict.fromkeys(required)) for name, required in references.items()}
+
+
+def check_funding_arithmetic_evidence(results):
+    matrix_suite = ".tooling/proof/FundingArithmeticMatrixFV.t.sol:FundingArithmeticMatrixFV"
+    witness_suite = ".tooling/proof/FundingArithmeticFV.t.sol:FundingArithmeticFV"
+    expected_sections = {f"test_quotient{i}()" for i in range(64)}
+    expected_witnesses = cases("""
+        test_ResidueZeroMinimum test_ResidueZeroMaximum test_ResidueOneMinimum
+        test_ResidueOneMaximum test_ResidueTwoMinimum test_ResidueTwoMaximum
+    """)
+    expected_artifacts = {
+        "FundingArithmeticFacts": "FundingArithmeticFacts.sol",
+        "FundingArithmeticFV": "FundingArithmeticFV.t.sol",
+        "FundingArithmeticMatrixFV": "FundingArithmeticMatrixFV.t.sol",
+        "ProductionAccountingFV": "ProductionAccountingFV.t.sol",
+    }
+    expected_consumers = {
+        "halmos|ProductionAccountingFV|check_SymbolicClaimConservation(uint16,uint16)",
+        "halmos|ProductionAccountingFV|check_SymbolicClaimFrame(uint16,uint16)",
+        "halmos|ProductionAccountingFV|check_SymbolicDenominatorChange(uint16,uint16)",
+    }
+    require(MATRICES.get("FundingArithmeticMatrixFV") == ("test_quotient", 256, 4),
+            "Complete funding arithmetic quotient domain")
+    require(FUNDING_ARITHMETIC_COUNTS == {"funding arithmetic histories": 3072}
+            and all(type(value) is int for value in FUNDING_ARITHMETIC_COUNTS.values()),
+            "Complete funding arithmetic section count")
+    require(FUNDING_ARITHMETIC_MATRIX == {matrix_suite: expected_sections},
+            "Required funding arithmetic sections")
+    require(FUNDING_ARITHMETIC_WITNESSES == {witness_suite: expected_witnesses},
+            "Required funding arithmetic endpoint witnesses")
+    require(FUNDING_ARITHMETIC_ARTIFACTS == expected_artifacts,
+            "Required funding arithmetic source and artifact bindings")
+    require(FUNDING_ARITHMETIC_CONSUMERS == expected_consumers, "Required conditional funding consumers")
+    record = results.get("evm", {}).get("fundingArithmeticEvidence")
+    require(isinstance(record, dict), "Missing funding arithmetic evidence")
+    require(all(type(record.get(key)) is int for key in (
+        "quotientMin", "quotientMax", "amountMin", "amountMax", "histories", "historiesPerSection")),
+        "Malformed funding arithmetic domain")
+    require(isinstance(record.get("residues"), list)
+            and all(type(value) is int for value in record["residues"]), "Malformed funding residues")
+    coverage = record.get("sectionCoverage")
+    require(isinstance(coverage, dict) and all(isinstance(row, dict)
+            and type(row.get("funding arithmetic histories")) is int for row in coverage.values()),
+            "Malformed funding arithmetic counters")
+    expected_coverage = {f"test_quotient{i}()": {
+        "mask": f"0x{15 << (4 * i):064x}", "funding arithmetic histories": 3072} for i in range(64)}
+    bytecodes = results.get("evm", {}).get("bytecodes")
+    keys = {name + "." + kind for name in expected_artifacts for kind in ("bytecode", "deployedBytecode")}
+    require(isinstance(bytecodes, dict) and keys <= set(bytecodes)
+            and all(isinstance(bytecodes[key], str) and re.fullmatch(r"[0-9a-f]{64}", bytecodes[key])
+                    for key in keys), "Missing accepted funding bytecodes")
+    dependencies = sorted(
+        f"foundry|{group}|{suite}|{name}"
+        for group, suite, names in (("fundingArithmeticMatrix", matrix_suite, expected_sections),
+                                   ("fundingArithmeticWitnesses", witness_suite, expected_witnesses)) for name in names
+    )
+    # Pin the accepted schema independently of the record producer and configurable inventories.
+    expected = dict(kind="finite exhaustive EVM execution", status="passed",
+                    quotientMin=0, quotientMax=65535, residues=[0, 1, 2], amountMin=0, amountMax=196607,
+                    histories=196608, historiesPerSection=3072, suite=matrix_suite,
+                    sectionCoverage=expected_coverage,
+                    sourceBindings={"proof/" + source: digest((KIT / "proof" / source).read_bytes())
+                                    for source in expected_artifacts.values()},
+                    artifactBindings={key: bytecodes[key] for key in sorted(keys)},
+                    consumers=sorted(expected_consumers), dependencies=dependencies)
+    require(record == expected, "Incomplete or stale funding arithmetic evidence")
+    # Every consumer uses the same complete finite lemma; none can omit one of its sections.
+    for reference in [*record["consumers"], *record["dependencies"]]:
+        require_passed_evidence(results, reference, "funding arithmetic composition")
+    return record["dependencies"]
 
 
 def check_production_refinements(results):
@@ -1420,8 +1553,11 @@ def check_production_refinements(results):
         require(isinstance(row, dict) and all(type(row.get(key)) is int
                 for key in ("headroomMin", "headroomMax", "histories")), "Malformed capacity domain")
     require(capacity == capacity_evidence(), "Incomplete capacity dispositions")
+    funding_references = check_funding_arithmetic_evidence(results)
     references = refinement_references()
     check_inventory(list(references), properties, "Production properties")
+    require(set(funding_references) | FUNDING_ARITHMETIC_CONSUMERS <= set(references["rewardsAndClaims"]),
+            "Missing conditional funding refinement dependencies")
     check_inventory(list(PRODUCTION_TRANSITIONS), PRODUCTION_SYMBOLIC, "Production transition contracts")
     check_inventory(list(PRODUCTION_WITNESSES), PRODUCTION_REQUIRED_WITNESSES, "Production witness suites")
     for suite, expected in PRODUCTION_REQUIRED_WITNESSES.items():
@@ -1535,6 +1671,16 @@ def run_capacity_matrix(directory, tests, env):
     return log
 
 
+def run_funding_arithmetic_matrix(directory, tests, env):
+    log = run(directory, "funding-arithmetic-matrix", tests + [
+        "--match-contract", "^FundingArithmeticMatrixFV$",
+        "--match-test", r"^test_quotient[0-9]+(?:\(|$)",
+    ], env)
+    check_forge_inventory(log, FUNDING_ARITHMETIC_MATRIX)
+    coverage = check_forge_sections(log, "FundingArithmeticMatrixFV", FUNDING_ARITHMETIC_COUNTS)
+    return log, coverage
+
+
 def evm(out, env, only):
     check_reward_transition_witnesses(REWARD_TRANSITIONS | SETTLEMENT_TRANSITIONS,
                                       REWARD_SYMBOLIC | SETTLEMENT_SYMBOLIC)
@@ -1552,7 +1698,8 @@ def evm(out, env, only):
     concrete = dict(env, FOUNDRY_CODE_SIZE_LIMIT="250000")
     tests = ["forge", "test", "--threads", "2", "-vv"]
     specialized_suites = (COMPACT_WITNESSES | CREDIT_WITNESSES | REWARD_WITNESSES
-                          | SETTLEMENT_WITNESSES | PRODUCTION_WITNESSES | CUSTODY_MATRIX | CAPACITY_MATRIX)
+                          | SETTLEMENT_WITNESSES | PRODUCTION_WITNESSES | CUSTODY_MATRIX | CAPACITY_MATRIX
+                          | FUNDING_ARITHMETIC_WITNESSES | FUNDING_ARITHMETIC_MATRIX)
     excluded = "^(?:" + "|".join(sorted(suite.rsplit(":", 1)[1] for suite in specialized_suites)) + ")$"
     witnesses = run(d, "witness", tests + ["--no-match-contract", excluded], concrete)
     check_forge_inventory(witnesses, WALLET_WITNESSES)
@@ -1562,14 +1709,20 @@ def evm(out, env, only):
     forge_named(d, "credit-witnesses", CREDIT_WITNESSES, tests, concrete)
     forge_named(d, "reward-witnesses", REWARD_WITNESSES, tests, concrete)
     forge_named(d, "settlement-witnesses", SETTLEMENT_WITNESSES, tests, concrete)
+    forge_named(d, "funding-arithmetic-witnesses", FUNDING_ARITHMETIC_WITNESSES, tests, concrete)
     _, production_witnesses = forge_named(d, "production-witnesses", PRODUCTION_WITNESSES, tests, concrete)
     claim_partition_coverage = check_claim_partition_coverage(production_witnesses)
     matrix = run(d, "matrix", tests + ["--match-contract", "^MatrixFV$", "--match-test", "^test_pair"], concrete)
     check_forge_inventory(matrix, CUSTODY_MATRIX)
     check_forge_sections(matrix, "MatrixFV")
     run_capacity_matrix(d, tests, concrete)
+    _, funding_coverage = run_funding_arithmetic_matrix(d, tests, concrete)
+    rows = {}
+    for name, source in FUNDING_ARITHMETIC_ARTIFACTS.items():
+        artifact(d / "out", name, rows, source=source)
+    funding_evidence = funding_arithmetic_evidence(rows, funding_coverage, funding_arithmetic_sources(d / ".tooling"))
     selection = CAPACITY_DIAGNOSTICS if only == "capacity" else DIAGNOSTIC_SYMBOLIC.get(only, SYMBOLIC)
-    results, rows = {}, {}
+    results = {}
     for contract, expected in selection.items():
         data, log = run_symbolic_contract(d, contract, expected, env, diagnostic=only in DIAGNOSTIC_SYMBOLIC or only == "capacity")
         results[contract] = check_symbolic(contract, data, expected,
@@ -1599,6 +1752,8 @@ def evm(out, env, only):
             artifact(d / "out", name, rows)
     for contract in ("IndexCapacityMatrixFV", "IndexedAmountCapacityMatrixFV"):
         artifact(d / "out", contract, rows, source="CapacityMatrixFV.t.sol")
+    for name, source in FUNDING_ARITHMETIC_ARTIFACTS.items():
+        artifact(d / "out", name, rows, source=source)
     (d / "bytecodes.json").write_text(json.dumps(rows, indent=2))
     inventories = {
         "baseline": BASELINE_REGRESSIONS,
@@ -1606,6 +1761,8 @@ def evm(out, env, only):
         "witness": WALLET_WITNESSES,
         "matrix": CUSTODY_MATRIX,
         "capacityMatrix": CAPACITY_MATRIX,
+        "fundingArithmeticMatrix": FUNDING_ARITHMETIC_MATRIX,
+        "fundingArithmeticWitnesses": FUNDING_ARITHMETIC_WITNESSES,
         "compactRegressions": COMPACT_REGRESSIONS,
         "compactFlows": COMPACT_FLOWS,
         "compactWitnesses": COMPACT_WITNESSES,
@@ -1623,6 +1780,8 @@ def evm(out, env, only):
         "halmos": results,
         "claimPartitionCoverage": claim_partition_coverage,
         "capacityEvidence": capacity_evidence(),
+        "fundingArithmeticEvidence": funding_evidence,
+        "bytecodes": rows,
         "diagnosticSweeps": diagnostic_sweeps,
         "rewardTransitionWitnesses": {
             contract: {check: sorted(witnesses) for check, witnesses in checks.items()}
