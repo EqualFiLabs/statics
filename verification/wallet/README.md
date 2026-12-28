@@ -431,11 +431,11 @@ its abstraction with exact refinement. It forwards the first complete
 SAT/model or UNSAT response, kills and reaps the other worker, and retains
 Halmos's normal model parsing and arithmetic refinement checks. Unknown, errors and
 incomplete model responses cannot win. Completed conflicting responses fail
-closed. The accounting profile uses one query thread, so at most two solver
+closed. The accounting profile uses four query threads, so at most eight solver
 workers share the enclosing job's memory budget. Saved queries, strategy
 responses and termination records stay in the private output's
 `accounting-solvers` directory. Its limits remain one-second branch pruning,
-300 seconds per assertion and 1,800 seconds per independent invocation. Router checks retain generic storage,
+300 seconds per assertion and 3,600 seconds per independent invocation. Router checks retain generic storage,
 five-second branch pruning, 120 seconds per assertion and 900 seconds per
 invocation. Other symbolic checks retain Z3 and their existing bounds. Both
 solver versions are checked before replay begins. A timeout never qualifies

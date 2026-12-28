@@ -757,7 +757,7 @@ class Acceptance(unittest.TestCase):
 
     def test_symbolic_profiles_preserve_solver_and_execution_bounds(self):
         profiles = (
-            ("ProductionAccountingFV", "solidity", "1s", "300s", 1800,
+            ("ProductionAccountingFV", "solidity", "1s", "300s", 3600,
              ["--solver-command", shlex.join([sys.executable, "-B", str(replay.KIT / "solver_portfolio.py")])]),
             ("RouterSettlementFV", "generic", "5s", "120s", 900,
              ["--solver-command", "cvc5 --lang=smt2 --produce-models"]),
@@ -784,7 +784,7 @@ class Acceptance(unittest.TestCase):
                 args, timeout = observed[0]
                 self.assertEqual(timeout, deadline)
                 self.assertEqual(args[args.index("--solver-threads") + 1],
-                                 "1" if contract == "ProductionAccountingFV" else "2")
+                                 "4" if contract == "ProductionAccountingFV" else "2")
                 for option, value in (("--storage-layout", storage), ("--solver-timeout-branching", branch),
                                       ("--solver-timeout-assertion", assertion), ("--loop", "32")):
                     self.assertEqual(args[args.index(option) + 1], value)
