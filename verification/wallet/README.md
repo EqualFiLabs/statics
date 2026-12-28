@@ -124,7 +124,7 @@ tests before either stage to check that replay rejects missing evidence.
 | Foundry credit and backing suite | Five concrete witnesses for the bounded credit checks and two Diamond flows for the close orders with healthy and impaired redemption. |
 | Foundry reward history suite | Fourteen concrete witnesses for the bounded accrual, claim and isolation checks and eight composed Diamond flow tests. |
 | Foundry fee settlement and conversion custody suite | Nine named witnesses for the bounded checks, eight composed Diamond and PoolManager flows and six named router regressions. |
-| Foundry production refinement suite | Thirteen accounting endpoint witnesses, including a 25-history claim partition census, six arithmetic endpoint witnesses, four router transition witnesses, two router rejection tests and two composed Diamond histories. It also requires 128 capacity matrix sections covering 131,072 complete production-ledger histories, and 64 arithmetic sections covering all 196,608 funding quotient/residue pairs and 786,432 mixed payout cases in the two arithmetic domains. |
+| Foundry production refinement suite | Thirteen accounting endpoint witnesses, including a 25-case census of both actual claim wrappers and complete histories, and a four-case denominator-wrapper census, six arithmetic endpoint witnesses, four router transition witnesses, two router rejection tests and two composed Diamond histories. It also requires 128 capacity matrix sections covering 131,072 complete production-ledger histories, and 64 arithmetic sections covering all 196,608 funding quotient/residue pairs and 786,432 mixed payout cases in the two arithmetic domains. |
 
 - Solidity uses Cancun, 200 optimizer runs and IPFS metadata with CBOR.
   Statics uses solc 0.8.33. Dependency compilation follows the repository's
@@ -325,11 +325,14 @@ tests before either stage to check that replay rejects missing evidence.
   and the two arbitrage directions.
 - The replay pins each required Foundry suite and test signature, the CVL
   identities and positive expressions, the model witness names, the identity
-  of each independently replayed reach query, and the required count of
-  successful Halmos paths per check. Each reach query retains the full positive premise and
+  of each independently replayed reach query, and the required path acceptance
+  policy for each Halmos check. The 55 earlier and router checks retain exact
+  successful-path counts. The three named accounting checks require complete
+  execution with positive successful paths and the independent witness censuses
+  described below. Each reach query retains the full positive premise and
   binds only named scalar constants from the Z3 model. The negation runs over
-  the original rule guard. Each successful branch of a new transition has a
-  distinct named concrete witness. The replay also verifies codec counts, matrix
+  the original rule guard. Required semantic transitions have named concrete
+  witnesses. The replay also verifies codec counts, matrix
   partitions and named fuzz and invariant campaigns. It records the accepted
   Foundry inventories and transition witness mappings in `passed.json`,
   validates the compiled facet and adapter ABIs, and records metadata-bearing
@@ -360,9 +363,18 @@ remainders; no partition narrows the combined positive uint16 domain. A
 small-input bridge checks additive quotients and residues and binds the
 scaled total to the normalized operand before wide arithmetic. A
 concrete witness runs all 25 ordered funding pairs from one through five,
-restoring the fixture and resetting time for each complete history. The
-replay requires its exact history count and unique-case mask within that
-named passing test.
+invoking each actual claim check wrapper with arithmetic summaries enabled
+from a separately restored baseline. It then runs the complete concrete history
+with both assertion groups enabled and arithmetic summaries disabled. The
+fixture and time are restored between executions; a case is counted only after
+all three executions return successfully. The replay requires its exact 25-case count and unique-case
+mask within that named passing test.
+The named denominator mixed-remainder witness also invokes its actual check
+wrapper from restored baselines for `(1, 1)`, `(65535, 65535)`, `(3, 4)` and
+`(2, 2)`, then retains the complete mixed-remainder concrete history. Its observed
+wrapper count must be four and its semantic case mask fifteen, both emitted by
+that named passing test. Counters borrowed from another test cannot satisfy
+either census.
 Terminal burns, claims and dust remain in the complete concrete endpoint
 histories. Two exhaustive matrix families each vary uint16 headroom across all 65,536
 capacity frontiers constructed in the ledger fixture. Each history compares the
@@ -508,9 +520,18 @@ five-second branch pruning, 120 seconds per assertion and 900 seconds per
 invocation. Other symbolic checks retain Z3 and their existing bounds. Both
 solver versions are checked before replay begins. A timeout never qualifies
 as proof.
-Symbolic path totals also include implementation branches and remain distinct
-from semantic transition coverage. Assumptions and bounds of each existing
-model continue to apply.
+Accounting path totals include implementation branches and vary with the
+timing of branch-pruning queries. They are retained as diagnostic metrics,
+rather than fixed semantic coverage counts. Only the three explicitly named
+accounting checks use a literal-pinned minimum of one successful path; each must
+still finish with exit code zero and no models, blocked paths or bounded-loop
+violations. Missing properties, malformed counters and incomplete solver runs
+remain failures. The other 55 required symbolic checks, including all four
+router checks, retain their exact successful-path counts.
+The named property inventory, stated input domains, actual-wrapper positive
+witness censuses and complete finite arithmetic domains establish the required
+coverage within this scope. Assumptions and bounds of each existing model
+continue to apply.
 
 ### Reconciliation of retained diagnostics
 

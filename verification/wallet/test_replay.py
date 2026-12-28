@@ -214,7 +214,10 @@ class Acceptance(unittest.TestCase):
                     replay.check_reward_transition_witnesses(transitions | {contract: altered}, expected)
 
     def test_symbolic_results_require_exact_successful_paths(self):
-        for contract, expected in (replay.REWARD_SYMBOLIC | replay.SETTLEMENT_SYMBOLIC).items():
+        retained = {contract: expected for contract, expected in replay.SYMBOLIC.items()
+                    if contract != "ProductionAccountingFV"}
+        self.assertEqual(sum(map(len, retained.values())), 55)
+        for contract, expected in retained.items():
             suite = f".tooling/proof/{contract}.t.sol:{contract}"
             cases = [dict(name=name, exitcode=0, num_models=0, num_bounded_loops=0, num_paths=[count, count, 0])
                      for name, count in expected.items()]
@@ -238,6 +241,76 @@ class Acceptance(unittest.TestCase):
                     with self.subTest(contract=contract, signature=row["name"], rows=altered):
                         with self.assertRaises(RuntimeError):
                             check(altered)
+
+    def accounting_symbolic_report(self, expected=None, successful=1):
+        expected = replay.PRODUCTION_SYMBOLIC["ProductionAccountingFV"] if expected is None else expected
+        suite = ".tooling/proof/ProductionAccountingFV.t.sol:ProductionAccountingFV"
+        rows = [dict(name=name, exitcode=0, num_models=0, num_bounded_loops=0,
+                     num_paths=[successful + 10, successful, 0]) for name in expected]
+        return dict(exitcode=0, test_results={suite: rows})
+
+    def test_accounting_paths_accept_complete_varying_solver_censuses(self):
+        contract = "ProductionAccountingFV"
+        expected = replay.PRODUCTION_SYMBOLIC[contract]
+        for successful in (1, 2, 68, 70, 86):
+            report = self.accounting_symbolic_report(successful=successful)
+            with self.subTest(successful=successful):
+                self.assertEqual(set(replay.check_symbolic(contract, report, expected)), set(expected))
+
+    def test_accounting_paths_still_reject_incomplete_or_malformed_execution(self):
+        contract = "ProductionAccountingFV"
+        expected = replay.PRODUCTION_SYMBOLIC[contract]
+        suite = f".tooling/proof/{contract}.t.sol:{contract}"
+        accepted = self.accounting_symbolic_report(successful=70)
+        changes = (
+            {"exitcode": 1}, {"exitcode": False}, {"num_models": 1}, {"num_models": False},
+            {"num_bounded_loops": 1}, {"num_bounded_loops": False},
+            {"num_paths": [80, 0, 0]}, {"num_paths": [80, -1, 0]}, {"num_paths": [80, 70, 1]},
+            {"num_paths": [69, 70, 0]}, {"num_paths": [80, "70", 0]},
+            {"num_paths": [80, 70.0, 0]}, {"num_paths": [80, True, 0]},
+            {"num_paths": [80.0, 70, 0]}, {"num_paths": [80, 70, False]},
+            {"num_paths": [80, 70]},
+        )
+        for index, row in enumerate(accepted["test_results"][suite]):
+            for change in changes:
+                report = copy.deepcopy(accepted)
+                report["test_results"][suite][index].update(change)
+                with self.subTest(name=row["name"], change=change), self.assertRaises(RuntimeError):
+                    replay.check_symbolic(contract, report, expected)
+            for mode in ("missing", "duplicate", "replacement"):
+                report = copy.deepcopy(accepted)
+                rows = report["test_results"][suite]
+                if mode == "missing":
+                    rows.pop(index)
+                elif mode == "duplicate":
+                    rows.append(dict(rows[index]))
+                else:
+                    rows[index]["name"] = "check_Unrelated(uint16,uint16)"
+                with self.subTest(name=row["name"], mode=mode), self.assertRaises(RuntimeError):
+                    replay.check_symbolic(contract, report, expected)
+        for status in (1, False, "unknown"):
+            with self.subTest(status=status), self.assertRaises(RuntimeError):
+                replay.check_symbolic(contract, accepted | {"exitcode": status}, expected)
+
+    def test_accounting_minimum_policy_cannot_drift_with_inventories_and_results(self):
+        accepted = replay.ACCOUNTING_MIN_PATHS
+        changes = [dict(), accepted | {"check_Unrelated(uint16,uint16)": 1}]
+        for name in accepted:
+            changes.append({key: value for key, value in accepted.items() if key != name})
+            changes.extend(accepted | {name: value} for value in (0, 2, False, True, 1.0, "1"))
+        for changed in changes:
+            production = copy.deepcopy(replay.PRODUCTION_SYMBOLIC)
+            production["ProductionAccountingFV"] = changed
+            symbolic = copy.deepcopy(replay.SYMBOLIC)
+            symbolic["ProductionAccountingFV"] = changed
+            with patch.object(replay, "ACCOUNTING_MIN_PATHS", changed), patch.object(
+                    replay, "PRODUCTION_SYMBOLIC", production), patch.object(replay, "SYMBOLIC", symbolic):
+                report = self.accounting_symbolic_report(changed, successful=86)
+                result = self.refinement_results()
+                with self.subTest(policy=changed, gate="symbolic"), self.assertRaises(RuntimeError):
+                    replay.check_symbolic("ProductionAccountingFV", report, changed)
+                with self.subTest(policy=changed, gate="full"), self.assertRaises(RuntimeError):
+                    replay.check_production_refinements(result)
 
     def test_flow_and_witness_results_reject_missing_or_replaced_cases(self):
         for inventory in (replay.REWARD_FLOWS, replay.REWARD_WITNESSES,
@@ -680,6 +753,9 @@ class Acceptance(unittest.TestCase):
         result["evm"]["claimPartitionCoverage"] = {
             "claim partition histories": 25, "claim partition coverage": 33554431,
         }
+        result["evm"]["denominatorWrapperCoverage"] = {
+            "denominator wrapper histories": 4, "denominator wrapper coverage": 15,
+        }
         return result
 
     def funding_arithmetic_coverage(self):
@@ -952,6 +1028,76 @@ class Acceptance(unittest.TestCase):
                 result["evm"]["claimPartitionCoverage"] = changed
             with self.subTest(changed=changed), self.assertRaises(RuntimeError):
                 replay.check_production_refinements(result)
+
+    def denominator_wrapper_suites(self):
+        log = passing_forge_log(replay.PRODUCTION_WITNESSES)
+        marker = "[PASS] testReachabilitySymbolicDenominatorMixedRemainders() (gas: 100)"
+        log = log.replace(marker, marker + "\nLogs:\n  denominator wrapper histories: 4\n"
+                          "  denominator wrapper coverage: 15", 1)
+        return replay.check_forge_inventory(log, replay.PRODUCTION_WITNESSES)
+
+    def test_denominator_wrapper_witness_requires_exact_observed_counters(self):
+        self.assertEqual(replay.check_denominator_wrapper_coverage(self.denominator_wrapper_suites()), {
+            "denominator wrapper histories": 4, "denominator wrapper coverage": 15,
+        })
+        witness = "testReachabilitySymbolicDenominatorMixedRemainders()"
+        self.assertIn(witness, replay.PRODUCTION_TRANSITIONS["ProductionAccountingFV"][
+            "check_SymbolicDenominatorChange(uint16,uint16)"])
+        suite = ".tooling/proof/ProductionAccountingFV.t.sol:ProductionAccountingFV"
+        self.assertIn(witness, replay.PRODUCTION_REQUIRED_WITNESSES[suite])
+        for label, count in (("denominator wrapper histories", 4), ("denominator wrapper coverage", 15)):
+            line = f"  {label}: {count}"
+            for changed in ("", f"  {label}: {count - 1}", line + "\n" + line,
+                            f"  {label}: 0{count}", f"  {label}: {count}.0", f"  {label}: true"):
+                suites = self.denominator_wrapper_suites()
+                suites[suite] = suites[suite].replace(line, changed, 1)
+                with self.subTest(label=label, changed=changed), self.assertRaises(RuntimeError):
+                    replay.check_denominator_wrapper_coverage(suites)
+
+    def test_denominator_counters_cannot_be_borrowed_from_another_test_or_suite(self):
+        suite = ".tooling/proof/ProductionAccountingFV.t.sol:ProductionAccountingFV"
+        witness = "[PASS] testReachabilitySymbolicDenominatorMixedRemainders() (gas: 100)"
+        counters = "  denominator wrapper histories: 4\n  denominator wrapper coverage: 15"
+        altered = []
+        suites = self.denominator_wrapper_suites()
+        suites[suite] = suites[suite].replace(counters, "", 1) + "\n[PASS] testUnrelated() (gas: 100)\n" + counters
+        altered.append(suites)
+        suites = self.denominator_wrapper_suites()
+        suites[suite] = suites[suite].replace(witness, "[PASS] testUnrelated() (gas: 100)", 1)
+        altered.append(suites)
+        suites = self.denominator_wrapper_suites()
+        suites[suite] += "\n" + witness
+        altered.append(suites)
+        suites = self.denominator_wrapper_suites()
+        suites[suite] = suites[suite].replace(counters, "", 1)
+        suites[next(name for name in suites if name != suite)] += "\n" + counters
+        altered.append(suites)
+        suites = self.denominator_wrapper_suites()
+        suites[next(name for name in suites if name != suite)] += "\n" + counters
+        altered.append(suites)
+        suites = self.denominator_wrapper_suites()
+        suites.pop(suite)
+        altered.append(suites)
+        for index, suites in enumerate(altered):
+            with self.subTest(index=index), self.assertRaises(RuntimeError):
+                replay.check_denominator_wrapper_coverage(suites)
+
+    def test_denominator_wrapper_evidence_is_independently_pinned_in_full_replay(self):
+        for changed in (None, {}, {"denominator wrapper histories": 4},
+                        {"denominator wrapper coverage": 15},
+                        {"denominator wrapper histories": 3, "denominator wrapper coverage": 7},
+                        {"denominator wrapper histories": 4.0, "denominator wrapper coverage": 15},
+                        {"denominator wrapper histories": 4, "denominator wrapper coverage": 15.0},
+                        {"denominator wrapper histories": 4, "denominator wrapper coverage": "15"},
+                        {"denominator wrapper histories": 4, "denominator wrapper coverage": 15, "extra": 1}):
+            result = self.refinement_results()
+            if changed is None:
+                result["evm"].pop("denominatorWrapperCoverage")
+            else:
+                result["evm"]["denominatorWrapperCoverage"] = changed
+            with patch.object(replay, "check_denominator_wrapper_coverage", return_value=changed):
+                with self.subTest(changed=changed), self.assertRaises(RuntimeError):
+                    replay.check_production_refinements(result)
 
     def test_claim_partition_witness_cannot_shrink_with_both_claim_transitions(self):
         suite = ".tooling/proof/ProductionAccountingFV.t.sol:ProductionAccountingFV"

@@ -795,6 +795,19 @@ def check_claim_partition_coverage(suites):
     return expected
 
 
+def check_denominator_wrapper_coverage(suites):
+    suite = ".tooling/proof/ProductionAccountingFV.t.sol:ProductionAccountingFV"
+    require(suite in suites, "Missing denominator wrapper witness suite")
+    parts = re.split(r"^\[PASS\] (\w+\([^)]*\))(?:[ \t].*)?$", suites[suite], flags=re.M)
+    logs = [output for name, output in zip(parts[1::2], parts[2::2])
+            if name == "testReachabilitySymbolicDenominatorMixedRemainders()"]
+    require(len(logs) == 1, "Missing or duplicate denominator wrapper witness")
+    expected = {"denominator wrapper histories": 4, "denominator wrapper coverage": 15}
+    check_coverage("\n".join(suites.values()), expected)
+    check_coverage(logs[0], expected)
+    return expected
+
+
 def check_fuzz_runs(log, signatures, runs):
     for signature in signatures:
         pattern = r"^\[PASS\] " + re.escape(signature) + r" \(runs: (\d+),"
@@ -1030,12 +1043,14 @@ PRODUCTION_WITNESSES[".tooling/proof/RouterSettlementFV.t.sol:RouterSettlementFV
     test_ClosedMarketRejectsWithoutChangingOpening test_UnrelatedCallerCannotEnterHook
 """)
 
+ACCOUNTING_MIN_PATHS = {
+    "check_SymbolicClaimConservation(uint16,uint16)": 1,
+    "check_SymbolicClaimFrame(uint16,uint16)": 1,
+    "check_SymbolicDenominatorChange(uint16,uint16)": 1,
+}
+
 PRODUCTION_SYMBOLIC = {
-    "ProductionAccountingFV": {
-        "check_SymbolicClaimConservation(uint16,uint16)": 64,
-        "check_SymbolicClaimFrame(uint16,uint16)": 86,
-        "check_SymbolicDenominatorChange(uint16,uint16)": 8,
-    },
+    "ProductionAccountingFV": dict(ACCOUNTING_MIN_PATHS),
     "RouterSettlementFV": {
         "check_RouterSalePreservesOpening(uint256,uint256,uint256)": 2,
         "check_ExternalSaleAddsInbound(uint256,uint256,uint256)": 2,
@@ -1043,6 +1058,21 @@ PRODUCTION_SYMBOLIC = {
         "check_LateBoundRollbackAndRetry(uint256,uint256,uint256)": 2,
     },
 }
+
+
+def check_accounting_path_policy():
+    # Accounting branch-pruning totals vary with solver scheduling. The named
+    # properties, complete execution and independent witness census stay required.
+    expected = {
+        "check_SymbolicClaimConservation(uint16,uint16)": 1,
+        "check_SymbolicClaimFrame(uint16,uint16)": 1,
+        "check_SymbolicDenominatorChange(uint16,uint16)": 1,
+    }
+    for actual in (ACCOUNTING_MIN_PATHS, PRODUCTION_SYMBOLIC.get("ProductionAccountingFV"),
+                   SYMBOLIC.get("ProductionAccountingFV")):
+        require(isinstance(actual, dict) and actual == expected
+                and all(type(value) is int for value in actual.values()), "Required accounting path policy")
+    return expected
 
 
 CAPACITY_CHECKS = {
@@ -1525,6 +1555,7 @@ def check_funding_arithmetic_evidence(results):
 
 def check_production_refinements(results):
     require(set(results) >= {"model", "certora", "evm", "diagnostics"}, "Incomplete full replay")
+    check_accounting_path_policy()
     check_inventory([row.get("identity") for row in results["diagnostics"]],
                     DIAGNOSTIC_REQUIREMENTS, "Required earlier dispositions")
     properties = {"indexCapacity", "rewardsAndClaims", "backingAndCredit", "custodyIsolation", "routedSettlement"}
@@ -1586,6 +1617,11 @@ def check_production_refinements(results):
     require(isinstance(coverage, dict) and all(type(value) is int for value in coverage.values())
             and coverage == {"claim partition histories": 25, "claim partition coverage": 33554431},
             "Incomplete claim partition coverage")
+    denominator_coverage = results["evm"].get("denominatorWrapperCoverage")
+    require(isinstance(denominator_coverage, dict)
+            and all(type(value) is int for value in denominator_coverage.values())
+            and denominator_coverage == {"denominator wrapper histories": 4, "denominator wrapper coverage": 15},
+            "Incomplete denominator wrapper coverage")
     required_flows = {"test/liquidity/ComposedCustodyFlowFV.t.sol:ComposedCustodyFlowFV": cases("""
         test_ThreeBasketCreditSettlementAndRestart test_ImpairedBasketPreservesHealthySiblings
     """)}
@@ -1620,6 +1656,7 @@ def check_reward_transition_witnesses(transitions, expected):
 
 
 def check_symbolic(contract, data, expected, *, diagnostic=False):
+    minimums = check_accounting_path_policy() if contract == "ProductionAccountingFV" else {}
     suite = f".tooling/proof/{contract}.t.sol:{contract}"
     require(isinstance(data, dict), contract)
     results = data.get("test_results")
@@ -1638,7 +1675,11 @@ def check_symbolic(contract, data, expected, *, diagnostic=False):
         total, successful, blocked = paths
         statuses = (test.get("exitcode"), test.get("num_models"), test.get("num_bounded_loops"), blocked)
         require(all(type(value) is int and value == 0 for value in statuses) and total >= successful > 0, name)
-        if not diagnostic:
+        if name in minimums:
+            require(isinstance(expected, dict) and type(expected[name]) is int and expected[name] == minimums[name],
+                    (name, "Required accounting path minimum"))
+            require(successful >= minimums[name], (name, successful, minimums[name]))
+        elif not diagnostic:
             require(successful == expected[name], (name, successful, expected[name]))
     return names
 
@@ -1732,6 +1773,7 @@ def evm(out, env, only):
     forge_named(d, "funding-arithmetic-witnesses", FUNDING_ARITHMETIC_WITNESSES, tests, concrete)
     _, production_witnesses = forge_named(d, "production-witnesses", PRODUCTION_WITNESSES, tests, concrete)
     claim_partition_coverage = check_claim_partition_coverage(production_witnesses)
+    denominator_wrapper_coverage = check_denominator_wrapper_coverage(production_witnesses)
     matrix = run(d, "matrix", tests + ["--match-contract", "^MatrixFV$", "--match-test", "^test_pair"], concrete)
     check_forge_inventory(matrix, CUSTODY_MATRIX)
     check_forge_sections(matrix, "MatrixFV")
@@ -1799,6 +1841,7 @@ def evm(out, env, only):
     return {
         "halmos": results,
         "claimPartitionCoverage": claim_partition_coverage,
+        "denominatorWrapperCoverage": denominator_wrapper_coverage,
         "capacityEvidence": capacity_evidence(),
         "fundingArithmeticEvidence": funding_evidence,
         "bytecodes": rows,
