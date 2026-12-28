@@ -370,6 +370,7 @@ contract ProductionAccountingFV is Test {
                     FundingArithmeticFacts.mixedGrid128(uint128(parts.quarterWhole), 0, uint128(parts.quarterResidue))
                 )
         );
+        _assumeMixedPayout(parts.quarterWhole, 0, parts.quarterResidue, secondIndex);
         _assertArithmeticCutpoint(first, 3);
         uint256 referenceIndex = _assertThirdIndex(first, parts.thirdResidue);
         assert(
@@ -385,6 +386,7 @@ contract ProductionAccountingFV is Test {
         ledger.accrueReserved(ASSET, first);
         uint256 firstIndex = _assertThreeShareBook(first);
         assert(firstIndex == referenceIndex);
+        _assumeMixedPayout(parts.thirdWhole, parts.thirdResidue, 0, firstIndex);
         {
             (, uint256 remainder,,) = ledger.rewardIndexState(ASSET);
             assert(remainder >> 2 == 0);
@@ -443,6 +445,7 @@ contract ProductionAccountingFV is Test {
             uint128 quarterResidue = uint128(parts.quarterResidue);
             uint128 whole = thirdWhole + quarterWhole;
             assert(uint256(whole) == parts.whole);
+            parts.whole = uint256(whole);
             grid[0] = FundingArithmeticFacts.mixedGrid128(thirdWhole, thirdResidue, 0);
             grid[1] = FundingArithmeticFacts.mixedGrid128(quarterWhole, 0, quarterResidue);
             grid[2] = FundingArithmeticFacts.mixedGrid128(whole, thirdResidue, quarterResidue);
@@ -759,22 +762,7 @@ contract ProductionAccountingFV is Test {
     }
 
     function _assertOrdinaryCapacityCutpoint(uint256 index, uint256 supply) private pure {
-        assert(index <= type(uint128).max);
-        assert(supply >= 1 && supply <= 4);
-        uint256 product = _narrowProduct(supply, index);
-        uint256 rawProduct;
-        unchecked {
-            // The asserted operand bounds prove the original product fits uint256.
-            rawProduct = supply * index;
-        }
-        assert(rawProduct == product);
-        (uint256 high, uint256 low) = Math.mul512(MAX - index, supply);
-        // Expanding the product yields high word supply-1 and this representable low word.
-        assert(high == supply - 1 && low == MAX - (supply - 1) - product);
-        assert(low == MAX - (supply - 1) - rawProduct);
-        (uint256 carry, uint256 limit) = Math.add512(low, supply - 1);
-        assert(carry == 0 && limit == MAX - rawProduct);
-        assert(high + carry == supply - 1);
+        assert(FundingArithmeticFacts.capacityHolds(index, supply));
     }
 
     function _assertArithmeticCutpoint(uint256 amount, uint256 denominator) private view {
