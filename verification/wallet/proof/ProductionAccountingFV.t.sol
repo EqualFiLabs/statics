@@ -171,7 +171,10 @@ contract ProductionAccountingFV is Test {
     {
         indices.first = _narrowProduct(RAY, first) / 3;
         indices.neighbor = _narrowProduct(RAY, second) / 3;
-        indices.current = _narrowProduct(RAY, first + second) / 3;
+        // RAY = 3*q + 1, so the index delta is q*second + floor((second + first%3)/3).
+        uint256 carryInput = _smallAmount(_smallAmount(second) + _smallAmount(first) % 3);
+        uint256 delta = _narrowProduct(RAY / 3, second) + carryInput / 3;
+        indices.current = indices.first + delta;
         // Prove each payout fact before ledger branches, then assert the actual index bindings.
         _assertPayoutCutpoint(1, indices.first);
         _assertPayoutCutpoint(1, indices.neighbor);
@@ -179,7 +182,7 @@ contract ProductionAccountingFV is Test {
             _assertPayoutCutpoint(2, indices.first);
             _assertPayoutCutpoint(2, indices.neighbor);
         }
-        _assertPayoutCutpoint(1, indices.current - indices.first);
+        _assertPayoutCutpoint(1, delta);
         if (numeric) _assertPayoutCutpoint(2, indices.current);
     }
 
