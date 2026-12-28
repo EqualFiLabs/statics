@@ -426,9 +426,10 @@ so they fit within uint128.
 Its consumer must establish those input bounds and the matching index
 expression before assuming the arithmetic fact. Production ledger indices,
 stored entitlement and actual payouts remain checked outputs.
-Complete concrete endpoint histories leave summary mode disabled and assert
-the shared pure predicates directly, without assuming those predicates. Their
-production state and payout assertions remain enabled.
+Complete concrete endpoint histories leave summary mode disabled. They check
+their arithmetic obligations directly, including assertions of the shared
+pure capacity predicate without assuming it. Production state and payout
+assertions remain enabled.
 
 `FundingArithmeticMatrixFV` establishes the summary by finite exhaustive EVM
 execution. Its 64 sections cover all 65,536 uint16 quotients and residues
