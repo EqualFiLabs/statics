@@ -479,10 +479,19 @@ contract ProductionAccountingFV is Test {
 
     function _assertPayoutCutpoint(uint256 shares, uint256 delta) private pure {
         uint256 product = _narrowProduct(shares, delta);
-        shares = uint128(shares);
-        delta = uint128(delta);
+        uint256 normalizedShares = uint128(shares);
+        uint256 normalizedDelta = uint128(delta);
         // The asserted factor bounds imply product < MAX. Thus mm == low and the high limb is zero.
-        assert(mulmod(shares, delta, MAX) == product);
+        assert(mulmod(normalizedShares, normalizedDelta, MAX) == product);
+        assert(mulmod(normalizedShares, normalizedDelta, RAY) < RAY);
+        uint256 rawProduct;
+        unchecked {
+            // _narrowProduct has already proved both original factors fit uint128.
+            rawProduct = shares * delta;
+        }
+        // Check correspondence to production's unmasked terms before its calls.
+        assert(rawProduct == product);
+        assert(mulmod(shares, delta, MAX) == rawProduct);
         assert(mulmod(shares, delta, RAY) < RAY);
     }
 
