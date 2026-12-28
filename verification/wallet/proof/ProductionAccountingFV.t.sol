@@ -529,6 +529,9 @@ contract ProductionAccountingFV is Test {
         amount = _smallAmount(amount);
         uint256 product = _narrowProduct(RAY, amount);
         assert(product < MAX);
+        assert(product <= type(uint128).max);
+        product = uint128(product);
+        assert(denominator > 0 && denominator <= type(uint128).max);
         uint256 rawProduct;
         unchecked {
             // The checked operand bounds above prove this multiplication cannot overflow.
@@ -539,6 +542,9 @@ contract ProductionAccountingFV is Test {
         uint256 remainder = product % denominator;
         assert(remainder < denominator);
         assert(mulmod(amount, RAY, denominator) == remainder);
+        uint256 quotient = product / denominator;
+        // Couple the abstract quotient and both remainder forms before ledger arithmetic.
+        assert(_narrowProduct(quotient, denominator) + remainder == product);
     }
 
     function _headroomTopUp(uint256 factor, uint256 headroom) private pure returns (uint256) {
@@ -566,6 +572,8 @@ contract ProductionAccountingFV is Test {
 
     function _assertPayoutCutpoint(uint256 shares, uint256 delta) private pure {
         uint256 product = _narrowProduct(shares, delta);
+        assert(product <= type(uint128).max);
+        product = uint128(product);
         uint256 normalizedShares = uint128(shares);
         uint256 normalizedDelta = uint128(delta);
         // The asserted factor bounds imply product < MAX. Thus mm == low and the high limb is zero.
@@ -580,6 +588,11 @@ contract ProductionAccountingFV is Test {
         assert(rawProduct == product);
         assert(mulmod(shares, delta, MAX) == rawProduct);
         assert(mulmod(shares, delta, RAY) < RAY);
+        uint256 fraction = product % RAY;
+        assert(fraction < RAY);
+        assert(mulmod(shares, delta, RAY) == fraction);
+        uint256 quotient = product / RAY;
+        assert(_narrowProduct(quotient, RAY) + fraction == product);
     }
 
     function _narrowProduct(uint256 left, uint256 right) private pure returns (uint256) {
