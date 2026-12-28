@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
 /// @dev Exact denominator-three facts shared by independent lemmas and conditional consumers.
 library FundingArithmeticFacts {
     uint256 private constant RAY = 1e27;
@@ -13,6 +15,15 @@ library FundingArithmeticFacts {
         uint256 indexedMultiple;
         uint256 whole;
         uint256 fraction;
+    }
+
+    struct Capacity {
+        uint256 product;
+        uint256 rawProduct;
+        uint256 high;
+        uint256 low;
+        uint256 carry;
+        uint256 limit;
     }
 
     function holds(uint256 amount, uint256 product) internal pure returns (bool) {
@@ -69,6 +80,36 @@ library FundingArithmeticFacts {
             flags &= _bit(payoutHolds(1, quotient));
             flags &= _bit(payoutHolds(2, quotient));
             flags &= _bit(payoutHolds(1, quotient + 1));
+            flags &= _bit(capacityHolds(quotient, 3));
+            flags &= _bit(capacityHolds(quotient, 4));
+            return flags == 1;
+        }
+    }
+
+    function capacityHolds(uint256 index, uint256 supply) internal pure returns (bool) {
+        if (index > type(uint128).max || (supply != 3 && supply != 4)) return false;
+        unchecked {
+            Capacity memory capacity = Capacity(0, 0, 0, 0, 0, 0);
+            capacity.product = uint256(uint128(supply)) * uint256(uint128(index));
+            capacity.rawProduct = supply * index;
+            (capacity.high, capacity.low) = Math.mul512(MAX - index, supply);
+            (capacity.carry, capacity.limit) = Math.add512(capacity.low, supply - 1);
+            uint256 flags = 1;
+            flags &= _bit(index <= type(uint128).max);
+            flags &= _bit(supply >= 1);
+            flags &= _bit(supply <= 4);
+            flags &= _bit(supply <= type(uint128).max);
+            flags &= _bit(capacity.rawProduct == capacity.product);
+            // Preserve the consumer's checked subtractions and high-word addition.
+            flags &= _bit(capacity.product <= MAX - (supply - 1));
+            flags &= _bit(capacity.rawProduct <= MAX - (supply - 1));
+            flags &= _bit(capacity.high == supply - 1);
+            flags &= _bit(capacity.low == MAX - (supply - 1) - capacity.product);
+            flags &= _bit(capacity.low == MAX - (supply - 1) - capacity.rawProduct);
+            flags &= _bit(capacity.carry == 0);
+            flags &= _bit(capacity.limit == MAX - capacity.rawProduct);
+            flags &= _bit(capacity.high + capacity.carry >= capacity.high);
+            flags &= _bit(capacity.high + capacity.carry == supply - 1);
             return flags == 1;
         }
     }

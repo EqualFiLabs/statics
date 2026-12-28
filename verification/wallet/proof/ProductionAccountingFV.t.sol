@@ -154,6 +154,7 @@ contract ProductionAccountingFV is Test {
         _assertArithmeticCutpoint(input.second, 3);
         _assertArithmeticCutpoint(input.first + input.second, 3);
         ClaimIndices memory indices = _assertClaimPayoutCutpoints(input, firstResidue, secondResidue, residueCarry);
+        _assumeFundingCapacity(input.first, indices.first, 3);
         _assertOrdinaryCapacityCutpoint(indices.first, 3);
         _mintPair(1, 2);
         vm.warp(124 hours);
@@ -161,6 +162,7 @@ contract ProductionAccountingFV is Test {
         ledger.accrueReserved(NEIGHBOR, input.second);
         (uint256 firstIndex,,,) = ledger.rewardIndexState(ASSET);
         assert(firstIndex == indices.first);
+        _assumeFundingCapacity(input.first, firstIndex, 3);
         {
             (uint256 neighborIndex,,,) = ledger.rewardIndexState(NEIGHBOR);
             assert(neighborIndex == indices.neighbor);
@@ -295,13 +297,18 @@ contract ProductionAccountingFV is Test {
         require(first > 0 && first <= type(uint16).max && second > 0 && second <= type(uint16).max);
         _assertArithmeticCutpoint(first, 3);
         _assertArithmeticCutpoint(second, 4);
-        _assertOrdinaryCapacityCutpoint(_narrowProduct(RAY, first) / 3, 4);
+        {
+            uint256 referenceIndex = _narrowProduct(RAY, first) / 3;
+            _assumeFundingCapacity(first, referenceIndex, 4);
+            _assertOrdinaryCapacityCutpoint(referenceIndex, 4);
+        }
         uint256 secondIndex = _narrowProduct(RAY, second) / 4;
         _assertFloor(second / 4, secondIndex, RAY);
         token.mint(ALICE, 3);
         vm.warp(124 hours);
         ledger.accrueReserved(ASSET, first);
         uint256 firstIndex = _assertThreeShareBook(first);
+        _assumeFundingCapacity(first, firstIndex, 4);
         token.mint(BOB, 1);
         assert(ledger.effectiveEligibleShares() == 3);
         vm.warp(148 hours);
@@ -684,6 +691,24 @@ contract ProductionAccountingFV is Test {
         // Conditional consumers require all three source-identical independent residue lemmas.
         // Complete concrete paths leave summary mode disabled and execute every original assertion.
         vm.assume(FundingArithmeticFacts.holds(amount, product));
+    }
+
+    function _assumeFundingCapacity(uint256 amount, uint256 index, uint256 supply) private view {
+        if (!fundingSummaryMode) return;
+        assert(amount <= 196607);
+        uint256 normalizedAmount = _smallAmount(amount);
+        assert(normalizedAmount == amount);
+        (uint256 whole, uint256 residue) = _assertThirdParts(normalizedAmount);
+        assert(whole <= type(uint16).max);
+        assert(residue < 3);
+        assert(_narrowProduct(3, whole) + residue == amount);
+        uint256 product = _narrowProduct(RAY, normalizedAmount);
+        assert(product == _narrowProduct(RAY, amount));
+        assert(product <= type(uint128).max);
+        assert(index == product / 3);
+        assert(supply == 3 || supply == 4);
+        // The index correspondence is checked; only its enumerated pure capacity facts are summarized.
+        vm.assume(FundingArithmeticFacts.capacityHolds(index, supply));
     }
 
     function _headroomTopUp(uint256 factor, uint256 headroom) private pure returns (uint256) {

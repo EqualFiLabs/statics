@@ -408,7 +408,7 @@ layout dependency to the replay inputs.
 The three symbolic accounting consumers use a shared pure arithmetic summary
 from `FundingArithmeticFacts.holds`. They assert the amount domain,
 quotient/remainder reconstruction and exact scaled-product correspondence
-before applying it. The summary contains funding, index normalization and
+before applying it. The summary contains funding, index normalization, capacity and
 payout arithmetic; it assumes no ledger index, stored balance or payout
 result. Every existing production-output assertion remains in the consumer.
 Payout projections assert the matching funding quotient and permit weights
