@@ -1026,8 +1026,7 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(len(observed), 1)
                 args, timeout = observed[0]
                 self.assertEqual(timeout, deadline)
-                self.assertEqual(args[args.index("--solver-threads") + 1],
-                                 "4" if contract == "ProductionAccountingFV" else "2")
+                self.assertEqual(args[args.index("--solver-threads") + 1], "2")
                 for option, value in (("--storage-layout", storage), ("--solver-timeout-branching", branch),
                                       ("--solver-timeout-assertion", assertion), ("--loop", "32")):
                     self.assertEqual(args[args.index(option) + 1], value)

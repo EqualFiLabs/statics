@@ -475,7 +475,7 @@ post-UNSAT model-unavailable response is accepted only with exit code 1,
 empty stderr and a completed UNSAT status. The runner emits the UNSAT status
 alone and archives the complete original worker response. Unknown, other
 errors and incomplete model responses cannot win. Completed conflicting responses fail
-closed. The accounting profile uses four query threads, so at most eight solver
+closed. The accounting profile uses two query threads, so at most four solver
 workers share the enclosing job's memory budget. Saved queries, strategy
 responses and termination records stay in the private output's
 `accounting-solvers` directory. It uses one-millisecond branch pruning,
