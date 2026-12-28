@@ -479,13 +479,18 @@ contract ProductionAccountingFV is Test {
 
     function _assertPayoutCutpoint(uint256 shares, uint256 delta) private pure {
         uint256 product = _narrowProduct(shares, delta);
-        (uint256 high, uint256 low) = Math.mul512(shares, delta);
-        assert(high == 0 && low == product);
+        shares = uint128(shares);
+        delta = uint128(delta);
+        // The asserted factor bounds imply product < MAX. Thus mm == low and the high limb is zero.
+        assert(mulmod(shares, delta, MAX) == product);
         assert(mulmod(shares, delta, RAY) < RAY);
     }
 
     function _narrowProduct(uint256 left, uint256 right) private pure returns (uint256) {
         assert(left <= type(uint128).max && right <= type(uint128).max);
+        // Normalize only after proving exact representability; retain a uint256 multiplication.
+        left = uint128(left);
+        right = uint128(right);
         unchecked {
             // (2**128 - 1)**2 < 2**256. These asserted bounds exclude modular overflow.
             return left * right;
