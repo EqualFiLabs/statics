@@ -439,9 +439,9 @@ contract ProductionAccountingFV is Test {
         uint256 carry;
         uint256 indexedAmount;
         (index, carry, indexedAmount,) = ledger.rewardIndexState(ASSET);
-        // These bounds and equality uniquely characterize both quotient and remainder.
-        assert(carry < 3 && indexedAmount == funded);
-        assert(_narrowProduct(3, index) + carry == _narrowProduct(RAY, funded));
+        uint256 product = _narrowProduct(RAY, funded);
+        // Exact quotient and residue are equivalent to the Euclidean equation and carry bound.
+        assert(index == product / 3 && carry == product % 3 && indexedAmount == funded);
     }
 
     function _assertOrdinaryCapacityCutpoint(uint256 index, uint256 supply) private pure {
@@ -465,15 +465,10 @@ contract ProductionAccountingFV is Test {
     }
 
     function _assertFloor(uint256 quotient, uint256 numerator, uint256 denominator) private pure {
-        // Exact floor characterization avoids computing a second wide reference division.
+        // The guard retains the representability required by both original interval endpoints.
         assert(denominator > 0);
         assert(quotient < MAX / denominator);
-        unchecked {
-            // This bound proves that both interval endpoints fit before multiplication.
-            uint256 lower = denominator * quotient;
-            assert(lower <= numerator);
-            assert(numerator < lower + denominator);
-        }
+        assert(quotient == numerator / denominator);
     }
 
     function _narrowProduct(uint256 left, uint256 right) private pure returns (uint256) {

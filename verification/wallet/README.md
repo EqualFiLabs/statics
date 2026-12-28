@@ -361,10 +361,10 @@ indexed-amount endpoint reconciles the remaining reserve after a prior payout,
 avoiding a cumulative uint256 sum
 that would exceed MAX. Ledger inputs represent protocol-reserved receipts.
 The existing accrual flows separately execute real custody movements.
-The arithmetic reference characterizes floors with exact quotient intervals
-and index/remainder equations. Explicit operand and interval bounds establish
-that reference products fit uint256 before unchecked multiplication. These
-bounds are assertions, and a failed bound fails the guarded symbolic path.
+The arithmetic reference uses exact integer quotients and remainders. Explicit
+uint128 operand bounds establish that reference products fit uint256 before
+unchecked multiplication. These bounds are assertions, and a failed bound
+fails the guarded symbolic path.
 Capacity preparation uses constant seeds and
 small top-ups to reach the same state across the full headroom domain.
 Read-only storage assertions check the private wallet checkpoint and fraction
