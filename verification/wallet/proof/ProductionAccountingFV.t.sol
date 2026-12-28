@@ -44,6 +44,13 @@ contract ProductionAccountingFV is Test {
         uint256 current;
     }
 
+    struct ClaimObservation {
+        uint256 firstIndex;
+        uint256 firstRemainder;
+        uint256 currentIndex;
+        uint256 delta;
+    }
+
     struct ClaimInputs {
         uint256 first;
         uint256 second;
@@ -160,12 +167,18 @@ contract ProductionAccountingFV is Test {
         vm.warp(124 hours);
         ledger.accrueReserved(ASSET, input.first);
         ledger.accrueReserved(NEIGHBOR, input.second);
-        (uint256 firstIndex,,,) = ledger.rewardIndexState(ASSET);
-        assert(firstIndex == indices.first);
-        _assumeFundingCapacity(input.first, firstIndex, 3);
+        ClaimObservation memory observed;
+        (observed.firstIndex, observed.firstRemainder,,) = ledger.rewardIndexState(ASSET);
+        assert(observed.firstIndex == indices.first);
+        _assumeFundingCapacity(input.first, observed.firstIndex, 3);
+        _assumeFundingRemainder(input.first, observed.firstRemainder);
+        _assertFundingPayoutCutpoint(1, observed.firstIndex, input.first, 0);
+        if (input.frame) _assertFundingPayoutCutpoint(2, observed.firstIndex, input.first, 0);
         {
             (uint256 neighborIndex,,,) = ledger.rewardIndexState(NEIGHBOR);
             assert(neighborIndex == indices.neighbor);
+            _assertFundingPayoutCutpoint(1, neighborIndex, input.second, 0);
+            if (input.frame) _assertFundingPayoutCutpoint(2, neighborIndex, input.second, 0);
         }
 
         // The constant flags select obligations only. Both checks execute every funding and claim.
@@ -178,8 +191,8 @@ contract ProductionAccountingFV is Test {
         }
         uint256 firstPaid = ledger.takeReward(ALICE, ASSET);
         {
-            uint256 fraction = mulmod(1, firstIndex, RAY);
-            _assertAliceRewardState(firstIndex, 0, 1, 0, fraction);
+            uint256 fraction = mulmod(1, observed.firstIndex, RAY);
+            _assertAliceRewardState(observed.firstIndex, 0, 1, 0, fraction);
             assert(fraction / RAY == 0 && fraction % RAY == fraction);
         }
         if (input.numeric) _assertFloor(firstPaid, input.first, 3);
@@ -192,8 +205,13 @@ contract ProductionAccountingFV is Test {
         uint256 total = input.first + input.second;
         if (input.numeric) _assertThreeShareBook(total);
         {
-            (uint256 currentIndex,,,) = ledger.rewardIndexState(ASSET);
-            assert(currentIndex == indices.current);
+            (observed.currentIndex,,,) = ledger.rewardIndexState(ASSET);
+            assert(observed.currentIndex == indices.current);
+            assert(observed.currentIndex >= observed.firstIndex);
+            observed.delta = observed.currentIndex - observed.firstIndex;
+            assert(observed.delta == indices.neighbor + residueCarry);
+            _assertFundingPayoutCutpoint(1, observed.delta, input.second, residueCarry);
+            if (input.numeric) _assertFundingPayoutCutpoint(2, observed.currentIndex, total, 0);
         }
         uint256 secondPaid = ledger.takeReward(ALICE, ASSET);
         if (input.numeric) {
@@ -711,6 +729,23 @@ contract ProductionAccountingFV is Test {
         vm.assume(FundingArithmeticFacts.capacityHolds(index, supply));
     }
 
+    function _assumeFundingRemainder(uint256 amount, uint256 remainder) private view {
+        if (!fundingSummaryMode) return;
+        assert(amount <= 196607);
+        uint256 normalizedAmount = _smallAmount(amount);
+        assert(normalizedAmount == amount);
+        (uint256 whole, uint256 residue) = _assertThirdParts(normalizedAmount);
+        assert(whole <= type(uint16).max);
+        assert(residue < 3);
+        assert(_narrowProduct(3, whole) + residue == amount);
+        uint256 product = _narrowProduct(RAY, normalizedAmount);
+        assert(product == _narrowProduct(RAY, amount));
+        assert(product <= type(uint128).max);
+        assert(remainder == mulmod(amount, RAY, 3));
+        // The observed remainder is matched before applying its enumerated pure normalization facts.
+        vm.assume(FundingArithmeticFacts.fundingRemainderHolds(amount, remainder));
+    }
+
     function _headroomTopUp(uint256 factor, uint256 headroom) private pure returns (uint256) {
         return _smallAmount(_narrowProduct(factor, _headroomUnits(headroom)));
     }
@@ -750,6 +785,7 @@ contract ProductionAccountingFV is Test {
             assert(delta == product / 3 + offset);
             // The complete funding matrix checks these exact payout cases at its funding quotient.
             vm.assume(FundingArithmeticFacts.payoutHolds(shares, delta));
+            vm.assume(FundingArithmeticFacts.payoutDetailsHolds(shares, delta, amount, offset));
         }
         _assertPayoutCutpoint(shares, delta);
     }

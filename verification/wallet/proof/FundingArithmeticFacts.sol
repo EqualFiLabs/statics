@@ -80,10 +80,47 @@ library FundingArithmeticFacts {
             flags &= _bit(payoutHolds(1, quotient));
             flags &= _bit(payoutHolds(2, quotient));
             flags &= _bit(payoutHolds(1, quotient + 1));
+            flags &= _bit(payoutDetailsHolds(1, quotient, amount, 0));
+            flags &= _bit(payoutDetailsHolds(2, quotient, amount, 0));
+            flags &= _bit(payoutDetailsHolds(1, quotient + 1, amount, 1));
             flags &= _bit(capacityHolds(quotient, 3));
             flags &= _bit(capacityHolds(quotient, 4));
+            flags &= _bit(fundingRemainderHolds(amount, mulmod(amount, RAY, DENOMINATOR)));
             return flags == 1;
         }
+    }
+
+    function payoutDetailsHolds(uint256 shares, uint256 delta, uint256 amount, uint256 offset)
+        internal
+        pure
+        returns (bool)
+    {
+        if (amount > type(uint32).max || delta > type(uint128).max) return false;
+        if (!((shares == 1 && offset <= 1) || (shares == 2 && offset == 0))) return false;
+        unchecked {
+            // These bounds keep both raw products and the third-grid fraction representable.
+            uint256 rawFraction = mulmod(shares, delta, RAY);
+            uint256 expectedFraction = (RAY / 3) * (amount % DENOMINATOR);
+            expectedFraction = shares == 1 ? expectedFraction + offset : (2 * expectedFraction) % RAY;
+            uint256 flags = 1;
+            flags &= _bit((shares * delta) / RAY == (shares * amount) / DENOMINATOR);
+            flags &= _bit(rawFraction < RAY);
+            flags &= _bit(rawFraction / RAY == 0);
+            flags &= _bit(rawFraction % RAY == rawFraction);
+            flags &= _bit(rawFraction == expectedFraction);
+            return flags == 1;
+        }
+    }
+
+    function fundingRemainderHolds(uint256 amount, uint256 remainder) internal pure returns (bool) {
+        if (amount > type(uint32).max) return false;
+        uint256 flags = 1;
+        flags &= _bit(remainder == mulmod(amount, RAY, DENOMINATOR));
+        flags &= _bit(remainder == amount % DENOMINATOR);
+        flags &= _bit(remainder < DENOMINATOR);
+        flags &= _bit(remainder / DENOMINATOR == 0);
+        flags &= _bit(remainder % DENOMINATOR == remainder);
+        return flags == 1;
     }
 
     function capacityHolds(uint256 index, uint256 supply) internal pure returns (bool) {
