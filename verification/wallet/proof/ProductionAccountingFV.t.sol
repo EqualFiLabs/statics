@@ -364,8 +364,20 @@ contract ProductionAccountingFV is Test {
         _assertArithmeticCutpoint(second, 4);
         uint256 secondIndex = _narrowProduct(RAY, second) / 4;
         _assertFloor(second / 4, secondIndex, RAY);
+        assert(
+            secondIndex
+                == uint256(
+                    FundingArithmeticFacts.mixedGrid128(uint128(parts.quarterWhole), 0, uint128(parts.quarterResidue))
+                )
+        );
         _assertArithmeticCutpoint(first, 3);
         uint256 referenceIndex = _assertThirdIndex(first, parts.thirdResidue);
+        assert(
+            referenceIndex
+                == uint256(
+                    FundingArithmeticFacts.mixedGrid128(uint128(parts.thirdWhole), uint128(parts.thirdResidue), 0)
+                )
+        );
         _assumeFundingCapacity(first, referenceIndex, 4);
         _assertOrdinaryCapacityCutpoint(referenceIndex, 4);
         token.mint(ALICE, 3);
@@ -373,6 +385,10 @@ contract ProductionAccountingFV is Test {
         ledger.accrueReserved(ASSET, first);
         uint256 firstIndex = _assertThreeShareBook(first);
         assert(firstIndex == referenceIndex);
+        {
+            (, uint256 remainder,,) = ledger.rewardIndexState(ASSET);
+            assert(remainder >> 2 == 0);
+        }
         _assumeFundingCapacity(first, firstIndex, 4);
         token.mint(BOB, 1);
         assert(ledger.effectiveEligibleShares() == 3);
@@ -431,6 +447,14 @@ contract ProductionAccountingFV is Test {
         grid[2] = FundingArithmeticFacts.mixedGrid128(whole, thirdResidue, quarterResidue);
         uint128 additiveGrid = grid[0] + grid[1];
         assert(additiveGrid == grid[2]);
+        assert(uint256(grid[0]) + uint256(grid[1]) == uint256(grid[2]));
+        unchecked {
+            // The guarded grid and its triple fit below 2**108.
+            uint128 weighted = uint128(3) * grid[2];
+            uint128 distributed = uint128(3) * grid[0] + uint128(3) * grid[1];
+            assert(weighted == distributed);
+            assert(uint256(weighted) == 3 * uint256(grid[0]) + 3 * uint256(grid[1]));
+        }
         assert(uint256(grid[1]) == _narrowProduct(RAY / 4, second));
     }
 
