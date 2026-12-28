@@ -112,6 +112,16 @@ contract ProductionAccountingFV is Test {
         vm.warp(124 hours);
         ledger.accrueReserved(ASSET, first);
         ledger.accrueReserved(NEIGHBOR, second);
+        (uint256 firstIndex,,,) = ledger.rewardIndexState(ASSET);
+        {
+            (uint256 neighborIndex,,,) = ledger.rewardIndexState(NEIGHBOR);
+            _assertPayoutCutpoint(1, firstIndex);
+            _assertPayoutCutpoint(1, neighborIndex);
+            if (frame) {
+                _assertPayoutCutpoint(2, firstIndex);
+                _assertPayoutCutpoint(2, neighborIndex);
+            }
+        }
 
         // The constant flags select obligations only. Both checks execute every funding and claim.
         // Their conjunction has the original numeric and frame obligations on the same mutations.
@@ -122,6 +132,11 @@ contract ProductionAccountingFV is Test {
             prior[2] = ledger.earned(BOB, NEIGHBOR);
         }
         uint256 firstPaid = ledger.takeReward(ALICE, ASSET);
+        {
+            uint256 fraction = mulmod(1, firstIndex, RAY);
+            _assertAliceRewardState(firstIndex, 0, 1, 0, fraction);
+            assert(fraction / RAY == 0 && fraction % RAY == fraction);
+        }
         if (numeric) _assertFloor(firstPaid, first, 3);
         if (frame) {
             assert(ledger.earned(BOB, ASSET) == prior[0]);
@@ -131,6 +146,11 @@ contract ProductionAccountingFV is Test {
         ledger.accrueReserved(ASSET, second);
         uint256 total = first + second;
         if (numeric) _assertThreeShareBook(total);
+        {
+            (uint256 currentIndex,,,) = ledger.rewardIndexState(ASSET);
+            _assertPayoutCutpoint(1, currentIndex - firstIndex);
+            if (numeric) _assertPayoutCutpoint(2, currentIndex);
+        }
         uint256 secondPaid = ledger.takeReward(ALICE, ASSET);
         if (numeric) {
             ref = ClaimReference(total, firstPaid + secondPaid, ledger.earned(BOB, ASSET));
@@ -253,7 +273,7 @@ contract ProductionAccountingFV is Test {
         _assertBook(ASSET, index, 1, funded);
         (,,, uint256 assigned) = ledger.rewardIndexState(ASSET);
         assert(assigned == 0 && ledger.treasuryDust(ASSET) == 0);
-        _assertAliceRewardState(0, 3, 0, uint256(100 hours) | (uint256(124 hours) << 40));
+        _assertAliceRewardState(0, 3, 0, uint256(100 hours) | (uint256(124 hours) << 40), 0);
         token.mint(BOB, 1);
         vm.warp(148 hours);
         assert(ledger.effectiveEligibleShares() == 4);
@@ -330,7 +350,7 @@ contract ProductionAccountingFV is Test {
         (,,, uint256 assigned) = ledger.rewardIndexState(ASSET);
         assert(assigned == funded - 1 && ledger.treasuryDust(ASSET) == 0);
         assert(ledger.earned(ALICE, ASSET) == 0);
-        _assertAliceRewardState(index, 0, 2 * RAY, 0);
+        _assertAliceRewardState(index, 0, 2 * RAY, 0, 0);
 
         token.mint(BOB, 2 * RAY);
         uint256 capacity = 2 * headroom + 3;
@@ -506,10 +526,13 @@ contract ProductionAccountingFV is Test {
         }
     }
 
-    function _assertAliceRewardState(uint256 checkpoint, uint256 pending, uint256 mature, uint256 packedTimes)
-        private
-        view
-    {
+    function _assertAliceRewardState(
+        uint256 checkpoint,
+        uint256 pending,
+        uint256 mature,
+        uint256 packedTimes,
+        uint256 fraction
+    ) private view {
         // Read-only inspection uses the pinned solc 0.8.33 layout of the production ledger.
         // wallets is slot 31. Wallet.rewards is offset 3, and pendingStart/eligibleAt pack at offset 2.
         // WalletReward stores checkpoint, unpaid, then packed uint96 fraction and uint64 period.
@@ -520,8 +543,9 @@ contract ProductionAccountingFV is Test {
         bytes32 rewardSlot = keccak256(abi.encode(ASSET, uint256(walletSlot) + 3));
         assert(uint256(vm.load(address(ledger), rewardSlot)) == checkpoint);
         assert(vm.load(address(ledger), bytes32(uint256(rewardSlot) + 1)) == bytes32(0));
-        // No period has closed during preparation. Its fraction and period must both remain zero.
-        assert(vm.load(address(ledger), bytes32(uint256(rewardSlot) + 2)) == bytes32(0));
+        // No period has closed in these histories. The packed word contains only the bounded fraction.
+        assert(fraction < RAY);
+        assert(vm.load(address(ledger), bytes32(uint256(rewardSlot) + 2)) == bytes32(fraction));
     }
 
     function _assertCapacity(uint256 capacity) private {
