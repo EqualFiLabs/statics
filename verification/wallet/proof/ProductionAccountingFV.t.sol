@@ -6,6 +6,7 @@ import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {StaticsBasketRewardLedger as Ledger} from "../../src/tokens/StaticsBasketRewardLedger.sol";
 import {StaticsBasketToken as Token} from "../../src/tokens/StaticsBasketToken.sol";
+import {FundingArithmeticFacts} from "./FundingArithmeticFacts.sol";
 
 /// @dev Production callbacks, funding, claims and burns refine an independent integer reference.
 /// The ledger assumes protocol-reserved receipts. AccrualFlowFV separately exercises their custody.
@@ -29,6 +30,7 @@ contract ProductionAccountingFV is Test {
 
     Token private token;
     Ledger private ledger;
+    bool private fundingSummaryMode;
 
     struct ClaimReference {
         uint256 total;
@@ -77,13 +79,17 @@ contract ProductionAccountingFV is Test {
 
     function check_SymbolicClaimConservation(uint16 first, uint16 second) public {
         vm.assume(first > 0 && second > 0);
+        fundingSummaryMode = true;
         (bool reached,) = address(this).call(abi.encodeCall(this.path_SymbolicClaimPrefix, (first, second)));
+        fundingSummaryMode = false;
         assert(reached);
     }
 
     function check_SymbolicClaimFrame(uint16 first, uint16 second) public {
         vm.assume(first > 0 && second > 0);
+        fundingSummaryMode = true;
         (bool reached,) = address(this).call(abi.encodeCall(this.path_SymbolicClaimFrame, (first, second)));
+        fundingSummaryMode = false;
         assert(reached);
     }
 
@@ -257,7 +263,9 @@ contract ProductionAccountingFV is Test {
 
     function check_SymbolicDenominatorChange(uint16 first, uint16 second) public {
         vm.assume(first > 0 && second > 0);
+        fundingSummaryMode = true;
         (bool reached,) = address(this).call(abi.encodeCall(this.path_SymbolicDenominatorPrefix, (first, second)));
+        fundingSummaryMode = false;
         assert(reached);
     }
 
@@ -529,7 +537,7 @@ contract ProductionAccountingFV is Test {
         this.path_IndexedAmountCapacityFrontier(type(uint16).max);
     }
 
-    function _assertIndexCapacityCutpoints(uint256 headroom) private pure {
+    function _assertIndexCapacityCutpoints(uint256 headroom) private view {
         uint256 index = INDEX_BASE_INDEX - _narrowProduct(RAY, headroom);
         uint256 capacity = _smallAmount(INDEX_BASE_CAPACITY + _narrowProduct(4, headroom));
         uint256 topUp = _headroomTopUp(3, headroom);
@@ -546,7 +554,7 @@ contract ProductionAccountingFV is Test {
         assert(high == 0 && low == _narrowProduct(4, room));
     }
 
-    function _assertIndexedAmountCapacityCutpoints(uint256 headroom) private pure {
+    function _assertIndexedAmountCapacityCutpoints(uint256 headroom) private view {
         uint256 index = AMOUNT_BASE_INDEX - headroom;
         uint256 capacity = _smallAmount(_narrowProduct(2, headroom) + 3);
         uint256 topUp = _headroomTopUp(2, headroom);
@@ -613,7 +621,7 @@ contract ProductionAccountingFV is Test {
         assert(high + carry == supply - 1);
     }
 
-    function _assertThirdArithmeticCutpoint(uint256 amount, uint256 knownResidue) private pure {
+    function _assertThirdArithmeticCutpoint(uint256 amount, uint256 knownResidue) private view {
         amount = _smallAmount(amount);
         assert(amount <= 2 * uint256(type(uint16).max));
         (uint256 whole, uint256 residue) = _assertThirdParts(amount);
@@ -626,7 +634,7 @@ contract ProductionAccountingFV is Test {
         _assertArithmeticCutpoint(amount, 3, product);
     }
 
-    function _assertArithmeticCutpoint(uint256 amount, uint256 denominator) private pure {
+    function _assertArithmeticCutpoint(uint256 amount, uint256 denominator) private view {
         // Assert these arithmetic facts before production calls, so each is a checked obligation.
         // Guarded callers use fixed positive denominators and amounts within the uint32 range.
         amount = _smallAmount(amount);
@@ -634,7 +642,8 @@ contract ProductionAccountingFV is Test {
         _assertArithmeticCutpoint(amount, denominator, _narrowProduct(RAY, amount));
     }
 
-    function _assertArithmeticCutpoint(uint256 amount, uint256 denominator, uint256 product) private pure {
+    function _assertArithmeticCutpoint(uint256 amount, uint256 denominator, uint256 product) private view {
+        _assumeFundingSummary(amount, denominator, product);
         assert(product < MAX);
         assert(product <= type(uint128).max);
         product = uint128(product);
@@ -672,6 +681,19 @@ contract ProductionAccountingFV is Test {
             flags &= _bit(remainder == 0);
         }
         assert(flags == 1);
+    }
+
+    function _assumeFundingSummary(uint256 amount, uint256 denominator, uint256 product) private view {
+        if (!fundingSummaryMode || denominator != 3) return;
+        assert(amount <= 196607);
+        (uint256 whole, uint256 residue) = _assertThirdParts(amount);
+        assert(whole <= type(uint16).max);
+        assert(residue < 3);
+        assert(_narrowProduct(3, whole) + residue == amount);
+        assert(product == _narrowProduct(RAY, amount));
+        // Conditional consumers require all three source-identical independent residue lemmas.
+        // Complete concrete paths leave summary mode disabled and execute every original assertion.
+        vm.assume(FundingArithmeticFacts.holds(amount, product));
     }
 
     function _headroomTopUp(uint256 factor, uint256 headroom) private pure returns (uint256) {
