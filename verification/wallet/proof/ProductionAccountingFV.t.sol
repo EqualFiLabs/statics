@@ -558,25 +558,34 @@ contract ProductionAccountingFV is Test {
             // The checked operand bounds above prove this multiplication cannot overflow.
             rawProduct = amount * RAY;
         }
-        assert(rawProduct == product);
-        assert(mulmod(amount, RAY, MAX) == rawProduct);
+        uint256 flags = 1;
+        flags &= _bit(rawProduct == product);
+        flags &= _bit(mulmod(amount, RAY, MAX) == rawProduct);
+        assert(flags == 1);
+
         uint256 remainder = product % denominator;
-        assert(remainder < denominator);
-        assert(remainder / denominator == 0 && remainder % denominator == remainder);
-        assert(mulmod(amount, RAY, denominator) == remainder);
+        flags = 1;
+        flags &= _bit(remainder < denominator);
+        flags &= _bit(remainder / denominator == 0);
+        flags &= _bit(remainder % denominator == remainder);
+        flags &= _bit(mulmod(amount, RAY, denominator) == remainder);
+        assert(flags == 1);
+
         uint256 quotient = product / denominator;
         // Couple the abstract quotient and both remainder forms before ledger arithmetic.
-        assert(_narrowProduct(quotient, denominator) + remainder == product);
+        flags = 1;
+        flags &= _bit(_narrowProduct(quotient, denominator) + remainder == product);
         if (denominator == 3) {
-            assert(
+            flags &= _bit(
                 quotient
                     == _narrowProduct(RAY, _smallAmount(amount / 3)) + _narrowProduct(RAY / 3, _smallAmount(amount % 3))
             );
-            assert(remainder == amount % 3);
+            flags &= _bit(remainder == amount % 3);
         } else if (denominator == 4) {
-            assert(quotient == _narrowProduct(RAY / 4, amount));
-            assert(remainder == 0);
+            flags &= _bit(quotient == _narrowProduct(RAY / 4, amount));
+            flags &= _bit(remainder == 0);
         }
+        assert(flags == 1);
     }
 
     function _headroomTopUp(uint256 factor, uint256 headroom) private pure returns (uint256) {
@@ -608,24 +617,38 @@ contract ProductionAccountingFV is Test {
         product = uint128(product);
         uint256 normalizedShares = uint128(shares);
         uint256 normalizedDelta = uint128(delta);
-        // The asserted factor bounds imply product < MAX. Thus mm == low and the high limb is zero.
-        assert(mulmod(normalizedShares, normalizedDelta, MAX) == product);
-        assert(mulmod(normalizedShares, normalizedDelta, RAY) < RAY);
         uint256 rawProduct;
         unchecked {
             // _narrowProduct has already proved both original factors fit uint128.
             rawProduct = shares * delta;
         }
-        // Check correspondence to production's unmasked terms before its calls.
-        assert(rawProduct == product);
-        assert(mulmod(shares, delta, MAX) == rawProduct);
-        assert(mulmod(shares, delta, RAY) < RAY);
+        // Eager groups retain every fact without a separate panic branch for each clause.
+        uint256 flags = 1;
+        flags &= _bit(mulmod(normalizedShares, normalizedDelta, MAX) == product);
+        flags &= _bit(rawProduct == product);
+        flags &= _bit(mulmod(shares, delta, MAX) == rawProduct);
+        assert(flags == 1);
+
         uint256 fraction = product % RAY;
-        assert(fraction < RAY);
-        assert(fraction / RAY == 0 && fraction % RAY == fraction);
-        assert(mulmod(shares, delta, RAY) == fraction);
+        flags = 1;
+        flags &= _bit(mulmod(normalizedShares, normalizedDelta, RAY) < RAY);
+        flags &= _bit(mulmod(shares, delta, RAY) < RAY);
+        flags &= _bit(fraction < RAY);
+        flags &= _bit(fraction / RAY == 0);
+        flags &= _bit(fraction % RAY == fraction);
+        flags &= _bit(mulmod(shares, delta, RAY) == fraction);
+        assert(flags == 1);
+
         uint256 quotient = product / RAY;
-        assert(_narrowProduct(quotient, RAY) + fraction == product);
+        flags = 1;
+        flags &= _bit(_narrowProduct(quotient, RAY) + fraction == product);
+        assert(flags == 1);
+    }
+
+    function _bit(bool condition) private pure returns (uint256 value) {
+        assembly ("memory-safe") {
+            value := iszero(iszero(condition))
+        }
     }
 
     function _narrowProduct(uint256 left, uint256 right) private pure returns (uint256) {

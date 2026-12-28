@@ -388,6 +388,8 @@ payout references share the checked 256-bit and 512-bit remainder values.
 Denominator-three references decompose bounded inputs before RAY scaling.
 Assertions bind the resulting indices and payout parts to the original wide
 floor expressions and the production ledger values.
+Pure arithmetic facts use eager conjunctions, with bounds checked separately
+before narrowing or dependent arithmetic.
 Capacity preparation uses constant seeds and
 small top-ups to reach the same state across the full headroom domain.
 Read-only storage assertions check the private wallet checkpoint and fraction
