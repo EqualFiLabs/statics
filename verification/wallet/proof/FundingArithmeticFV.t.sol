@@ -24,7 +24,7 @@ contract FundingArithmeticFV is Test {
         assert(reached);
     }
 
-    function path_FundingArithmetic(uint256 quotient, uint256 residue) external pure {
+    function path_FundingArithmetic(uint256 quotient, uint256 residue) external pure returns (uint256 mixedHistories) {
         assert(quotient <= type(uint16).max);
         assert(residue < 3);
         // Widen before reconstruction: the full domain reaches amount 196,607.
@@ -36,6 +36,16 @@ contract FundingArithmeticFV is Test {
         assert(product == RAY * amount);
         assert(product <= type(uint128).max);
         assert(FundingArithmeticFacts.holds(amount, product));
+        uint256 quarterCoverage;
+        for (uint256 quarterResidue; quarterResidue < 4; ++quarterResidue) {
+            uint256 index = expectedQuotient + (RAY / 4) * quarterResidue;
+            assert(FundingArithmeticFacts.mixedPayoutHolds(quotient, residue, quarterResidue, index));
+            uint256 bit = uint256(1) << quarterResidue;
+            assert(bit != 0 && (quarterCoverage & bit) == 0);
+            quarterCoverage |= bit;
+            ++mixedHistories;
+        }
+        assert(quarterCoverage == 15 && mixedHistories == 4);
     }
 
     function test_ResidueZeroMinimum() public {

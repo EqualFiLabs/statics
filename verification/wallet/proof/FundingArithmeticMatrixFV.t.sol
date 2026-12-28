@@ -6,11 +6,11 @@ import {FundingArithmeticFV} from "./FundingArithmeticFV.t.sol";
 /// @dev Finite exhaustive execution of all uint16 quotients and three residues.
 /// Each section covers four high bytes, every low byte and every residue.
 contract FundingArithmeticMatrixFV is FundingArithmeticFV {
-    function _checkQuotient(uint256 quotient) private view returns (uint256 histories) {
+    function _checkQuotient(uint256 quotient) private view returns (uint256 histories, uint256 mixedHistories) {
         assert(quotient <= type(uint16).max);
         uint256 residueCoverage;
         for (uint256 residue; residue < 3; ++residue) {
-            this.path_FundingArithmetic(quotient, residue);
+            mixedHistories += this.path_FundingArithmetic(quotient, residue);
             uint256 residueBit = uint256(1) << residue;
             assert(residueBit != 0 && (residueCoverage & residueBit) == 0);
             residueCoverage |= residueBit;
@@ -22,11 +22,14 @@ contract FundingArithmeticMatrixFV is FundingArithmeticFV {
     function _section(uint256 first) private {
         uint256 highCoverage;
         uint256 histories;
+        uint256 mixedPayoutHistories;
         for (uint256 high = first; high < first + 4; ++high) {
             uint256 lowCoverage;
             for (uint256 low = 1; low <= 256; ++low) {
                 uint256 quotient = ((high - 1) << 8) | (low - 1);
-                histories += _checkQuotient(quotient);
+                (uint256 fundingCount, uint256 mixedCount) = _checkQuotient(quotient);
+                histories += fundingCount;
+                mixedPayoutHistories += mixedCount;
                 uint256 lowBit = uint256(1) << (low - 1);
                 assert(lowBit != 0 && (lowCoverage & lowBit) == 0);
                 lowCoverage |= lowBit;
@@ -37,8 +40,10 @@ contract FundingArithmeticMatrixFV is FundingArithmeticFV {
             highCoverage |= highBit;
         }
         assert(histories == 3072);
+        assert(mixedPayoutHistories == 12288);
         emit log_named_bytes32("matrix coverage", bytes32(highCoverage));
         emit log_named_uint("funding arithmetic histories", histories);
+        emit log_named_uint("mixed payout histories", mixedPayoutHistories);
     }
 
     function test_quotient0() public {

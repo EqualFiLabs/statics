@@ -123,6 +123,21 @@ library FundingArithmeticFacts {
         return flags == 1;
     }
 
+    function mixedPayoutHolds(uint256 whole, uint256 thirdResidue, uint256 quarterResidue, uint256 index)
+        internal
+        pure
+        returns (bool)
+    {
+        if (whole > type(uint16).max || thirdResidue >= 3 || quarterResidue >= 4) return false;
+        // The bounded grid and its triple fit uint128, including both fractional components.
+        uint256 expected = RAY * whole + (RAY / 3) * thirdResidue + (RAY / 4) * quarterResidue;
+        uint256 flags = 1;
+        flags &= _bit(index == expected);
+        flags &= _bit(payoutHolds(3, index));
+        flags &= _bit(payoutHolds(1, index));
+        return flags == 1;
+    }
+
     function capacityHolds(uint256 index, uint256 supply) internal pure returns (bool) {
         if (index > type(uint128).max || (supply != 3 && supply != 4)) return false;
         unchecked {
