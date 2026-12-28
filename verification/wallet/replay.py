@@ -1032,8 +1032,8 @@ PRODUCTION_WITNESSES[".tooling/proof/RouterSettlementFV.t.sol:RouterSettlementFV
 
 PRODUCTION_SYMBOLIC = {
     "ProductionAccountingFV": {
-        "check_SymbolicClaimConservation(uint16,uint16)": 1,
-        "check_SymbolicClaimFrame(uint16,uint16)": 1,
+        "check_SymbolicClaimConservation(uint16,uint16)": 64,
+        "check_SymbolicClaimFrame(uint16,uint16)": 70,
         "check_SymbolicDenominatorChange(uint16,uint16)": 4,
     },
     "RouterSettlementFV": {
@@ -1066,7 +1066,10 @@ FUNDING_ARITHMETIC_MATRIX = {
     ".tooling/proof/FundingArithmeticMatrixFV.t.sol:FundingArithmeticMatrixFV":
         set(matrix_sections("FundingArithmeticMatrixFV")),
 }
-FUNDING_ARITHMETIC_COUNTS = {"funding arithmetic histories": 3072}
+FUNDING_ARITHMETIC_COUNTS = {
+    "funding arithmetic histories": 3072,
+    "mixed payout histories": 12288,
+}
 FUNDING_ARITHMETIC_ARTIFACTS = {
     "FundingArithmeticFacts": "FundingArithmeticFacts.sol",
     "FundingArithmeticFV": "FundingArithmeticFV.t.sol",
@@ -1102,13 +1105,17 @@ def funding_arithmetic_evidence(bytecodes, coverage, sources=None):
             and all(isinstance(bytecodes[key], str) and re.fullmatch(r"[0-9a-f]{64}", bytecodes[key])
                     for key in keys), "Missing funding arithmetic bytecodes")
     expected_coverage = {f"test_quotient{i}()": {
-        "mask": f"0x{15 << (4 * i):064x}", "funding arithmetic histories": 3072} for i in range(64)}
+        "mask": f"0x{15 << (4 * i):064x}", "funding arithmetic histories": 3072,
+        "mixed payout histories": 12288} for i in range(64)}
     require(isinstance(coverage, dict) and all(isinstance(row, dict)
-            and type(row.get("funding arithmetic histories")) is int for row in coverage.values())
+            and type(row.get("funding arithmetic histories")) is int
+            and type(row.get("mixed payout histories")) is int for row in coverage.values())
             and coverage == expected_coverage, "Incomplete funding arithmetic execution")
     return dict(kind="finite exhaustive EVM execution", status="passed",
                 quotientMin=0, quotientMax=65535, residues=[0, 1, 2], amountMin=0, amountMax=196607,
                 histories=196608, historiesPerSection=3072,
+                mixedWholeMin=0, mixedWholeMax=65535, mixedThirdResidues=[0, 1, 2],
+                mixedQuarterResidues=[0, 1, 2, 3], mixedHistories=786432, mixedHistoriesPerSection=12288,
                 suite=".tooling/proof/FundingArithmeticMatrixFV.t.sol:FundingArithmeticMatrixFV",
                 sectionCoverage=coverage, sourceBindings=funding_arithmetic_sources() if sources is None else sources,
                 artifactBindings={key: bytecodes[key] for key in sorted(keys)},
@@ -1461,7 +1468,7 @@ def check_funding_arithmetic_evidence(results):
     }
     require(MATRICES.get("FundingArithmeticMatrixFV") == ("test_quotient", 256, 4),
             "Complete funding arithmetic quotient domain")
-    require(FUNDING_ARITHMETIC_COUNTS == {"funding arithmetic histories": 3072}
+    require(FUNDING_ARITHMETIC_COUNTS == {"funding arithmetic histories": 3072, "mixed payout histories": 12288}
             and all(type(value) is int for value in FUNDING_ARITHMETIC_COUNTS.values()),
             "Complete funding arithmetic section count")
     require(FUNDING_ARITHMETIC_MATRIX == {matrix_suite: expected_sections},
@@ -1474,16 +1481,19 @@ def check_funding_arithmetic_evidence(results):
     record = results.get("evm", {}).get("fundingArithmeticEvidence")
     require(isinstance(record, dict), "Missing funding arithmetic evidence")
     require(all(type(record.get(key)) is int for key in (
-        "quotientMin", "quotientMax", "amountMin", "amountMax", "histories", "historiesPerSection")),
+        "quotientMin", "quotientMax", "amountMin", "amountMax", "histories", "historiesPerSection",
+        "mixedWholeMin", "mixedWholeMax", "mixedHistories", "mixedHistoriesPerSection")),
         "Malformed funding arithmetic domain")
-    require(isinstance(record.get("residues"), list)
-            and all(type(value) is int for value in record["residues"]), "Malformed funding residues")
+    require(all(isinstance(record.get(key), list) and all(type(value) is int for value in record[key])
+                for key in ("residues", "mixedThirdResidues", "mixedQuarterResidues")), "Malformed funding residues")
     coverage = record.get("sectionCoverage")
     require(isinstance(coverage, dict) and all(isinstance(row, dict)
-            and type(row.get("funding arithmetic histories")) is int for row in coverage.values()),
+            and type(row.get("funding arithmetic histories")) is int
+            and type(row.get("mixed payout histories")) is int for row in coverage.values()),
             "Malformed funding arithmetic counters")
     expected_coverage = {f"test_quotient{i}()": {
-        "mask": f"0x{15 << (4 * i):064x}", "funding arithmetic histories": 3072} for i in range(64)}
+        "mask": f"0x{15 << (4 * i):064x}", "funding arithmetic histories": 3072,
+        "mixed payout histories": 12288} for i in range(64)}
     bytecodes = results.get("evm", {}).get("bytecodes")
     keys = {name + "." + kind for name in expected_artifacts for kind in ("bytecode", "deployedBytecode")}
     require(isinstance(bytecodes, dict) and keys <= set(bytecodes)
@@ -1497,7 +1507,10 @@ def check_funding_arithmetic_evidence(results):
     # Pin the accepted schema independently of the record producer and configurable inventories.
     expected = dict(kind="finite exhaustive EVM execution", status="passed",
                     quotientMin=0, quotientMax=65535, residues=[0, 1, 2], amountMin=0, amountMax=196607,
-                    histories=196608, historiesPerSection=3072, suite=matrix_suite,
+                    histories=196608, historiesPerSection=3072,
+                    mixedWholeMin=0, mixedWholeMax=65535, mixedThirdResidues=[0, 1, 2],
+                    mixedQuarterResidues=[0, 1, 2, 3], mixedHistories=786432, mixedHistoriesPerSection=12288,
+                    suite=matrix_suite,
                     sectionCoverage=expected_coverage,
                     sourceBindings={"proof/" + source: digest((KIT / "proof" / source).read_bytes())
                                     for source in expected_artifacts.values()},

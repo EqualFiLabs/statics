@@ -684,14 +684,15 @@ class Acceptance(unittest.TestCase):
 
     def funding_arithmetic_coverage(self):
         return {f"test_quotient{i}()": {
-            "mask": f"0x{15 << (4 * i):064x}", "funding arithmetic histories": 3072} for i in range(64)}
+            "mask": f"0x{15 << (4 * i):064x}", "funding arithmetic histories": 3072,
+            "mixed payout histories": 12288} for i in range(64)}
 
     def funding_arithmetic_log(self):
         log = passing_forge_log(replay.FUNDING_ARITHMETIC_MATRIX)
         for name, row in self.funding_arithmetic_coverage().items():
             line = f"[PASS] {name} (gas: 100)"
             log = log.replace(line, line + f"\nLogs:\n  matrix coverage: {row['mask']}\n"
-                              "  funding arithmetic histories: 3072")
+                              "  funding arithmetic histories: 3072\n  mixed payout histories: 12288")
         return log
 
     def test_funding_arithmetic_matrix_requires_all_masks_and_history_counts(self):
@@ -708,6 +709,11 @@ class Acceptance(unittest.TestCase):
                 ("  funding arithmetic histories: 3072", "  funding arithmetic histories: 3071"),
                 ("  funding arithmetic histories: 3072", "  funding arithmetic histories: 3072\n"
                  "  funding arithmetic histories: 3072"),
+                ("  mixed payout histories: 12288", ""),
+                ("  mixed payout histories: 12288", "  mixed payout histories: 12287"),
+                ("  mixed payout histories: 12288", "  mixed payout histories: 12288\n"
+                 "  mixed payout histories: 12288"),
+                ("  mixed payout histories: 12288", "  mixed payout histories: 12288.0"),
             ):
                 with self.subTest(new=new), patch.object(replay, "run", return_value=log.replace(old, new, 1)):
                     with self.assertRaises(RuntimeError):
@@ -720,6 +726,12 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(record["kind"], "finite exhaustive EVM execution")
         self.assertEqual(len(record["dependencies"]), 70)
         self.assertEqual(len(record["consumers"]), 3)
+        self.assertEqual(record["mixedWholeMin"], 0)
+        self.assertEqual(record["mixedWholeMax"], 65535)
+        self.assertEqual(record["mixedThirdResidues"], [0, 1, 2])
+        self.assertEqual(record["mixedQuarterResidues"], [0, 1, 2, 3])
+        self.assertEqual(record["mixedHistories"], 786432)
+        self.assertEqual(record["mixedHistoriesPerSection"], 12288)
         self.assertNotIn("FundingArithmeticFV", replay.SYMBOLIC)
         self.assertEqual(sum(map(len, replay.PRODUCTION_SYMBOLIC.values())), 7)
         self.assertEqual(len(replay.DIAGNOSTIC_REQUIREMENTS), 15)
@@ -727,6 +739,9 @@ class Acceptance(unittest.TestCase):
             "status": "unknown", "kind": "SMT proof", "quotientMin": False, "quotientMax": 65534,
             "residues": [0, 1], "amountMin": 1, "amountMax": 196606,
             "histories": 196608.0, "historiesPerSection": 3071, "suite": "unrelated",
+            "mixedWholeMin": False, "mixedWholeMax": 65534,
+            "mixedThirdResidues": [False, 1, 2], "mixedQuarterResidues": [0, 1, 2],
+            "mixedHistories": 786432.0, "mixedHistoriesPerSection": 12287,
         }
         for key, value in changes.items():
             altered = copy.deepcopy(result)
@@ -765,7 +780,10 @@ class Acceptance(unittest.TestCase):
         coverage = result["evm"]["fundingArithmeticEvidence"]["sectionCoverage"]
         for name in coverage:
             for change in (None, coverage[name] | {"funding arithmetic histories": 3071},
-                           coverage[name] | {"funding arithmetic histories": 3072.0}):
+                           coverage[name] | {"funding arithmetic histories": 3072.0},
+                           coverage[name] | {"mixed payout histories": 12287},
+                           coverage[name] | {"mixed payout histories": 12288.0},
+                           {key: value for key, value in coverage[name].items() if key != "mixed payout histories"}):
                 altered = copy.deepcopy(result)
                 sections = altered["evm"]["fundingArithmeticEvidence"]["sectionCoverage"]
                 if change is None:
@@ -783,6 +801,9 @@ class Acceptance(unittest.TestCase):
         stale_artifacts = record["artifactBindings"] | {artifact_key: "0" * 64}
         for changed in (
             record | {"quotientMax": 65534}, record | {"kind": "SMT proof"},
+            record | {"mixedWholeMax": 65534}, record | {"mixedThirdResidues": [0, 1]},
+            record | {"mixedQuarterResidues": [0, 1, 2]}, record | {"mixedHistories": 786431},
+            record | {"mixedHistoriesPerSection": 12287},
             record | {"dependencies": record["dependencies"][1:]},
             record | {"consumers": record["consumers"][:-1]},
             record | {"sourceBindings": stale_sources}, record | {"artifactBindings": stale_artifacts},
@@ -806,6 +827,11 @@ class Acceptance(unittest.TestCase):
                             ("FUNDING_ARITHMETIC_WITNESSES", smaller_witnesses),
                             ("FUNDING_ARITHMETIC_CONSUMERS", smaller_consumers),
                             ("FUNDING_ARITHMETIC_COUNTS", {"funding arithmetic histories": 3071}),
+                            ("FUNDING_ARITHMETIC_COUNTS", {"funding arithmetic histories": 3072}),
+                            ("FUNDING_ARITHMETIC_COUNTS", {"funding arithmetic histories": 3072,
+                                                           "mixed payout histories": 12287}),
+                            ("FUNDING_ARITHMETIC_COUNTS", {"funding arithmetic histories": 3072,
+                                                           "mixed payout histories": 12288.0}),
                             ("MATRICES", replay.MATRICES | {"FundingArithmeticMatrixFV": ("test_quotient", 128, 4)})):
             with patch.object(replay, name, value):
                 altered = self.refinement_results()
@@ -827,6 +853,39 @@ class Acceptance(unittest.TestCase):
             with patch.object(replay, "refinement_references", return_value=references):
                 with self.subTest(reference=reference), self.assertRaises(RuntimeError):
                     replay.check_production_refinements(result)
+
+    def test_mixed_payout_evidence_requires_every_domain_field_with_exact_types(self):
+        result = self.refinement_results()
+        fields = ("mixedWholeMin", "mixedWholeMax", "mixedThirdResidues", "mixedQuarterResidues",
+                  "mixedHistories", "mixedHistoriesPerSection")
+        for field in fields:
+            altered = copy.deepcopy(result)
+            altered["evm"]["fundingArithmeticEvidence"].pop(field)
+            with self.subTest(field=field, mutation="missing"), self.assertRaises(RuntimeError):
+                replay.check_production_refinements(altered)
+        for field, value in (
+            ("mixedWholeMin", False), ("mixedWholeMax", 65535.0),
+            ("mixedThirdResidues", [False, 1, 2]), ("mixedQuarterResidues", [0, True, 2, 3]),
+            ("mixedThirdResidues", [0, 1, 2.0]), ("mixedQuarterResidues", [0, 1, 2, 3.0]),
+            ("mixedHistories", 786432.0), ("mixedHistoriesPerSection", 12288.0),
+        ):
+            altered = copy.deepcopy(result)
+            altered["evm"]["fundingArithmeticEvidence"][field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(RuntimeError):
+                replay.check_production_refinements(altered)
+
+    def test_mixed_payout_domain_cannot_shrink_with_producer_counters_and_record(self):
+        result = self.refinement_results()
+        changed = copy.deepcopy(result["evm"]["fundingArithmeticEvidence"])
+        changed.update(mixedWholeMax=32767, mixedHistories=393216, mixedHistoriesPerSection=6144)
+        for row in changed["sectionCoverage"].values():
+            row["mixed payout histories"] = 6144
+        result["evm"]["fundingArithmeticEvidence"] = changed
+        with patch.object(replay, "FUNDING_ARITHMETIC_COUNTS", {
+            "funding arithmetic histories": 3072, "mixed payout histories": 6144,
+        }), patch.object(replay, "funding_arithmetic_evidence", return_value=changed):
+            with self.assertRaises(RuntimeError):
+                replay.check_production_refinements(result)
 
     def claim_partition_suites(self):
         log = passing_forge_log(replay.PRODUCTION_WITNESSES)

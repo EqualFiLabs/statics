@@ -124,7 +124,7 @@ tests before either stage to check that replay rejects missing evidence.
 | Foundry credit and backing suite | Five concrete witnesses for the bounded credit checks and two Diamond flows for the close orders with healthy and impaired redemption. |
 | Foundry reward history suite | Fourteen concrete witnesses for the bounded accrual, claim and isolation checks and eight composed Diamond flow tests. |
 | Foundry fee settlement and conversion custody suite | Nine named witnesses for the bounded checks, eight composed Diamond and PoolManager flows and six named router regressions. |
-| Foundry production refinement suite | Thirteen accounting endpoint witnesses, including a 25-history claim partition census, six arithmetic endpoint witnesses, four router transition witnesses, two router rejection tests and two composed Diamond histories. It also requires 128 capacity matrix sections covering 131,072 complete production-ledger histories, and 64 arithmetic sections covering all 196,608 quotient/residue pairs in the shared lemma domain. |
+| Foundry production refinement suite | Thirteen accounting endpoint witnesses, including a 25-history claim partition census, six arithmetic endpoint witnesses, four router transition witnesses, two router rejection tests and two composed Diamond histories. It also requires 128 capacity matrix sections covering 131,072 complete production-ledger histories, and 64 arithmetic sections covering all 196,608 funding quotient/residue pairs and 786,432 mixed payout cases in the two arithmetic domains. |
 
 - Solidity uses Cancun, 200 optimizer runs and IPFS metadata with CBOR.
   Statics uses solc 0.8.33. Dependency compilation follows the repository's
@@ -414,20 +414,40 @@ result. Every existing production-output assertion remains in the consumer.
 Payout projections assert the matching funding quotient and permit weights
 one and two at zero offset, or weight one at a one-unit offset. The matrix
 validates all three projections in each arithmetic history.
+The denominator-change consumer additionally uses the separate pure
+`mixedPayoutHolds` predicate for an index of the exact form
+`RAY * whole + (RAY / 3) * thirdResidue + (RAY / 4) * quarterResidue`.
+The whole coefficient is a uint16, the third residue ranges from zero through
+two, and the quarter residue ranges from zero through three. The fractional
+terms can carry into another whole unit. The predicate checks
+the index reconstruction and payout arithmetic for weights three and one.
+Its consumer must establish those input bounds and the matching index
+expression before assuming the arithmetic fact. Production ledger indices,
+stored entitlement and actual payouts remain checked outputs.
 Complete concrete endpoint histories leave summary mode disabled and execute
 the original arithmetic assertions directly.
 
 `FundingArithmeticMatrixFV` establishes the summary by finite exhaustive EVM
 execution. Its 64 sections cover all 65,536 uint16 quotients and residues
 zero, one and two, giving 196,608 distinct amounts from zero through 196,607.
-Each section executes 3,072 assumption-free histories, checks every inner
-quotient and residue bit, and emits its exact section mask and count. The
-consumer's largest funding sum is 131,070 and lies inside this domain.
-The full refinement gate requires every section, source and artifact binding,
-and the dependency links from all three consumers. A missing or changed
+Each section executes 3,072 assumption-free funding histories and retains its
+complete quotient and residue census. Every funding history also executes
+all four quarter residues, asserting their unique-case mask of fifteen and
+returning the observed count. The matrix accumulates those returned counts
+into 12,288 mixed payout cases per section. The complete mixed domain has
+65,536 whole parts, three third residues and four quarter residues, giving
+786,432 cases. Each of the 64 sections emits its exact section mask and both
+history counts. The consumer's largest funding sum is 131,070 and lies
+inside the funding domain.
+The full refinement gate independently pins both complete domains, each
+section's observed counters, source and artifact bindings, and the dependency
+links from all three consumers. A missing or changed
 component prevents full verification credit. These arithmetic lemmas are
 finite exhaustive results, not SMT proofs. A standalone symbolic consumer
 result remains conditional until the complete arithmetic evidence is accepted.
+The mixed predicate covers only the stated bounded index shapes and two
+weights. It does not establish the predicate for arbitrary uint256 indices
+or arbitrary production histories.
 
 `RouterSettlementFV` calls the production conversion hook through its actual
 external callback. The production conversion, redemption and settlement
