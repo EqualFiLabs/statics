@@ -410,7 +410,7 @@ contract ProductionAccountingFV is Test {
         (parts.thirdWhole, parts.thirdResidue) = _assertThirdParts(first);
         parts.quarterWhole = _smallAmount(second / 4);
         parts.quarterResidue = _smallAmount(second % 4);
-        parts.whole = parts.thirdWhole + parts.quarterWhole;
+        parts.whole = _smallAmount(parts.thirdWhole + parts.quarterWhole);
         uint256 flags = 1;
         flags &= _bit(parts.thirdWhole <= type(uint16).max);
         flags &= _bit(parts.quarterWhole <= type(uint16).max);
