@@ -418,7 +418,11 @@ contract ProductionAccountingFV is Test {
     function _assertIndexCapacityCutpoints(uint256 headroom) private pure {
         uint256 index = INDEX_BASE_INDEX - _narrowProduct(RAY, headroom);
         uint256 capacity = _smallAmount(INDEX_BASE_CAPACITY + _narrowProduct(4, headroom));
-        _assertArithmeticCutpoint(_headroomTopUp(3, headroom), 3);
+        uint256 topUp = _headroomTopUp(3, headroom);
+        uint256 scaledTopUp = _narrowProduct(RAY, topUp);
+        assert(scaledTopUp / 3 == _narrowProduct(RAY, _headroomUnits(headroom)));
+        assert(scaledTopUp % 3 == 0);
+        _assertArithmeticCutpoint(topUp, 3);
         _assertArithmeticCutpoint(capacity - 1, 4);
         _assertArithmeticCutpoint(capacity, 4);
         _assertArithmeticCutpoint(capacity + 1, 4);
@@ -432,6 +436,12 @@ contract ProductionAccountingFV is Test {
         uint256 index = AMOUNT_BASE_INDEX - headroom;
         uint256 capacity = _smallAmount(_narrowProduct(2, headroom) + 3);
         uint256 topUp = _headroomTopUp(2, headroom);
+        uint256 scaledTopUp = _narrowProduct(RAY, topUp);
+        assert(scaledTopUp / (2 * RAY) == _headroomUnits(headroom));
+        assert(scaledTopUp % (2 * RAY) == 0);
+        assert(scaledTopUp / RAY == topUp && scaledTopUp % RAY == 0);
+        assert(_narrowProduct(2 * RAY, _headroomUnits(headroom)) == scaledTopUp);
+        _assertPayoutCutpoint(2 * RAY, _headroomUnits(headroom));
         _assertArithmeticCutpoint(topUp, 2 * RAY);
         _assertArithmeticCutpoint(topUp, RAY);
         _assertArithmeticCutpoint(capacity - 1, 4 * RAY);
@@ -497,9 +507,13 @@ contract ProductionAccountingFV is Test {
     }
 
     function _headroomTopUp(uint256 factor, uint256 headroom) private pure returns (uint256) {
+        return _smallAmount(_narrowProduct(factor, _headroomUnits(headroom)));
+    }
+
+    function _headroomUnits(uint256 headroom) private pure returns (uint256) {
         uint256 units = MAX_HEADROOM - headroom;
         assert(units <= type(uint16).max);
-        return _smallAmount(_narrowProduct(factor, uint16(units)));
+        return uint16(units);
     }
 
     function _smallAmount(uint256 amount) private pure returns (uint256) {

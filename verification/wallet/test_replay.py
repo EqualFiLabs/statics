@@ -722,6 +722,39 @@ class Acceptance(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 replay.check_production_refinements(self.refinement_results())
 
+    def test_symbolic_profiles_preserve_solver_and_execution_bounds(self):
+        profiles = (
+            ("ProductionAccountingFV", "solidity", "1s", "300s", 1800,
+             ["--solver-command", "cvc5 --lang=smt2 --produce-models --solve-bv-as-int=sum"]),
+            ("RouterSettlementFV", "generic", "5s", "120s", 900,
+             ["--solver-command", "cvc5 --lang=smt2 --produce-models"]),
+            ("MathFV", "generic", "5s", "30s", 500, ["--solver", "z3"]),
+        )
+        for contract, storage, branch, assertion, deadline, solver in profiles:
+            signature = next(iter(replay.SYMBOLIC[contract]))
+            count = replay.SYMBOLIC[contract][signature]
+            observed = []
+
+            def report_runner(directory, label, args, env, timeout):
+                observed.append((args, timeout))
+                row = dict(name=signature, exitcode=0, num_models=0, num_bounded_loops=0,
+                           num_paths=[count, count, 0])
+                suite = f".tooling/proof/{contract}.t.sol:{contract}"
+                (directory / (label + ".json")).write_text(
+                    json.dumps(dict(exitcode=0, test_results={suite: [row]})))
+                return "proof log"
+
+            with self.subTest(contract=contract), tempfile.TemporaryDirectory() as tmp:
+                with patch.object(replay, "run", report_runner):
+                    replay.run_symbolic_contract(Path(tmp), contract, {signature: count}, {})
+                self.assertEqual(len(observed), 1)
+                args, timeout = observed[0]
+                self.assertEqual(timeout, deadline)
+                for option, value in (("--storage-layout", storage), ("--solver-timeout-branching", branch),
+                                      ("--solver-timeout-assertion", assertion), ("--loop", "32")):
+                    self.assertEqual(args[args.index(option) + 1], value)
+                self.assertEqual(args[args.index(solver[0]):args.index(solver[0]) + 2], solver)
+
     def test_production_reports_require_every_independent_check(self):
         contract = "ProductionAccountingFV"
         expected = replay.PRODUCTION_SYMBOLIC[contract]
