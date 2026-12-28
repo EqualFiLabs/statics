@@ -217,6 +217,7 @@ contract ProductionAccountingFV is Test {
         (uint256 residueCarry,) = _assertThirdParts(_smallAmount(firstResidue + secondResidue));
         uint256 delta = indices.neighbor + residueCarry;
         indices.current = indices.first + delta;
+        _assertClaimTotalBridge(input, firstResidue, secondResidue, residueCarry);
         assert(indices.current == _narrowProduct(RAY, first + second) / 3);
         assert(delta / RAY == _smallAmount(second) / 3);
         assert(delta % RAY == _narrowProduct(RAY / 3, secondResidue) + residueCarry);
@@ -229,6 +230,24 @@ contract ProductionAccountingFV is Test {
         }
         _assertPayoutCutpoint(1, delta);
         if (input.numeric) _assertPayoutCutpoint(2, indices.current);
+    }
+
+    function _assertClaimTotalBridge(
+        ClaimInputs memory input,
+        uint256 firstResidue,
+        uint256 secondResidue,
+        uint256 residueCarry
+    ) private pure {
+        uint256 total = input.first + input.second;
+        assert(total <= type(uint32).max);
+        uint256 normalizedTotal = uint32(total);
+        assert(normalizedTotal == total);
+        uint256 flags = 1;
+        flags &= _bit(total / 3 == input.first / 3 + input.second / 3 + residueCarry);
+        flags &= _bit(total % 3 == (firstResidue + secondResidue) % 3);
+        assert(flags == 1);
+        // Match the original wide expression to the normalized operand covered by the funding facts.
+        assert(_narrowProduct(RAY, input.first + input.second) == _narrowProduct(RAY, normalizedTotal));
     }
 
     function _assertThirdIndex(uint256 amount, uint256 knownResidue) private pure returns (uint256 index) {
