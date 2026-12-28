@@ -1565,7 +1565,14 @@ def check_production_refinements(results):
     for row in capacity.values():
         require(isinstance(row, dict) and all(type(row.get(key)) is int
                 for key in ("headroomMin", "headroomMax", "histories")), "Malformed capacity domain")
-    require(capacity == capacity_evidence(), "Incomplete capacity dispositions")
+    # Pin the accepted domain independently of the producer and configurable inventory.
+    expected_capacity_evidence = {
+        check: dict(kind="finite exhaustive production execution", originalQuery="uncredited",
+                    headroomMin=0, headroomMax=65535, histories=65536,
+                    suite=f".tooling/proof/CapacityMatrixFV.t.sol:{contract}")
+        for check, contract in expected_capacity.items()
+    }
+    require(capacity == expected_capacity_evidence, "Incomplete capacity dispositions")
     funding_references = check_funding_arithmetic_evidence(results)
     references = refinement_references()
     check_inventory(list(references), properties, "Production properties")

@@ -1273,6 +1273,20 @@ class Acceptance(unittest.TestCase):
                 with self.subTest(signature=signature, change=change), self.assertRaises(RuntimeError):
                     replay.check_production_refinements(result)
 
+    def test_capacity_domain_cannot_drift_with_producer_and_record(self):
+        accepted = replay.capacity_evidence()
+        for signature, row in accepted.items():
+            for fields in ({"headroomMax": 65536}, {"headroomMax": 32767, "histories": 32768},
+                           {"headroomMin": 1, "histories": 65535}, {"histories": 65537},
+                           {"originalQuery": "proved"}):
+                changed = copy.deepcopy(accepted)
+                changed[signature] = row | fields
+                with patch.object(replay, "capacity_evidence", return_value=changed):
+                    result = self.refinement_results()
+                    self.assertEqual(result["evm"]["capacityEvidence"], changed)
+                    with self.subTest(signature=signature, change=fields), self.assertRaises(RuntimeError):
+                        replay.check_production_refinements(result)
+
     def test_capacity_definitions_cannot_shrink_with_results(self):
         for contract in ("IndexCapacityMatrixFV", "IndexedAmountCapacityMatrixFV"):
             suite = f".tooling/proof/CapacityMatrixFV.t.sol:{contract}"

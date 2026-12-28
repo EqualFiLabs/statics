@@ -421,11 +421,14 @@ The whole coefficient is a uint16, the third residue ranges from zero through
 two, and the quarter residue ranges from zero through three. The fractional
 terms can carry into another whole unit. The predicate checks
 the index reconstruction and payout arithmetic for weights three and one.
+Throughout this grid, the index and its product by three are below 2^108,
+so they fit within uint128.
 Its consumer must establish those input bounds and the matching index
 expression before assuming the arithmetic fact. Production ledger indices,
 stored entitlement and actual payouts remain checked outputs.
-Complete concrete endpoint histories leave summary mode disabled and execute
-the original arithmetic assertions directly.
+Complete concrete endpoint histories leave summary mode disabled and assert
+the shared pure predicates directly, without assuming those predicates. Their
+production state and payout assertions remain enabled.
 
 `FundingArithmeticMatrixFV` establishes the summary by finite exhaustive EVM
 execution. Its 64 sections cover all 65,536 uint16 quotients and residues
