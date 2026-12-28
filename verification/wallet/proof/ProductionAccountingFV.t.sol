@@ -169,6 +169,8 @@ contract ProductionAccountingFV is Test {
         _assertArithmeticCutpoint(first, 3);
         _assertArithmeticCutpoint(second, 4);
         _assertOrdinaryCapacityCutpoint(_narrowProduct(RAY, first) / 3, 4);
+        uint256 secondIndex = _narrowProduct(RAY, second) / 4;
+        _assertFloor(second / 4, secondIndex, RAY);
         token.mint(ALICE, 3);
         vm.warp(124 hours);
         ledger.accrueReserved(ASSET, first);
@@ -180,7 +182,7 @@ contract ProductionAccountingFV is Test {
 
         ledger.accrueReserved(ASSET, second);
         // The denominator change discards the old sub-unit index remainder.
-        uint256 index = firstIndex + _narrowProduct(RAY / 4, second);
+        uint256 index = firstIndex + secondIndex;
         _assertBook(ASSET, index, 0, first + second);
         (uint256 currentIndex,,,) = ledger.rewardIndexState(ASSET);
         // Prove limb and remainder bounds for the pending-share payout deltas.
