@@ -183,10 +183,9 @@ contract ProductionAccountingFV is Test {
         uint256 index = firstIndex + _narrowProduct(RAY / 4, second);
         _assertBook(ASSET, index, 0, first + second);
         (uint256 currentIndex,,,) = ledger.rewardIndexState(ASSET);
-        // Prove strict MULMOD bounds before production payout normalization.
-        // These assertions cover the same pending-share deltas used by each wallet.
-        assert(mulmod(3, currentIndex, RAY) < RAY);
-        assert(mulmod(1, currentIndex - firstIndex, RAY) < RAY);
+        // Prove limb and remainder bounds for the pending-share payout deltas.
+        _assertPayoutCutpoint(3, currentIndex);
+        _assertPayoutCutpoint(1, currentIndex - firstIndex);
         uint256 alice = ledger.earned(ALICE, ASSET);
         uint256 bob = ledger.earned(BOB, ASSET);
         _assertFloor(alice, _narrowProduct(3, index), RAY);
@@ -474,6 +473,13 @@ contract ProductionAccountingFV is Test {
         assert(denominator > 0);
         assert(quotient < MAX / denominator);
         assert(quotient == numerator / denominator);
+    }
+
+    function _assertPayoutCutpoint(uint256 shares, uint256 delta) private pure {
+        uint256 product = _narrowProduct(shares, delta);
+        (uint256 high, uint256 low) = Math.mul512(shares, delta);
+        assert(high == 0 && low == product);
+        assert(mulmod(shares, delta, RAY) < RAY);
     }
 
     function _narrowProduct(uint256 left, uint256 right) private pure returns (uint256) {
