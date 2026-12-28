@@ -364,7 +364,9 @@ Each family has 64 required sections. Every section enumerates four high bytes
 and all 256 low bytes from a restored fixture, explicitly resets time, and
 checks a complete inner census before emitting its disjoint section mask.
 The full gate requires all 128 qualified sections, their exact masks and the
-four capacity dispositions. The four original capacity SMT queries remain
+four capacity dispositions. Each 1,024-history section uses a scoped Forge test
+gas budget of 4,294,967,296; other test commands retain their existing budgets.
+The four original capacity SMT queries remain
 available through `--only capacity` and always stay uncredited by the full gate.
 These histories retain the fixed weights, times, assets and receipt premises
 of the fixture. They do not quantify over arbitrary reachable ledger states.

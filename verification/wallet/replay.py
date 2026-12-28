@@ -1486,6 +1486,19 @@ def run_symbolic_contract(directory, contract, expected, env, diagnostic=False):
         (directory / (contract + ".json")).write_text(json.dumps(combined, indent=2))
     return combined, log
 
+def run_capacity_matrix(directory, tests, env):
+    # Each section aggregates 1,024 independent histories. Its test budget is
+    # separate from the gas limits of individual deployed protocol operations.
+    log = run(directory, "capacity-matrix", tests + [
+        "--match-contract", "^(IndexCapacityMatrixFV|IndexedAmountCapacityMatrixFV)$",
+        "--match-test", r"^test_headroom[0-9]+(?:\(|$)", "--gas-limit", "4294967296",
+    ], env)
+    check_forge_inventory(log, CAPACITY_MATRIX)
+    for contract in ("IndexCapacityMatrixFV", "IndexedAmountCapacityMatrixFV"):
+        check_forge_sections(log, contract)
+    return log
+
+
 def evm(out, env, only):
     check_reward_transition_witnesses(REWARD_TRANSITIONS | SETTLEMENT_TRANSITIONS,
                                       REWARD_SYMBOLIC | SETTLEMENT_SYMBOLIC)
@@ -1517,11 +1530,7 @@ def evm(out, env, only):
     matrix = run(d, "matrix", tests + ["--match-contract", "^MatrixFV$", "--match-test", "^test_pair"], concrete)
     check_forge_inventory(matrix, CUSTODY_MATRIX)
     check_forge_sections(matrix, "MatrixFV")
-    capacity = run(d, "capacity-matrix", tests + ["--match-contract", "^(IndexCapacityMatrixFV|IndexedAmountCapacityMatrixFV)$",
-                                                "--match-test", r"^test_headroom[0-9]+(?:\(|$)"], concrete)
-    check_forge_inventory(capacity, CAPACITY_MATRIX)
-    for contract in ("IndexCapacityMatrixFV", "IndexedAmountCapacityMatrixFV"):
-        check_forge_sections(capacity, contract)
+    run_capacity_matrix(d, tests, concrete)
     selection = CAPACITY_DIAGNOSTICS if only == "capacity" else DIAGNOSTIC_SYMBOLIC.get(only, SYMBOLIC)
     results, rows = {}, {}
     for contract, expected in selection.items():

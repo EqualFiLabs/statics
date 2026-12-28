@@ -764,6 +764,21 @@ class Acceptance(unittest.TestCase):
                     self.assertEqual(args[args.index(option) + 1], value)
                 self.assertEqual(args[args.index(solver[0]):args.index(solver[0]) + 2], solver)
 
+    def test_capacity_run_requires_census_after_successful_execution(self):
+        bare = passing_forge_log(replay.CAPACITY_MATRIX)
+        complete = bare
+        for name, mask in replay.matrix_sections("IndexCapacityMatrixFV").items():
+            line = f"[PASS] {name} (gas: 100)"
+            complete = complete.replace(line, line + f"\nLogs:\n  matrix coverage: 0x{mask:064x}")
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            with patch.object(replay, "run", return_value=complete) as executed:
+                self.assertEqual(replay.run_capacity_matrix(directory, ["forge", "test"], {}), complete)
+            command = executed.call_args.args[2]
+            self.assertEqual(command[command.index("--gas-limit") + 1], "4294967296")
+            with patch.object(replay, "run", return_value=bare), self.assertRaises(RuntimeError):
+                replay.run_capacity_matrix(directory, ["forge", "test"], {})
+
     def test_capacity_exhaustion_requires_complete_dispositions(self):
         accepted = replay.capacity_evidence()
         self.assertEqual(set(accepted), set(replay.CAPACITY_DIAGNOSTICS["ProductionAccountingFV"]))
