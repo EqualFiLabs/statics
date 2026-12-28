@@ -452,7 +452,7 @@ errors and incomplete model responses cannot win. Completed conflicting response
 closed. The accounting profile uses four query threads, so at most eight solver
 workers share the enclosing job's memory budget. Saved queries, strategy
 responses and termination records stay in the private output's
-`accounting-solvers` directory. Its limits remain one-second branch pruning,
+`accounting-solvers` directory. It uses one-millisecond branch pruning,
 300 seconds per assertion and 3,600 seconds per independent invocation. Router checks retain generic storage,
 five-second branch pruning, 120 seconds per assertion and 900 seconds per
 invocation. Other symbolic checks retain Z3 and their existing bounds. Both

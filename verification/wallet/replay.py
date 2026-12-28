@@ -1506,7 +1506,7 @@ def run_symbolic_contract(directory, contract, expected, env, diagnostic=False):
         log = run(directory, label, ["halmos", "--root", directory, "--contract", contract, "--match-test", pattern,
                                    "--storage-layout", "solidity" if accounting else "generic",
                                    "--loop", "32", *solver,
-                                   "--solver-threads", "4" if accounting else "2", "--solver-timeout-branching", "1s" if accounting else "5s",
+                                   "--solver-threads", "4" if accounting else "2", "--solver-timeout-branching", "1ms" if accounting else "5s",
                                    "--solver-timeout-assertion", "300s" if accounting else "120s" if production else "30s",
                                    "--solver-max-memory", "2048", "--forge-build-out", "out",
                                    "--json-output", path], env, 3600 if accounting else 900 if production else 500)
