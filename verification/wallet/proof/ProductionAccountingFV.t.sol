@@ -365,15 +365,14 @@ contract ProductionAccountingFV is Test {
         uint256 secondIndex = _narrowProduct(RAY, second) / 4;
         _assertFloor(second / 4, secondIndex, RAY);
         _assertArithmeticCutpoint(first, 3);
-        {
-            uint256 referenceIndex = _narrowProduct(RAY, first) / 3;
-            _assumeFundingCapacity(first, referenceIndex, 4);
-            _assertOrdinaryCapacityCutpoint(referenceIndex, 4);
-        }
+        uint256 referenceIndex = _assertThirdIndex(first, parts.thirdResidue);
+        _assumeFundingCapacity(first, referenceIndex, 4);
+        _assertOrdinaryCapacityCutpoint(referenceIndex, 4);
         token.mint(ALICE, 3);
         vm.warp(124 hours);
         ledger.accrueReserved(ASSET, first);
         uint256 firstIndex = _assertThreeShareBook(first);
+        assert(firstIndex == referenceIndex);
         _assumeFundingCapacity(first, firstIndex, 4);
         token.mint(BOB, 1);
         assert(ledger.effectiveEligibleShares() == 3);
@@ -420,6 +419,13 @@ contract ProductionAccountingFV is Test {
         flags &= _bit(_narrowProduct(4, parts.quarterWhole) + parts.quarterResidue == second);
         flags &= _bit(parts.whole <= type(uint16).max);
         assert(flags == 1);
+        uint256[3] memory grid;
+        grid[0] = _narrowProduct(RAY, parts.thirdWhole) + _narrowProduct(RAY / 3, parts.thirdResidue);
+        grid[1] = _narrowProduct(RAY, parts.quarterWhole) + _narrowProduct(RAY / 4, parts.quarterResidue);
+        grid[2] = _narrowProduct(RAY, parts.whole) + _narrowProduct(RAY / 3, parts.thirdResidue)
+            + _narrowProduct(RAY / 4, parts.quarterResidue);
+        assert(grid[0] + grid[1] == grid[2]);
+        assert(grid[1] == _narrowProduct(RAY / 4, second));
     }
 
     function check_IndexCapacityFrontier(uint16 headroom) public {
