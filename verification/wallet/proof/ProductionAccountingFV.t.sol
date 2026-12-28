@@ -420,7 +420,7 @@ contract ProductionAccountingFV is Test {
         ref = ClaimReference(first + second, alice, bob);
     }
 
-    function _assertMixedParts(uint256 first, uint256 second) private pure returns (MixedParts memory parts) {
+    function _assertMixedParts(uint256 first, uint256 second) private view returns (MixedParts memory parts) {
         first = _smallAmount(first);
         second = _smallAmount(second);
         (parts.thirdWhole, parts.thirdResidue) = _assertThirdParts(first);
@@ -435,25 +435,41 @@ contract ProductionAccountingFV is Test {
         flags &= _bit(_narrowProduct(4, parts.quarterWhole) + parts.quarterResidue == second);
         flags &= _bit(parts.whole <= type(uint16).max);
         assert(flags == 1);
-        uint128 thirdWhole = uint128(parts.thirdWhole);
-        uint128 quarterWhole = uint128(parts.quarterWhole);
-        uint128 thirdResidue = uint128(parts.thirdResidue);
-        uint128 quarterResidue = uint128(parts.quarterResidue);
-        uint128 whole = thirdWhole + quarterWhole;
-        assert(uint256(whole) == parts.whole);
         uint128[3] memory grid;
-        grid[0] = FundingArithmeticFacts.mixedGrid128(thirdWhole, thirdResidue, 0);
-        grid[1] = FundingArithmeticFacts.mixedGrid128(quarterWhole, 0, quarterResidue);
-        grid[2] = FundingArithmeticFacts.mixedGrid128(whole, thirdResidue, quarterResidue);
+        {
+            uint128 thirdWhole = uint128(parts.thirdWhole);
+            uint128 quarterWhole = uint128(parts.quarterWhole);
+            uint128 thirdResidue = uint128(parts.thirdResidue);
+            uint128 quarterResidue = uint128(parts.quarterResidue);
+            uint128 whole = thirdWhole + quarterWhole;
+            assert(uint256(whole) == parts.whole);
+            grid[0] = FundingArithmeticFacts.mixedGrid128(thirdWhole, thirdResidue, 0);
+            grid[1] = FundingArithmeticFacts.mixedGrid128(quarterWhole, 0, quarterResidue);
+            grid[2] = FundingArithmeticFacts.mixedGrid128(whole, thirdResidue, quarterResidue);
+        }
         uint128 additiveGrid = grid[0] + grid[1];
         assert(additiveGrid == grid[2]);
         assert(uint256(grid[0]) + uint256(grid[1]) == uint256(grid[2]));
-        unchecked {
-            // The guarded grid and its triple fit below 2**108.
-            uint128 weighted = uint128(3) * grid[2];
-            uint128 distributed = uint128(3) * grid[0] + uint128(3) * grid[1];
+        _assumeMixedPayout(parts.thirdWhole, parts.thirdResidue, 0, uint256(grid[0]));
+        _assumeMixedPayout(parts.quarterWhole, 0, parts.quarterResidue, uint256(grid[1]));
+        {
+            uint128 t0;
+            uint128 t1;
+            uint128 weighted;
+            unchecked {
+                // The guarded grid and its triple fit below 2**108.
+                t0 = uint128(3) * grid[0];
+                t1 = uint128(3) * grid[1];
+                weighted = uint128(3) * grid[2];
+                assert(uint256(t0) == 3 * uint256(grid[0]));
+                assert(uint256(t1) == 3 * uint256(grid[1]));
+            }
+            uint128 distributed = t0 + t1;
             assert(weighted == distributed);
-            assert(uint256(weighted) == 3 * uint256(grid[0]) + 3 * uint256(grid[1]));
+            assert(uint256(weighted) == uint256(t0) + uint256(t1));
+            unchecked {
+                assert(uint256(weighted) == 3 * uint256(grid[0]) + 3 * uint256(grid[1]));
+            }
         }
         assert(uint256(grid[1]) == _narrowProduct(RAY / 4, second));
     }
