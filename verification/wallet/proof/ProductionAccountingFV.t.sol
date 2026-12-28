@@ -488,9 +488,20 @@ contract ProductionAccountingFV is Test {
     function _assertOrdinaryCapacityCutpoint(uint256 index, uint256 supply) private pure {
         assert(index <= type(uint128).max);
         assert(supply >= 1 && supply <= 4);
+        uint256 product = _narrowProduct(supply, index);
+        uint256 rawProduct;
+        unchecked {
+            // The asserted operand bounds prove the original product fits uint256.
+            rawProduct = supply * index;
+        }
+        assert(rawProduct == product);
         (uint256 high, uint256 low) = Math.mul512(MAX - index, supply);
         // Expanding the product yields high word supply-1 and this representable low word.
-        assert(high == supply - 1 && low == MAX - (supply - 1) - _narrowProduct(supply, index));
+        assert(high == supply - 1 && low == MAX - (supply - 1) - product);
+        assert(low == MAX - (supply - 1) - rawProduct);
+        (uint256 carry, uint256 limit) = Math.add512(low, supply - 1);
+        assert(carry == 0 && limit == MAX - rawProduct);
+        assert(high + carry == supply - 1);
     }
 
     function _assertArithmeticCutpoint(uint256 amount, uint256 denominator) private pure {
