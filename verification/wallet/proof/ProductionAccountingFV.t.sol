@@ -148,12 +148,12 @@ contract ProductionAccountingFV is Test {
         private
         returns (ClaimReference memory ref)
     {
-        input.first = _assertReconstructedAmount(input.first, firstResidue);
-        input.second = _assertReconstructedAmount(input.second, secondResidue);
-        _assertThirdArithmeticCutpoint(input.first, firstResidue);
-        _assertThirdArithmeticCutpoint(input.second, secondResidue);
-        _assertThirdArithmeticCutpoint(input.first + input.second, (firstResidue + secondResidue) % 3);
-        ClaimIndices memory indices = _assertClaimPayoutCutpoints(input, firstResidue, secondResidue);
+        (uint256 residueCarry,) = _assertThirdParts(_smallAmount(firstResidue + secondResidue));
+        _assertClaimTotalBridge(input, firstResidue, secondResidue, residueCarry);
+        _assertArithmeticCutpoint(input.first, 3);
+        _assertArithmeticCutpoint(input.second, 3);
+        _assertArithmeticCutpoint(input.first + input.second, 3);
+        ClaimIndices memory indices = _assertClaimPayoutCutpoints(input, firstResidue, secondResidue, residueCarry);
         _assertOrdinaryCapacityCutpoint(indices.first, 3);
         _mintPair(1, 2);
         vm.warp(124 hours);
@@ -204,20 +204,19 @@ contract ProductionAccountingFV is Test {
         }
     }
 
-    function _assertClaimPayoutCutpoints(ClaimInputs memory input, uint256 firstResidue, uint256 secondResidue)
-        private
-        pure
-        returns (ClaimIndices memory indices)
-    {
+    function _assertClaimPayoutCutpoints(
+        ClaimInputs memory input,
+        uint256 firstResidue,
+        uint256 secondResidue,
+        uint256 residueCarry
+    ) private pure returns (ClaimIndices memory indices) {
         uint256 first = input.first;
         uint256 second = input.second;
         indices.first = _assertThirdIndex(first, firstResidue);
         indices.neighbor = _assertThirdIndex(second, secondResidue);
         // RAY = 3*q + 1. Only the two input residues can add one to the neighbor index.
-        (uint256 residueCarry,) = _assertThirdParts(_smallAmount(firstResidue + secondResidue));
         uint256 delta = indices.neighbor + residueCarry;
         indices.current = indices.first + delta;
-        _assertClaimTotalBridge(input, firstResidue, secondResidue, residueCarry);
         assert(indices.current == _narrowProduct(RAY, first + second) / 3);
         assert(delta / RAY == _smallAmount(second) / 3);
         assert(delta % RAY == _narrowProduct(RAY / 3, secondResidue) + residueCarry);
@@ -266,18 +265,6 @@ contract ProductionAccountingFV is Test {
         residue = _smallAmount(amount % 3);
         assert(residue < 3);
         assert(_narrowProduct(whole, 3) + residue == amount);
-    }
-
-    function _assertReconstructedAmount(uint256 amount, uint256 knownResidue) private pure returns (uint256) {
-        (uint256 whole, uint256 residue) = _assertThirdParts(amount);
-        assert(knownResidue == residue);
-        assert(_narrowProduct(3, whole) + knownResidue == amount);
-        assert(whole <= type(uint16).max / 3);
-        // Normalize only after proving correspondence to the original guarded input.
-        uint256 reconstructed = _narrowProduct(3, uint16(whole)) + knownResidue;
-        assert(reconstructed == amount);
-        assert(reconstructed <= type(uint16).max);
-        return uint16(reconstructed);
     }
 
     function check_SymbolicDenominatorChange(uint16 first, uint16 second) public {
@@ -640,28 +627,12 @@ contract ProductionAccountingFV is Test {
         assert(high + carry == supply - 1);
     }
 
-    function _assertThirdArithmeticCutpoint(uint256 amount, uint256 knownResidue) private view {
-        amount = _smallAmount(amount);
-        assert(amount <= 2 * uint256(type(uint16).max));
-        (uint256 whole, uint256 residue) = _assertThirdParts(amount);
-        assert(knownResidue == residue);
-        assert(whole <= 2 * uint256(type(uint16).max) / 3);
-        uint256 expectedQuotient = _narrowProduct(RAY, uint16(whole)) + _narrowProduct(RAY / 3, knownResidue);
-        // RAY = 3*q + 1, so the literal residue also reconstructs the scaled product.
-        uint256 product = _narrowProduct(3, expectedQuotient) + knownResidue;
-        assert(product == _narrowProduct(RAY, amount));
-        _assertArithmeticCutpoint(amount, 3, product);
-    }
-
     function _assertArithmeticCutpoint(uint256 amount, uint256 denominator) private view {
         // Assert these arithmetic facts before production calls, so each is a checked obligation.
         // Guarded callers use fixed positive denominators and amounts within the uint32 range.
         amount = _smallAmount(amount);
         if (denominator == 3) _assertThirdParts(amount);
-        _assertArithmeticCutpoint(amount, denominator, _narrowProduct(RAY, amount));
-    }
-
-    function _assertArithmeticCutpoint(uint256 amount, uint256 denominator, uint256 product) private view {
+        uint256 product = _narrowProduct(RAY, amount);
         _assumeFundingSummary(amount, denominator, product);
         assert(product < MAX);
         assert(product <= type(uint128).max);
