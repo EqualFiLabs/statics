@@ -136,6 +136,17 @@ library FundingArithmeticFacts {
         flags &= _bit(index == expected);
         flags &= _bit(payoutHolds(3, index));
         flags &= _bit(payoutHolds(1, index));
+        unchecked {
+            uint256 expectedOne = whole + (4 * thirdResidue + 3 * quarterResidue) / 12;
+            // RAY % 3 == 1: a nonzero third loses one only when the quarter is zero.
+            uint256 expectedThree = 3 * whole + thirdResidue + (3 * quarterResidue) / 4 - _bit(thirdResidue > 0)
+                * _bit(quarterResidue == 0);
+            flags &= _bit(index / RAY == expectedOne);
+            flags &= _bit(uint256(uint128(index)) / RAY == expectedOne);
+            flags &= _bit((3 * index) / RAY == expectedThree);
+            flags &= _bit((3 * uint256(uint128(index))) / RAY == expectedThree);
+            flags &= _bit(uint256(uint128(3 * uint256(uint128(index)))) / RAY == expectedThree);
+        }
         return flags == 1;
     }
 

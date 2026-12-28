@@ -406,6 +406,7 @@ contract ProductionAccountingFV is Test {
         assert(currentIndex == index);
         // Prove limb and remainder bounds for the pending-share payout deltas.
         _assumeMixedPayout(parts.whole, parts.thirdResidue, parts.quarterResidue, currentIndex);
+        _assumeMixedPayout(parts.whole, parts.thirdResidue, parts.quarterResidue, index);
         _assertPayoutCutpoint(3, currentIndex);
         {
             assert(currentIndex >= firstIndex);
