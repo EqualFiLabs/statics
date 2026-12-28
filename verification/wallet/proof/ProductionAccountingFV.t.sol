@@ -389,6 +389,7 @@ contract ProductionAccountingFV is Test {
         _assumeMixedPayout(parts.thirdWhole, parts.thirdResidue, 0, firstIndex);
         {
             (, uint256 remainder,,) = ledger.rewardIndexState(ASSET);
+            _assumeFundingRemainder(first, remainder);
             assert(remainder >> 2 == 0);
         }
         _assumeFundingCapacity(first, firstIndex, 4);

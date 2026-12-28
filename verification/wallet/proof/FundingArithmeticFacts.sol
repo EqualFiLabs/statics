@@ -120,6 +120,8 @@ library FundingArithmeticFacts {
         flags &= _bit(remainder < DENOMINATOR);
         flags &= _bit(remainder / DENOMINATOR == 0);
         flags &= _bit(remainder % DENOMINATOR == remainder);
+        flags &= _bit(remainder / RAY == 0);
+        flags &= _bit(remainder % RAY == remainder);
         return flags == 1;
     }
 
