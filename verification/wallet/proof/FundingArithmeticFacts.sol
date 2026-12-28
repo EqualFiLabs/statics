@@ -129,8 +129,11 @@ library FundingArithmeticFacts {
         returns (bool)
     {
         if (whole > type(uint16).max || thirdResidue >= 3 || quarterResidue >= 4) return false;
-        // The bounded grid and its triple fit uint128, including both fractional components.
-        uint256 expected = RAY * whole + (RAY / 3) * thirdResidue + (RAY / 4) * quarterResidue;
+        uint256 expected;
+        unchecked {
+            // The guarded grid is below 65,537*RAY; even its triple is below 2**108.
+            expected = RAY * whole + (RAY / 3) * thirdResidue + (RAY / 4) * quarterResidue;
+        }
         uint256 flags = 1;
         flags &= _bit(index == expected);
         flags &= _bit(payoutHolds(3, index));
