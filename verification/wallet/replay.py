@@ -1460,7 +1460,7 @@ def run_symbolic_contract(directory, contract, expected, env, diagnostic=False):
     production = contract in PRODUCTION_SYMBOLIC
     accounting = contract == "ProductionAccountingFV"
     groups = [{name: expected[name]} for name in sorted(expected)] if production else [expected]
-    command = (shlex.join([sys.executable, "-B", str(KIT / "cvc_portfolio.py")]) if accounting
+    command = (shlex.join([sys.executable, "-B", str(KIT / "solver_portfolio.py")]) if accounting
                else "cvc5 --lang=smt2 --produce-models")
     solver = (["--solver-command", command] if production else ["--solver", "z3"])
     tests, log, part_paths = [], "", []

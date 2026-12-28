@@ -421,9 +421,10 @@ Replay validates every raw report before constructing the contract-level
 inventory. A shared complete endpoint history can witness both frontier
 prediction and commitment.
 The production checks use the pinned cvc5 executable through Halmos. Accounting
-uses Solidity storage and the versioned `cvc_portfolio.py` runner. It sends each
-unchanged query to two modes of the pinned cvc5: native bit-blasting and
-arithmetic abstraction with exact refinement. It forwards the first complete
+uses Solidity storage and the versioned `solver_portfolio.py` runner. It sends each
+unchanged query to two workers. Raw queries race the pinned Z3 against cvc5's
+arithmetic abstraction; refined queries race native cvc5 bit-blasting against
+its abstraction with exact refinement. It forwards the first complete
 SAT/model or UNSAT response, kills and reaps the other worker, and retains
 Halmos's normal model parsing and arithmetic refinement checks. Unknown, errors and
 incomplete model responses cannot win. Completed conflicting responses fail

@@ -1,4 +1,4 @@
-"""Race two exact cvc5 strategies for one unchanged Halmos query."""
+"""Race pinned solver strategies for one unchanged Halmos query."""
 import asyncio
 import hashlib
 import json
@@ -68,7 +68,9 @@ def answer(returncode, output):
 
 def commands(query):
     base = ["cvc5", "--lang=smt2", "--produce-models", "--bv-solver=bitblast"]
-    return [base + [str(query)], base + ["--bv-abstraction", str(query)]]
+    first = (base + [str(query)] if query.name.endswith(".refined.smt2")
+             else ["z3", "-smt2", str(query)])
+    return [first, base + ["--bv-abstraction", str(query)]]
 
 
 async def race(arguments, record=None):
@@ -145,7 +147,8 @@ def main():
     parent = Path.cwd() / "accounting-solvers"
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     destination = Path(tempfile.mkdtemp(prefix=digest + "-", dir=parent))
-    query = destination / "query.smt2"
+    refined = Path(sys.argv[1]).name.endswith(".refined.smt2")
+    query = destination / ("query.refined.smt2" if refined else "query.smt2")
     query.write_bytes(content)
 
     def record(winner, records, reason):
@@ -154,9 +157,11 @@ def main():
             data = dict(row)
             for stream in ("stdout", "stderr"):
                 (destination / f"strategy-{row['strategy']}.{stream}").write_bytes(data.pop(stream, b""))
+            data["configuration"] = commands(query)[row["strategy"]][:-1]
             metadata.append(data)
         (destination / "result.json").write_text(json.dumps(dict(
-            querySha256=digest, winner=winner[0] if winner else None,
+            querySha256=digest, inputFile=query.name, phase="refined" if refined else "raw",
+            winner=winner[0] if winner else None,
             termination=reason, strategies=metadata), indent=2))
 
     try:

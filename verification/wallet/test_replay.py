@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import replay
-import cvc_portfolio
+import solver_portfolio
 
 
 def passing_forge_log(suites):
@@ -739,7 +739,7 @@ class Acceptance(unittest.TestCase):
     def test_symbolic_profiles_preserve_solver_and_execution_bounds(self):
         profiles = (
             ("ProductionAccountingFV", "solidity", "1s", "300s", 1800,
-             ["--solver-command", shlex.join([sys.executable, "-B", str(replay.KIT / "cvc_portfolio.py")])]),
+             ["--solver-command", shlex.join([sys.executable, "-B", str(replay.KIT / "solver_portfolio.py")])]),
             ("RouterSettlementFV", "generic", "5s", "120s", 900,
              ["--solver-command", "cvc5 --lang=smt2 --produce-models"]),
             ("MathFV", "generic", "5s", "30s", 500, ["--solver", "z3"]),
@@ -771,9 +771,19 @@ class Acceptance(unittest.TestCase):
                     self.assertEqual(args[args.index(option) + 1], value)
                 self.assertEqual(args[args.index(solver[0]):args.index(solver[0]) + 2], solver)
 
+    def test_portfolio_routes_bounded_workers_by_query_phase(self):
+        for name, first in (("7.smt2", "z3"), ("7.refined.smt2", "cvc5")):
+            query = Path(name)
+            commands = solver_portfolio.commands(query)
+            self.assertEqual(len(commands), 2)
+            self.assertEqual(commands[0][0], first)
+            self.assertEqual(commands[1][0], "cvc5")
+            self.assertIn("--bv-abstraction", commands[1])
+            self.assertTrue(all(command[-1] == str(query) for command in commands))
+
     def test_portfolio_accepts_only_complete_solver_protocol(self):
         accepted = ((0, b"unsat\n", "unsat"),
-                    (0, b"unsat\n" + cvc_portfolio.MODEL_UNAVAILABLE + b"\n", "unsat"),
+                    (0, b"unsat\n" + solver_portfolio.MODEL_UNAVAILABLE + b"\n", "unsat"),
                     (0, b"sat\n(\n(define-fun x () Bool true)\n)\n", "sat"),
                     (0, b'sat\n((define-fun |x(y)| () String "a""(b)"))\n', "sat"))
         rejected = ((1, b"unsat\n"), (0, b"unknown\n"), (0, b"sat\n"),
@@ -783,22 +793,22 @@ class Acceptance(unittest.TestCase):
                     (0, b"sat\n(garbage)\n"), (0, b"sat\n((define-fun |x () Bool true))"))
         for code, output, expected in accepted:
             with self.subTest(output=output):
-                self.assertEqual(cvc_portfolio.answer(code, output), expected)
+                self.assertEqual(solver_portfolio.answer(code, output), expected)
         for code, output in rejected:
             with self.subTest(output=output):
-                self.assertIsNone(cvc_portfolio.answer(code, output))
+                self.assertIsNone(solver_portfolio.answer(code, output))
 
     def test_portfolio_waits_after_an_incomplete_strategy(self):
         incomplete = [sys.executable, "-c", "print('unknown')"]
         definitive = [sys.executable, "-c", "import time; time.sleep(0.05); print('unsat')"]
-        winner, rows = asyncio.run(cvc_portfolio.race([incomplete, definitive]))
+        winner, rows = asyncio.run(solver_portfolio.race([incomplete, definitive]))
         self.assertEqual(winner[:2], (1, "unsat"))
         self.assertEqual(len(rows), 2)
 
     def test_portfolio_never_promotes_failed_or_unknown_strategies(self):
         failed = [sys.executable, "-c", "import sys; print('unsat'); sys.exit(2)"]
         unknown = [sys.executable, "-c", "print('unknown')"]
-        winner, rows = asyncio.run(cvc_portfolio.race([failed, unknown]))
+        winner, rows = asyncio.run(solver_portfolio.race([failed, unknown]))
         self.assertIsNone(winner)
         self.assertEqual({row["status"] for row in rows}, {"incomplete"})
 
@@ -813,7 +823,7 @@ class Acceptance(unittest.TestCase):
                       "sys.stdout.write('sat\\n(\\n(define-fun x () (_ BitVec 300000) #b'+'0'*300000+')\\n)\\n')",
                       str(marker)]
             async def run():
-                return await asyncio.wait_for(cvc_portfolio.race([output, loser]), 5)
+                return await asyncio.wait_for(solver_portfolio.race([output, loser]), 5)
             winner, rows = asyncio.run(run())
             self.assertEqual(winner[:2], (0, "sat"))
             self.assertGreater(len(winner[2]), 300000)
@@ -829,7 +839,7 @@ class Acceptance(unittest.TestCase):
                         for marker in markers]
             recorded = []
             async def run():
-                task = asyncio.create_task(cvc_portfolio.race(
+                task = asyncio.create_task(solver_portfolio.race(
                     children, lambda *row: recorded.append(row)))
                 async def started():
                     while not all(marker.exists() for marker in markers):
@@ -854,7 +864,7 @@ class Acceptance(unittest.TestCase):
             children = [[sys.executable, "-c", "import time; time.sleep(30)"],
                         [str(Path(tmp) / "missing-solver")]]
             with self.assertRaises(FileNotFoundError):
-                asyncio.run(cvc_portfolio.race(children, lambda *row: recorded.append(row)))
+                asyncio.run(solver_portfolio.race(children, lambda *row: recorded.append(row)))
             winner, rows, reason = recorded[0]
             self.assertIsNone(winner)
             self.assertEqual(reason, "FileNotFoundError")
@@ -869,8 +879,8 @@ class Acceptance(unittest.TestCase):
         recorded = []
         children = [[sys.executable, "-c", "print('unsat')"],
                     [sys.executable, "-c", "print('sat\\n(\\n(define-fun x () Bool true)\\n)')"]]
-        with patch.object(cvc_portfolio.asyncio, "wait", late):
-            winner, _ = asyncio.run(cvc_portfolio.race(children, lambda *row: recorded.append(row)))
+        with patch.object(solver_portfolio.asyncio, "wait", late):
+            winner, _ = asyncio.run(solver_portfolio.race(children, lambda *row: recorded.append(row)))
         self.assertIsNone(winner)
         self.assertEqual(recorded[0][2], "conflicting responses")
 
