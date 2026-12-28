@@ -140,10 +140,13 @@ tests before either stage to check that replay rejects missing evidence.
   monotonic representable times and matched backing movements. Its induction
   covers the specified transitions. Solidity refinement is checked on selected
   paths and by differential testing against an eager accounting reference.
-- Halmos uses generic storage, loop bound 32, two solver threads, 2,048 MB
-  solver memory and 5/30-second branching/assertion limits. The collection
-  proof starts after pricing. Foundry covers real swaps and router and zap exits.
-  The fixed fuzz seed is `0x876abc`.
+- Existing non-production Halmos checks use generic storage, loop bound 32,
+  two solver threads, a 2,048 MB in-process Z3 limit and 5/30-second
+  branching/assertion limits. Production checks use the profiles described
+  below. External solver workers share the enclosing 40 GiB job limit;
+  the in-process Z3 limit does not impose a per-worker memory cap on them.
+  The collection proof starts after pricing. Foundry covers real swaps and
+  router and zap exits. The fixed fuzz seed is `0x876abc`.
 - Replay checks the coverage reported by each passing matrix section.
   The custody sections each cover four first deposits and all 256 second
   deposits, with both deposit ranges spanning 1 through 256. The bilateral

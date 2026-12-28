@@ -719,6 +719,25 @@ class Acceptance(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 replay.check_production_refinements(result)
 
+    def test_production_symbolic_definitions_cannot_shrink_or_change_with_their_results(self):
+        for contract, checks in replay.PRODUCTION_SYMBOLIC.items():
+            for signature in checks:
+                for replacement in (None, "check_Unrelated(uint16,uint16)"):
+                    symbolic = copy.deepcopy(replay.PRODUCTION_SYMBOLIC)
+                    transitions = copy.deepcopy(replay.PRODUCTION_TRANSITIONS)
+                    all_symbolic = copy.deepcopy(replay.SYMBOLIC)
+                    for inventory in (symbolic, transitions, all_symbolic):
+                        removed = inventory[contract].pop(signature)
+                        if replacement is not None:
+                            inventory[contract][replacement] = removed
+                    with patch.object(replay, "PRODUCTION_SYMBOLIC", symbolic), patch.object(
+                            replay, "PRODUCTION_TRANSITIONS", transitions), patch.object(
+                            replay, "SYMBOLIC", all_symbolic):
+                        result = self.refinement_results()
+                        with self.subTest(contract=contract, signature=signature, replacement=replacement):
+                            with self.assertRaises(RuntimeError):
+                                replay.check_production_refinements(result)
+
     def test_production_endpoint_definitions_cannot_shrink_with_their_results(self):
         for signature in replay.PRODUCTION_TRANSITIONS["ProductionAccountingFV"]:
             transitions = copy.deepcopy(replay.PRODUCTION_TRANSITIONS)

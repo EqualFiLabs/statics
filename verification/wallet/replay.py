@@ -1370,6 +1370,23 @@ def check_production_refinements(results):
                     DIAGNOSTIC_REQUIREMENTS, "Required earlier dispositions")
     properties = {"indexCapacity", "rewardsAndClaims", "backingAndCredit", "custodyIsolation", "routedSettlement"}
     check_inventory(list(REFINEMENT_MODELS), properties, "Required production model families")
+    expected_symbolic = {
+        "ProductionAccountingFV": {
+            "check_SymbolicClaimConservation(uint16,uint16)",
+            "check_SymbolicClaimFrame(uint16,uint16)",
+            "check_SymbolicDenominatorChange(uint16,uint16)",
+        },
+        "RouterSettlementFV": {
+            "check_RouterSalePreservesOpening(uint256,uint256,uint256)",
+            "check_ExternalSaleAddsInbound(uint256,uint256,uint256)",
+            "check_BuyAddsOutbound(uint256,uint256,uint256)",
+            "check_LateBoundRollbackAndRetry(uint256,uint256,uint256)",
+        },
+    }
+    check_inventory(list(PRODUCTION_SYMBOLIC), expected_symbolic, "Required production symbolic contracts")
+    for contract, identities in expected_symbolic.items():
+        check_inventory(list(PRODUCTION_SYMBOLIC[contract]), identities,
+                        contract + " required symbolic identities")
     expected_capacity = {
         "check_IndexCapacityFrontier(uint16)": "IndexCapacityMatrixFV",
         "check_IndexCapacityCommit(uint16)": "IndexCapacityMatrixFV",
