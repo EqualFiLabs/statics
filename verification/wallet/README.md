@@ -118,13 +118,13 @@ tests before either stage to check that replay rejects missing evidence.
 | --- | --- |
 | Local Certora | 25 rules across eleven specifications. The ledger spec checks dust separation, funding accounting and isolation of earned amounts on claim. A separate bounded claim rule checks isolation of stored unpaid credit. Three partition witnesses require positive payouts, other-wallet and other-asset entitlement, and dust in zero-mature, current-checkpoint and accruing-checkpoint states. Assertions, positive witnesses and basic non-vacuity checks must all resolve. |
 | Mathematical models | 41 reward history, 113 packed-format, 7 bitmap, 28 credit, backing and custody, 33 accrual, 14 claim composition, 30 cross-basket isolation, 26 fee settlement and 30 conversion custody obligations. Each requires a satisfiable witness and an unsatisfiable negation in Z3, followed by independent cvc5 validation of the negation. Accrual, claim composition, cross-basket isolation, fee settlement and conversion custody also replay each positive premise in cvc5 with the named scalar assignments from the Z3 witness. The bitmap model also enumerates the 131,071 valid masks at 17 reward positions. |
-| Halmos | 62 bounded checks, including 10 compact checks, three credit and backing checks, four accrual checks, two claim composition checks, two cross-basket isolation checks, three fee settlement checks, two conversion custody checks and eleven production refinement checks. The collection harness also executes the pinned PoolManager bytecode. Its runtime may differ from the compiler artifact only at the declared immutable slot. |
+| Halmos | 58 bounded checks, including 10 compact checks, three credit and backing checks, four accrual checks, two claim composition checks, two cross-basket isolation checks, three fee settlement checks, two conversion custody checks and seven production refinement checks. The collection harness also executes the pinned PoolManager bytecode. Its runtime may differ from the compiler artifact only at the declared immutable slot. |
 | Foundry wallet suite | 28 existing integration tests, 20 wallet flow tests, 45 concrete witnesses and 64 custody matrix tests covering 65,536 ordered deposit pairs. The flow suite includes 16 bilateral matrix sections covering 128 fixed seed cases. It also runs two 1,024-case fuzz campaigns and a 256-run invariant campaign at depth 50 with zero reverts. |
 | Foundry compact suite | 46 existing regression tests, including unrestricted and restricted production arbitrage, six new composed flows and 16 additional concrete witnesses. The production codec suite checks two independent-reference vectors for each of the 512 supported count and width combinations, all 16 zero-vector counts, 1,520 malformed payloads across the shape matrix and separate header and count boundaries. The compact regressions use 64 cases per fuzz test. The batch history uses 1,024. |
 | Foundry credit and backing suite | Five concrete witnesses for the bounded credit checks and two Diamond flows for the close orders with healthy and impaired redemption. |
 | Foundry reward history suite | Fourteen concrete witnesses for the bounded accrual, claim and isolation checks and eight composed Diamond flow tests. |
 | Foundry fee settlement and conversion custody suite | Nine named witnesses for the bounded checks, eight composed Diamond and PoolManager flows and six named router regressions. |
-| Foundry production refinement suite | Twelve accounting endpoint witnesses, four router transition witnesses, two router rejection tests and two composed Diamond histories. |
+| Foundry production refinement suite | Twelve accounting endpoint witnesses, four router transition witnesses, two router rejection tests and two composed Diamond histories.  It also requires 128 capacity matrix sections covering 131,072 complete production-ledger histories over both full uint16 headroom domains. |
 
 - Solidity uses Cancun, 200 optimizer runs and IPFS metadata with CBOR.
   Statics uses solc 0.8.33. Dependency compilation follows the repository's
@@ -352,11 +352,23 @@ with identical production funding and claim operations. Their conjunction
 retains the original obligations. Complete concrete histories execute both
 assertion groups.
 Terminal burns, claims and dust remain in the complete concrete endpoint
-histories. Separate checks vary uint16 headroom across 65,536 capacity
-frontiers constructed in the ledger fixture. They compare the real predicate at
-capacity minus one, capacity and capacity plus one, reject further funding,
-then check separate successful capacity commits. Full exit and payout remain
-in the concrete endpoint histories and the linked conservation model. The
+histories. Two exhaustive matrix families each vary uint16 headroom across all 65,536
+capacity frontiers constructed in the ledger fixture. Each history compares the
+real predicate at capacity minus one, capacity and capacity plus one, commits
+at capacity, rejects further funding, then burns both balances, pays rewards
+and reconciles final dust. These are finite exhaustive production executions,
+not SMT proofs. They cover the four frontier-prediction and capacity-commit
+obligations with the same preparations and input domain; the intervening
+predictor calls are view-only or required to revert.
+Each family has 64 required sections. Every section enumerates four high bytes
+and all 256 low bytes from a restored fixture, explicitly resets time, and
+checks a complete inner census before emitting its disjoint section mask.
+The full gate requires all 128 qualified sections, their exact masks and the
+four capacity dispositions. The four original capacity SMT queries remain
+available through `--only capacity` and always stay uncredited by the full gate.
+These histories retain the fixed weights, times, assets and receipt premises
+of the fixture. They do not quantify over arbitrary reachable ledger states.
+The linked conservation model retains its independent scope. The
 indexed-amount endpoint reconciles the remaining reserve after a prior payout,
 avoiding a cumulative uint256 sum
 that would exceed MAX. Ledger inputs represent protocol-reserved receipts.
@@ -419,7 +431,7 @@ model continue to apply.
 
 ### Reconciliation of retained diagnostics
 
-The fifteen optional solver queries remain available with `--only`. They are
+The fifteen retained optional solver queries remain available with `--only`. They are
 excluded from the required solver count. Each original property has a required
 disposition in [diagnostic-dispositions.json](diagnostic-dispositions.json),
 including the exact input domain, premises, supporting source hashes and named

@@ -269,7 +269,7 @@ def environment(out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new directory outside the checkout")
-    parser.add_argument("--only", choices=["cvl", "model", "evm", *EXTRA, "math", "custody"])
+    parser.add_argument("--only", choices=["cvl", "model", "evm", *EXTRA, "math", "custody", "capacity"])
     parser.add_argument("--verification-machine", required=True, action="store_true",
                         help="confirm execution on a dedicated verification machine")
     args = parser.parse_args()
@@ -476,7 +476,11 @@ def cases(names):
 
 
 # MatrixFV uses deposit amount minus one as the bit index.
-MATRICES = {"MatrixFV": ("test_pair", 256, 4), "BilateralFV": ("test_matrix", 128, 8)}
+MATRICES = {
+    "MatrixFV": ("test_pair", 256, 4), "BilateralFV": ("test_matrix", 128, 8),
+    "IndexCapacityMatrixFV": ("test_headroom", 256, 4),
+    "IndexedAmountCapacityMatrixFV": ("test_headroom", 256, 4),
+}
 
 
 def matrix_sections(contract):
@@ -1013,10 +1017,6 @@ PRODUCTION_SYMBOLIC = {
         "check_SymbolicClaimConservation(uint16,uint16)": 1,
         "check_SymbolicClaimFrame(uint16,uint16)": 1,
         "check_SymbolicDenominatorChange(uint16,uint16)": 4,
-        "check_IndexCapacityFrontier(uint16)": 1,
-        "check_IndexedAmountCapacityFrontier(uint16)": 1,
-        "check_IndexCapacityCommit(uint16)": 1,
-        "check_IndexedAmountCapacityCommit(uint16)": 1,
     },
     "RouterSettlementFV": {
         "check_RouterSalePreservesOpening(uint256,uint256,uint256)": 2,
@@ -1025,6 +1025,31 @@ PRODUCTION_SYMBOLIC = {
         "check_LateBoundRollbackAndRetry(uint256,uint256,uint256)": 2,
     },
 }
+
+
+CAPACITY_CHECKS = {
+    "check_IndexCapacityFrontier(uint16)": "IndexCapacityMatrixFV",
+    "check_IndexCapacityCommit(uint16)": "IndexCapacityMatrixFV",
+    "check_IndexedAmountCapacityFrontier(uint16)": "IndexedAmountCapacityMatrixFV",
+    "check_IndexedAmountCapacityCommit(uint16)": "IndexedAmountCapacityMatrixFV",
+}
+CAPACITY_MATRIX = {
+    f".tooling/proof/CapacityMatrixFV.t.sol:{contract}": set(matrix_sections(contract))
+    for contract in ("IndexCapacityMatrixFV", "IndexedAmountCapacityMatrixFV")
+}
+
+
+def capacity_evidence():
+    return {
+        check: dict(kind="finite exhaustive production execution", originalQuery="uncredited",
+                    headroomMin=0, headroomMax=65535, histories=65536,
+                    suite=f".tooling/proof/CapacityMatrixFV.t.sol:{contract}")
+        for check, contract in CAPACITY_CHECKS.items()
+    }
+
+
+def production_checks(contract):
+    return set(PRODUCTION_SYMBOLIC[contract]) | (set(CAPACITY_CHECKS) if contract == "ProductionAccountingFV" else set())
 
 
 PRODUCTION_REQUIRED_WITNESSES = {
@@ -1077,6 +1102,8 @@ SYMBOLIC = {
     **SETTLEMENT_SYMBOLIC,
     **PRODUCTION_SYMBOLIC,
 }
+
+CAPACITY_DIAGNOSTICS = {"ProductionAccountingFV": dict.fromkeys(CAPACITY_CHECKS, 1)}
 
 DIAGNOSTIC_SYMBOLIC = {
     "math": {"MathFV": {
@@ -1308,7 +1335,12 @@ def refinement_references():
                 property_id = "indexCapacity"
             else:
                 property_id = "rewardsAndClaims"
-            references[property_id].append(f"halmos|{contract}|{check}")
+            if check in CAPACITY_CHECKS:
+                capacity_suite = f".tooling/proof/CapacityMatrixFV.t.sol:{CAPACITY_CHECKS[check]}"
+                references[property_id].extend(
+                    f"foundry|capacityMatrix|{capacity_suite}|{name}" for name in sorted(CAPACITY_MATRIX[capacity_suite]))
+            else:
+                references[property_id].append(f"halmos|{contract}|{check}")
             references[property_id].extend(f"foundry|productionWitnesses|{suite}|{name}"
                                            for name in sorted(witnesses))
     for suite, names in PRODUCTION_FLOWS.items():
@@ -1337,6 +1369,26 @@ def check_production_refinements(results):
                     DIAGNOSTIC_REQUIREMENTS, "Required earlier dispositions")
     properties = {"indexCapacity", "rewardsAndClaims", "backingAndCredit", "custodyIsolation", "routedSettlement"}
     check_inventory(list(REFINEMENT_MODELS), properties, "Required production model families")
+    expected_capacity = {
+        "check_IndexCapacityFrontier(uint16)": "IndexCapacityMatrixFV",
+        "check_IndexCapacityCommit(uint16)": "IndexCapacityMatrixFV",
+        "check_IndexedAmountCapacityFrontier(uint16)": "IndexedAmountCapacityMatrixFV",
+        "check_IndexedAmountCapacityCommit(uint16)": "IndexedAmountCapacityMatrixFV",
+    }
+    require(CAPACITY_CHECKS == expected_capacity, "Required exhaustive capacity obligations")
+    expected_suites = {f".tooling/proof/CapacityMatrixFV.t.sol:{name}" for name in set(expected_capacity.values())}
+    check_inventory(list(CAPACITY_MATRIX), expected_suites, "Required capacity matrix suites")
+    for suite in expected_suites:
+        contract = suite.rsplit(":", 1)[1]
+        require(MATRICES[contract] == ("test_headroom", 256, 4), "Complete headroom domain")
+        check_inventory(list(CAPACITY_MATRIX[suite]), {f"test_headroom{i}()" for i in range(64)},
+                        suite + " exhaustive sections")
+    capacity = results["evm"].get("capacityEvidence")
+    require(isinstance(capacity, dict), "Missing capacity dispositions")
+    for row in capacity.values():
+        require(isinstance(row, dict) and all(type(row.get(key)) is int
+                for key in ("headroomMin", "headroomMax", "histories")), "Malformed capacity domain")
+    require(capacity == capacity_evidence(), "Incomplete capacity dispositions")
     references = refinement_references()
     check_inventory(list(references), properties, "Production properties")
     check_inventory(list(PRODUCTION_TRANSITIONS), PRODUCTION_SYMBOLIC, "Production transition contracts")
@@ -1350,7 +1402,7 @@ def check_production_refinements(results):
     for suite, expected in required_flows.items():
         check_inventory(list(PRODUCTION_FLOWS[suite]), expected, suite + " composed histories")
     for contract, checks in PRODUCTION_TRANSITIONS.items():
-        check_inventory(list(checks), PRODUCTION_SYMBOLIC[contract], contract + " production transitions")
+        check_inventory(list(checks), production_checks(contract), contract + " production transitions")
         require(all(checks.values()), (contract, "Missing production witness"))
     expected_witnesses = {
         contract: {check: sorted(witnesses) for check, witnesses in checks.items()}
@@ -1451,7 +1503,7 @@ def evm(out, env, only):
     concrete = dict(env, FOUNDRY_CODE_SIZE_LIMIT="250000")
     tests = ["forge", "test", "--threads", "2", "-vv"]
     specialized_suites = (COMPACT_WITNESSES | CREDIT_WITNESSES | REWARD_WITNESSES
-                          | SETTLEMENT_WITNESSES | PRODUCTION_WITNESSES | CUSTODY_MATRIX)
+                          | SETTLEMENT_WITNESSES | PRODUCTION_WITNESSES | CUSTODY_MATRIX | CAPACITY_MATRIX)
     excluded = "^(?:" + "|".join(sorted(suite.rsplit(":", 1)[1] for suite in specialized_suites)) + ")$"
     witnesses = run(d, "witness", tests + ["--no-match-contract", excluded], concrete)
     check_forge_inventory(witnesses, WALLET_WITNESSES)
@@ -1465,12 +1517,17 @@ def evm(out, env, only):
     matrix = run(d, "matrix", tests + ["--match-contract", "^MatrixFV$", "--match-test", "^test_pair"], concrete)
     check_forge_inventory(matrix, CUSTODY_MATRIX)
     check_forge_sections(matrix, "MatrixFV")
-    selection = DIAGNOSTIC_SYMBOLIC.get(only, SYMBOLIC)
+    capacity = run(d, "capacity-matrix", tests + ["--match-contract", "^(IndexCapacityMatrixFV|IndexedAmountCapacityMatrixFV)$",
+                                                "--match-test", r"^test_headroom[0-9]+(?:\(|$)"], concrete)
+    check_forge_inventory(capacity, CAPACITY_MATRIX)
+    for contract in ("IndexCapacityMatrixFV", "IndexedAmountCapacityMatrixFV"):
+        check_forge_sections(capacity, contract)
+    selection = CAPACITY_DIAGNOSTICS if only == "capacity" else DIAGNOSTIC_SYMBOLIC.get(only, SYMBOLIC)
     results, rows = {}, {}
     for contract, expected in selection.items():
-        data, log = run_symbolic_contract(d, contract, expected, env, diagnostic=only in DIAGNOSTIC_SYMBOLIC)
+        data, log = run_symbolic_contract(d, contract, expected, env, diagnostic=only in DIAGNOSTIC_SYMBOLIC or only == "capacity")
         results[contract] = check_symbolic(contract, data, expected,
-                                           diagnostic=only in DIAGNOSTIC_SYMBOLIC)
+                                           diagnostic=only in DIAGNOSTIC_SYMBOLIC or only == "capacity")
         artifact(d / "out", contract, rows)
         if contract == "ActualManagerFV":
             verify_manager(log, pm, rows)
@@ -1494,12 +1551,15 @@ def evm(out, env, only):
         for name in ("StaticsBasketConversionHook", "BasketConversionFacet", "BasketSettlementFacet",
                      "BasketRedemptionFacet", "StaticsBasketToken", "StaticsBasketRewardLedger"):
             artifact(d / "out", name, rows)
+    for contract in ("IndexCapacityMatrixFV", "IndexedAmountCapacityMatrixFV"):
+        artifact(d / "out", contract, rows, source="CapacityMatrixFV.t.sol")
     (d / "bytecodes.json").write_text(json.dumps(rows, indent=2))
     inventories = {
         "baseline": BASELINE_REGRESSIONS,
         "wallet": WALLET_FLOWS,
         "witness": WALLET_WITNESSES,
         "matrix": CUSTODY_MATRIX,
+        "capacityMatrix": CAPACITY_MATRIX,
         "compactRegressions": COMPACT_REGRESSIONS,
         "compactFlows": COMPACT_FLOWS,
         "compactWitnesses": COMPACT_WITNESSES,
@@ -1515,6 +1575,7 @@ def evm(out, env, only):
     }
     return {
         "halmos": results,
+        "capacityEvidence": capacity_evidence(),
         "diagnosticSweeps": diagnostic_sweeps,
         "rewardTransitionWitnesses": {
             contract: {check: sorted(witnesses) for check, witnesses in checks.items()}

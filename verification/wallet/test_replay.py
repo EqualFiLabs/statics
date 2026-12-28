@@ -366,6 +366,9 @@ class Acceptance(unittest.TestCase):
                 self.assertTrue(names.isdisjoint(replay.SYMBOLIC[contract]))
                 optional += len(names)
         self.assertEqual(optional + sum(len(replay.CVL_WITNESSES[label]) for label in replay.EXTRA), 15)
+        self.assertEqual(len(replay.CAPACITY_DIAGNOSTICS["ProductionAccountingFV"]), 4)
+        self.assertTrue(set(replay.CAPACITY_DIAGNOSTICS["ProductionAccountingFV"]).isdisjoint(
+            replay.SYMBOLIC["ProductionAccountingFV"]))
 
 
     def diagnostic_results(self):
@@ -584,7 +587,7 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(replay.REACH_QUERY_MODELS, {"accrual", "claims", "isolation", "settlement", "conversion"})
         self.assertLessEqual({"creditBackingRepayThenRecover", "creditBackingRecoverThenRepay"},
                              replay.MODEL_RULES["credit"])
-        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 62)
+        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 58)
         self.assertEqual(sum(map(len, replay.REWARD_FLOWS.values())), 8)
         self.assertEqual(sum(map(len, replay.REWARD_WITNESSES.values())), 14)
         self.assertEqual(sum(map(len, replay.SETTLEMENT_FLOWS.values())), 8)
@@ -604,6 +607,8 @@ class Acceptance(unittest.TestCase):
         for contract, prefix, sections, width in (
             ("MatrixFV", "test_pair", 64, 4),
             ("BilateralFV", "test_matrix", 16, 8),
+            ("IndexCapacityMatrixFV", "test_headroom", 64, 4),
+            ("IndexedAmountCapacityMatrixFV", "test_headroom", 64, 4),
         ):
             masks = [sum(1 << bit for bit in range(start, start + width))
                      for start in range(0, sections * width, width)]
@@ -649,6 +654,7 @@ class Acceptance(unittest.TestCase):
         result = self.diagnostic_results()
         for group, inventory in (("productionFlows", replay.PRODUCTION_FLOWS),
                                  ("productionWitnesses", replay.PRODUCTION_WITNESSES),
+                                 ("capacityMatrix", replay.CAPACITY_MATRIX),
                                  ("rewardFlows", replay.REWARD_FLOWS),
                                  ("settlementFlows", replay.SETTLEMENT_FLOWS)):
             result["evm"]["foundryInventories"][group] = {suite: sorted(names) for suite, names in inventory.items()}
@@ -657,6 +663,7 @@ class Acceptance(unittest.TestCase):
             for contract, checks in replay.PRODUCTION_TRANSITIONS.items()
         }
         result["diagnostics"] = replay.check_diagnostic_dispositions(result)
+        result["evm"]["capacityEvidence"] = replay.capacity_evidence()
         return result
 
     def test_production_refinements_require_all_five_property_links(self):
@@ -664,7 +671,9 @@ class Acceptance(unittest.TestCase):
         accepted = replay.check_production_refinements(result)
         self.assertEqual(set(accepted), {"indexCapacity", "rewardsAndClaims", "backingAndCredit",
                                          "custodyIsolation", "routedSettlement"})
-        self.assertEqual(sum(map(len, replay.PRODUCTION_SYMBOLIC.values())), 11)
+        self.assertEqual(sum(map(len, replay.PRODUCTION_SYMBOLIC.values())), 7)
+        self.assertEqual(len(replay.CAPACITY_CHECKS), 4)
+        self.assertEqual(sum(map(len, replay.CAPACITY_MATRIX.values())), 128)
         for key in ("diagnostics", "model", "certora", "evm"):
             with self.subTest(key=key), self.assertRaises(RuntimeError):
                 replay.check_production_refinements({k: v for k, v in result.items() if k != key})
@@ -754,6 +763,42 @@ class Acceptance(unittest.TestCase):
                                       ("--solver-timeout-assertion", assertion), ("--loop", "32")):
                     self.assertEqual(args[args.index(option) + 1], value)
                 self.assertEqual(args[args.index(solver[0]):args.index(solver[0]) + 2], solver)
+
+    def test_capacity_exhaustion_requires_complete_dispositions(self):
+        accepted = replay.capacity_evidence()
+        self.assertEqual(set(accepted), set(replay.CAPACITY_DIAGNOSTICS["ProductionAccountingFV"]))
+        self.assertTrue(all(row["originalQuery"] == "uncredited" and row["histories"] == 65536
+                            for row in accepted.values()))
+        for signature, row in accepted.items():
+            for change in (None, row | {"histories": 65535}, row | {"headroomMax": 65534},
+                           row | {"originalQuery": "proved"}, row | {"suite": "unrelated"},
+                           row | {"headroomMin": False}, row | {"histories": 65536.0},
+                           row | {"headroomMax": "65535"}):
+                result = self.refinement_results()
+                if change is None:
+                    result["evm"]["capacityEvidence"].pop(signature)
+                else:
+                    result["evm"]["capacityEvidence"][signature] = change
+                with self.subTest(signature=signature, change=change), self.assertRaises(RuntimeError):
+                    replay.check_production_refinements(result)
+
+    def test_capacity_definitions_cannot_shrink_with_results(self):
+        for contract in ("IndexCapacityMatrixFV", "IndexedAmountCapacityMatrixFV"):
+            suite = f".tooling/proof/CapacityMatrixFV.t.sol:{contract}"
+            smaller = copy.deepcopy(replay.CAPACITY_MATRIX)
+            smaller[suite].remove("test_headroom63()")
+            with patch.object(replay, "CAPACITY_MATRIX", smaller):
+                with self.subTest(contract=contract, mutation="section"), self.assertRaises(RuntimeError):
+                    replay.check_production_refinements(self.refinement_results())
+            for dimensions in (("test_headroom", 128, 4), ("test_headroom", 256, 2)):
+                with patch.object(replay, "MATRICES", replay.MATRICES | {contract: dimensions}):
+                    with self.subTest(contract=contract, mutation=dimensions), self.assertRaises(RuntimeError):
+                        replay.check_production_refinements(self.refinement_results())
+        for signature in replay.CAPACITY_CHECKS:
+            smaller = {name: family for name, family in replay.CAPACITY_CHECKS.items() if name != signature}
+            with patch.object(replay, "CAPACITY_CHECKS", smaller):
+                with self.subTest(signature=signature), self.assertRaises(RuntimeError):
+                    replay.check_production_refinements(self.refinement_results())
 
     def test_production_reports_require_every_independent_check(self):
         contract = "ProductionAccountingFV"
