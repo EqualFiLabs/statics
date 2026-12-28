@@ -66,14 +66,14 @@ library FundingArithmeticFacts {
             flags &= _bit((quotient + 1) / RAY == smallWhole);
             flags &= _bit((quotient + 1) % RAY == products.fraction + 1);
             flags &= _bit((2 * quotient) / RAY == (2 * amount) / DENOMINATOR);
-            flags &= _bit(_payoutHolds(1, quotient));
-            flags &= _bit(_payoutHolds(2, quotient));
-            flags &= _bit(_payoutHolds(1, quotient + 1));
+            flags &= _bit(payoutHolds(1, quotient));
+            flags &= _bit(payoutHolds(2, quotient));
+            flags &= _bit(payoutHolds(1, quotient + 1));
             return flags == 1;
         }
     }
 
-    function _payoutHolds(uint256 shares, uint256 delta) private pure returns (bool) {
+    function payoutHolds(uint256 shares, uint256 delta) internal pure returns (bool) {
         if (shares > type(uint128).max || delta > type(uint128).max) return false;
         unchecked {
             uint256 product = uint256(uint128(shares)) * uint256(uint128(delta));

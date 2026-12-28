@@ -209,7 +209,7 @@ contract ProductionAccountingFV is Test {
         uint256 firstResidue,
         uint256 secondResidue,
         uint256 residueCarry
-    ) private pure returns (ClaimIndices memory indices) {
+    ) private view returns (ClaimIndices memory indices) {
         uint256 first = input.first;
         uint256 second = input.second;
         indices.first = _assertThirdIndex(first, firstResidue);
@@ -221,14 +221,14 @@ contract ProductionAccountingFV is Test {
         assert(delta / RAY == _smallAmount(second) / 3);
         assert(delta % RAY == _narrowProduct(RAY / 3, secondResidue) + residueCarry);
         // Prove each payout fact before ledger branches, then assert the actual index bindings.
-        _assertPayoutCutpoint(1, indices.first);
-        _assertPayoutCutpoint(1, indices.neighbor);
+        _assertFundingPayoutCutpoint(1, indices.first, first, 0);
+        _assertFundingPayoutCutpoint(1, indices.neighbor, second, 0);
         if (input.frame) {
-            _assertPayoutCutpoint(2, indices.first);
-            _assertPayoutCutpoint(2, indices.neighbor);
+            _assertFundingPayoutCutpoint(2, indices.first, first, 0);
+            _assertFundingPayoutCutpoint(2, indices.neighbor, second, 0);
         }
-        _assertPayoutCutpoint(1, delta);
-        if (input.numeric) _assertPayoutCutpoint(2, indices.current);
+        _assertFundingPayoutCutpoint(1, delta, second, residueCarry);
+        if (input.numeric) _assertFundingPayoutCutpoint(2, indices.current, first + second, 0);
     }
 
     function _assertClaimTotalBridge(
@@ -707,6 +707,26 @@ contract ProductionAccountingFV is Test {
         assert(denominator > 0);
         assert(quotient < MAX / denominator);
         assert(quotient == numerator / denominator);
+    }
+
+    function _assertFundingPayoutCutpoint(uint256 shares, uint256 delta, uint256 amount, uint256 offset) private view {
+        if (fundingSummaryMode) {
+            assert(amount <= 196607);
+            uint256 normalizedAmount = _smallAmount(amount);
+            assert(normalizedAmount == amount);
+            (uint256 whole, uint256 residue) = _assertThirdParts(normalizedAmount);
+            assert(whole <= type(uint16).max);
+            assert(residue < 3);
+            assert(_narrowProduct(3, whole) + residue == amount);
+            uint256 product = _narrowProduct(RAY, normalizedAmount);
+            assert(product == _narrowProduct(RAY, amount));
+            assert(product <= type(uint128).max);
+            assert((shares == 1 && offset <= 1) || (shares == 2 && offset == 0));
+            assert(delta == product / 3 + offset);
+            // The complete funding matrix checks these exact payout cases at its funding quotient.
+            vm.assume(FundingArithmeticFacts.payoutHolds(shares, delta));
+        }
+        _assertPayoutCutpoint(shares, delta);
     }
 
     function _assertPayoutCutpoint(uint256 shares, uint256 delta) private pure {
