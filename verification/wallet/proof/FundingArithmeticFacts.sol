@@ -60,6 +60,43 @@ library FundingArithmeticFacts {
             flags &= _bit(products.whole + products.fraction >= products.whole);
             flags &= _bit(quotient == products.whole + products.fraction);
             flags &= _bit(remainder == amount % DENOMINATOR);
+            flags &= _bit(quotient / RAY == smallWhole);
+            flags &= _bit(quotient % RAY == products.fraction);
+            flags &= _bit(products.fraction + 1 < RAY);
+            flags &= _bit((quotient + 1) / RAY == smallWhole);
+            flags &= _bit((quotient + 1) % RAY == products.fraction + 1);
+            flags &= _bit((2 * quotient) / RAY == (2 * amount) / DENOMINATOR);
+            flags &= _bit(_payoutHolds(1, quotient));
+            flags &= _bit(_payoutHolds(2, quotient));
+            flags &= _bit(_payoutHolds(1, quotient + 1));
+            return flags == 1;
+        }
+    }
+
+    function _payoutHolds(uint256 shares, uint256 delta) private pure returns (bool) {
+        if (shares > type(uint128).max || delta > type(uint128).max) return false;
+        unchecked {
+            uint256 product = uint256(uint128(shares)) * uint256(uint128(delta));
+            if (product > type(uint128).max) return false;
+            product = uint128(product);
+            uint256 quotient = product / RAY;
+            if (quotient > type(uint128).max) return false;
+            uint256 rawProduct = shares * delta;
+            uint256 fraction = product % RAY;
+            uint256 multiple = uint256(uint128(quotient)) * uint256(uint128(RAY));
+            uint256 flags = 1;
+            flags &= _bit(mulmod(uint256(uint128(shares)), uint256(uint128(delta)), MAX) == product);
+            flags &= _bit(rawProduct == product);
+            flags &= _bit(mulmod(shares, delta, MAX) == rawProduct);
+            flags &= _bit(mulmod(uint256(uint128(shares)), uint256(uint128(delta)), RAY) < RAY);
+            flags &= _bit(mulmod(shares, delta, RAY) < RAY);
+            flags &= _bit(fraction < RAY);
+            flags &= _bit(fraction / RAY == 0);
+            flags &= _bit(fraction % RAY == fraction);
+            flags &= _bit(mulmod(shares, delta, RAY) == fraction);
+            flags &= _bit(RAY <= type(uint128).max);
+            flags &= _bit(multiple + fraction >= multiple);
+            flags &= _bit(multiple + fraction == product);
             return flags == 1;
         }
     }
