@@ -421,8 +421,10 @@ Replay validates every raw report before constructing the contract-level
 inventory. A shared complete endpoint history can witness both frontier
 prediction and commitment.
 The production checks use the pinned cvc5 executable through Halmos. Accounting
-uses Solidity storage, one-second branch pruning, 300 seconds per assertion and
-1,800 seconds per independent invocation. Router checks retain generic storage,
+uses Solidity storage and enables arithmetic abstraction and refinement in
+cvc5's bit-blasting solver (`--bv-solver=bitblast --bv-abstraction`), retaining
+native bit-vector semantics. Its limits are one-second branch pruning,
+300 seconds per assertion and 1,800 seconds per independent invocation. Router checks retain generic storage,
 five-second branch pruning, 120 seconds per assertion and 900 seconds per
 invocation. Other symbolic checks retain Z3 and their existing bounds. Both
 solver versions are checked before replay begins. A timeout never qualifies

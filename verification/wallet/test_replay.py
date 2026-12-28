@@ -734,7 +734,7 @@ class Acceptance(unittest.TestCase):
     def test_symbolic_profiles_preserve_solver_and_execution_bounds(self):
         profiles = (
             ("ProductionAccountingFV", "solidity", "1s", "300s", 1800,
-             ["--solver-command", "cvc5 --lang=smt2 --produce-models"]),
+             ["--solver-command", "cvc5 --lang=smt2 --produce-models --bv-solver=bitblast --bv-abstraction"]),
             ("RouterSettlementFV", "generic", "5s", "120s", 900,
              ["--solver-command", "cvc5 --lang=smt2 --produce-models"]),
             ("MathFV", "generic", "5s", "30s", 500, ["--solver", "z3"]),

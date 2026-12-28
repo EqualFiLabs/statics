@@ -1459,7 +1459,8 @@ def run_symbolic_contract(directory, contract, expected, env, diagnostic=False):
     production = contract in PRODUCTION_SYMBOLIC
     accounting = contract == "ProductionAccountingFV"
     groups = [{name: expected[name]} for name in sorted(expected)] if production else [expected]
-    command = "cvc5 --lang=smt2 --produce-models"
+    command = "cvc5 --lang=smt2 --produce-models" + (
+        " --bv-solver=bitblast --bv-abstraction" if accounting else "")
     solver = (["--solver-command", command] if production else ["--solver", "z3"])
     tests, log, part_paths = [], "", []
     for index, selected in enumerate(groups):
