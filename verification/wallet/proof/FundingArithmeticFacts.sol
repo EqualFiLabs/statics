@@ -129,16 +129,25 @@ library FundingArithmeticFacts {
         returns (bool)
     {
         if (whole > type(uint16).max || thirdResidue >= 3 || quarterResidue >= 4) return false;
-        uint256 expected;
-        unchecked {
-            // The guarded grid is below 65,537*RAY; even its triple is below 2**108.
-            expected = RAY * whole + (RAY / 3) * thirdResidue + (RAY / 4) * quarterResidue;
-        }
+        uint256 expected = uint256(mixedGrid128(uint128(whole), uint128(thirdResidue), uint128(quarterResidue)));
         uint256 flags = 1;
         flags &= _bit(index == expected);
         flags &= _bit(payoutHolds(3, index));
         flags &= _bit(payoutHolds(1, index));
         return flags == 1;
+    }
+
+    function mixedGrid128(uint128 whole, uint128 thirdResidue, uint128 quarterResidue) internal pure returns (uint128) {
+        assert(whole <= type(uint16).max);
+        assert(thirdResidue < 3);
+        assert(quarterResidue < 4);
+        unchecked {
+            // The guarded grid is below 65,537*RAY; even its triple is below 2**108.
+            uint128 scale = uint128(RAY);
+            uint128 thirdScale = uint128(RAY / 3);
+            uint128 quarterScale = uint128(RAY / 4);
+            return scale * whole + thirdScale * thirdResidue + quarterScale * quarterResidue;
+        }
     }
 
     function capacityHolds(uint256 index, uint256 supply) internal pure returns (bool) {

@@ -419,13 +419,19 @@ contract ProductionAccountingFV is Test {
         flags &= _bit(_narrowProduct(4, parts.quarterWhole) + parts.quarterResidue == second);
         flags &= _bit(parts.whole <= type(uint16).max);
         assert(flags == 1);
-        uint256[3] memory grid;
-        grid[0] = _narrowProduct(RAY, parts.thirdWhole) + _narrowProduct(RAY / 3, parts.thirdResidue);
-        grid[1] = _narrowProduct(RAY, parts.quarterWhole) + _narrowProduct(RAY / 4, parts.quarterResidue);
-        grid[2] = _narrowProduct(RAY, parts.whole) + _narrowProduct(RAY / 3, parts.thirdResidue)
-            + _narrowProduct(RAY / 4, parts.quarterResidue);
-        assert(grid[0] + grid[1] == grid[2]);
-        assert(grid[1] == _narrowProduct(RAY / 4, second));
+        uint128 thirdWhole = uint128(parts.thirdWhole);
+        uint128 quarterWhole = uint128(parts.quarterWhole);
+        uint128 thirdResidue = uint128(parts.thirdResidue);
+        uint128 quarterResidue = uint128(parts.quarterResidue);
+        uint128 whole = thirdWhole + quarterWhole;
+        assert(uint256(whole) == parts.whole);
+        uint128[3] memory grid;
+        grid[0] = FundingArithmeticFacts.mixedGrid128(thirdWhole, thirdResidue, 0);
+        grid[1] = FundingArithmeticFacts.mixedGrid128(quarterWhole, 0, quarterResidue);
+        grid[2] = FundingArithmeticFacts.mixedGrid128(whole, thirdResidue, quarterResidue);
+        uint128 additiveGrid = grid[0] + grid[1];
+        assert(additiveGrid == grid[2]);
+        assert(uint256(grid[1]) == _narrowProduct(RAY / 4, second));
     }
 
     function check_IndexCapacityFrontier(uint16 headroom) public {
@@ -833,8 +839,9 @@ contract ProductionAccountingFV is Test {
         assert(whole <= type(uint16).max);
         assert(thirdResidue < 3);
         assert(quarterResidue < 4);
-        uint256 grid = _narrowProduct(RAY, whole) + _narrowProduct(RAY / 3, thirdResidue)
-            + _narrowProduct(RAY / 4, quarterResidue);
+        uint256 grid = uint256(
+            FundingArithmeticFacts.mixedGrid128(uint128(whole), uint128(thirdResidue), uint128(quarterResidue))
+        );
         assert(grid <= type(uint128).max);
         assert(index == grid);
         vm.assume(FundingArithmeticFacts.mixedPayoutHolds(whole, thirdResidue, quarterResidue, index));
