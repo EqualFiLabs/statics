@@ -124,7 +124,7 @@ tests before either stage to check that replay rejects missing evidence.
 | Foundry credit and backing suite | Five concrete witnesses for the bounded credit checks and two Diamond flows for the close orders with healthy and impaired redemption. |
 | Foundry reward history suite | Fourteen concrete witnesses for the bounded accrual, claim and isolation checks and eight composed Diamond flow tests. |
 | Foundry fee settlement and conversion custody suite | Nine named witnesses for the bounded checks, eight composed Diamond and PoolManager flows and six named router regressions. |
-| Foundry production refinement suite | Twelve accounting endpoint witnesses, four router transition witnesses, two router rejection tests and two composed Diamond histories.  It also requires 128 capacity matrix sections covering 131,072 complete production-ledger histories over both full uint16 headroom domains. |
+| Foundry production refinement suite | Thirteen accounting endpoint witnesses, including a 25-history claim partition census, four router transition witnesses, two router rejection tests and two composed Diamond histories. It also requires 128 capacity matrix sections covering 131,072 complete production-ledger histories over both full uint16 headroom domains. |
 
 - Solidity uses Cancun, 200 optimizer runs and IPFS metadata with CBOR.
   Statics uses solc 0.8.33. Dependency compilation follows the repository's
@@ -354,6 +354,13 @@ Numeric accounting and entitlement preservation use separate required checks
 with identical production funding and claim operations. Their conjunction
 retains the original obligations. Complete concrete histories execute both
 assertion groups.
+The claim checks dispatch exhaustively over the nine input remainder pairs
+modulo three. Literal remainders are asserted equal to the actual input
+remainders; no partition narrows the combined positive uint16 domain. A
+concrete witness runs all 25 ordered funding pairs from one through five,
+restoring the fixture and resetting time for each complete history. The
+replay requires its exact history count and unique-case mask within that
+named passing test.
 Terminal burns, claims and dust remain in the complete concrete endpoint
 histories. Two exhaustive matrix families each vary uint16 headroom across all 65,536
 capacity frontiers constructed in the ledger fixture. Each history compares the

@@ -42,6 +42,13 @@ contract ProductionAccountingFV is Test {
         uint256 current;
     }
 
+    struct ClaimInputs {
+        uint256 first;
+        uint256 second;
+        bool numeric;
+        bool frame;
+    }
+
     struct Frontier {
         uint256 funded;
         uint256 index;
@@ -110,15 +117,40 @@ contract ProductionAccountingFV is Test {
     {
         require(msg.sender == address(this));
         require(first > 0 && first <= type(uint16).max && second > 0 && second <= type(uint16).max);
-        _assertArithmeticCutpoint(first, 3);
-        _assertArithmeticCutpoint(second, 3);
-        _assertArithmeticCutpoint(first + second, 3);
-        ClaimIndices memory indices = _assertClaimPayoutCutpoints(first, second, numeric, frame);
+        ClaimInputs memory input = ClaimInputs(first, second, numeric, frame);
+        uint256 firstResidue = _smallAmount(first) % 3;
+        uint256 secondResidue = _smallAmount(second) % 3;
+        assert(firstResidue < 3);
+        assert(secondResidue < 3);
+        // The checked residues exhaust all nine cases over the unchanged input domain.
+        if (firstResidue == 0) {
+            if (secondResidue == 0) return _claimPartition(input, 0, 0);
+            if (secondResidue == 1) return _claimPartition(input, 0, 1);
+            return _claimPartition(input, 0, 2);
+        }
+        if (firstResidue == 1) {
+            if (secondResidue == 0) return _claimPartition(input, 1, 0);
+            if (secondResidue == 1) return _claimPartition(input, 1, 1);
+            return _claimPartition(input, 1, 2);
+        }
+        if (secondResidue == 0) return _claimPartition(input, 2, 0);
+        if (secondResidue == 1) return _claimPartition(input, 2, 1);
+        return _claimPartition(input, 2, 2);
+    }
+
+    function _claimPartition(ClaimInputs memory input, uint256 firstResidue, uint256 secondResidue)
+        private
+        returns (ClaimReference memory ref)
+    {
+        _assertArithmeticCutpoint(input.first, 3);
+        _assertArithmeticCutpoint(input.second, 3);
+        _assertArithmeticCutpoint(input.first + input.second, 3);
+        ClaimIndices memory indices = _assertClaimPayoutCutpoints(input, firstResidue, secondResidue);
         _assertOrdinaryCapacityCutpoint(indices.first, 3);
         _mintPair(1, 2);
         vm.warp(124 hours);
-        ledger.accrueReserved(ASSET, first);
-        ledger.accrueReserved(NEIGHBOR, second);
+        ledger.accrueReserved(ASSET, input.first);
+        ledger.accrueReserved(NEIGHBOR, input.second);
         (uint256 firstIndex,,,) = ledger.rewardIndexState(ASSET);
         assert(firstIndex == indices.first);
         {
@@ -129,7 +161,7 @@ contract ProductionAccountingFV is Test {
         // The constant flags select obligations only. Both checks execute every funding and claim.
         // Their conjunction has the original numeric and frame obligations on the same mutations.
         uint256[3] memory prior;
-        if (frame) {
+        if (input.frame) {
             prior[0] = ledger.earned(BOB, ASSET);
             prior[1] = ledger.earned(ALICE, NEIGHBOR);
             prior[2] = ledger.earned(BOB, NEIGHBOR);
@@ -140,59 +172,62 @@ contract ProductionAccountingFV is Test {
             _assertAliceRewardState(firstIndex, 0, 1, 0, fraction);
             assert(fraction / RAY == 0 && fraction % RAY == fraction);
         }
-        if (numeric) _assertFloor(firstPaid, first, 3);
-        if (frame) {
+        if (input.numeric) _assertFloor(firstPaid, input.first, 3);
+        if (input.frame) {
             assert(ledger.earned(BOB, ASSET) == prior[0]);
             assert(ledger.earned(ALICE, NEIGHBOR) == prior[1] && ledger.earned(BOB, NEIGHBOR) == prior[2]);
         }
 
-        ledger.accrueReserved(ASSET, second);
-        uint256 total = first + second;
-        if (numeric) _assertThreeShareBook(total);
+        ledger.accrueReserved(ASSET, input.second);
+        uint256 total = input.first + input.second;
+        if (input.numeric) _assertThreeShareBook(total);
         {
             (uint256 currentIndex,,,) = ledger.rewardIndexState(ASSET);
             assert(currentIndex == indices.current);
         }
         uint256 secondPaid = ledger.takeReward(ALICE, ASSET);
-        if (numeric) {
+        if (input.numeric) {
             ref = ClaimReference(total, firstPaid + secondPaid, ledger.earned(BOB, ASSET));
             _assertFloor(ref.alice, total, 3);
             _assertFloor(ref.bob, 2 * total, 3);
         }
-        if (frame) {
+        if (input.frame) {
             assert(ledger.earned(ALICE, NEIGHBOR) == prior[1] && ledger.earned(BOB, NEIGHBOR) == prior[2]);
         }
     }
 
-    function _assertClaimPayoutCutpoints(uint256 first, uint256 second, bool numeric, bool frame)
+    function _assertClaimPayoutCutpoints(ClaimInputs memory input, uint256 firstResidue, uint256 secondResidue)
         private
         pure
         returns (ClaimIndices memory indices)
     {
-        indices.first = _assertThirdIndex(first);
-        indices.neighbor = _assertThirdIndex(second);
+        uint256 first = input.first;
+        uint256 second = input.second;
+        indices.first = _assertThirdIndex(first, firstResidue);
+        indices.neighbor = _assertThirdIndex(second, secondResidue);
         // RAY = 3*q + 1. Only the two input residues can add one to the neighbor index.
-        (uint256 residueCarry,) = _assertThirdParts(_smallAmount(_smallAmount(first) % 3 + _smallAmount(second) % 3));
+        (uint256 residueCarry,) = _assertThirdParts(_smallAmount(firstResidue + secondResidue));
         uint256 delta = indices.neighbor + residueCarry;
         indices.current = indices.first + delta;
         assert(indices.current == _narrowProduct(RAY, first + second) / 3);
         assert(delta / RAY == _smallAmount(second) / 3);
-        assert(delta % RAY == _narrowProduct(RAY / 3, _smallAmount(second) % 3) + residueCarry);
+        assert(delta % RAY == _narrowProduct(RAY / 3, secondResidue) + residueCarry);
         // Prove each payout fact before ledger branches, then assert the actual index bindings.
         _assertPayoutCutpoint(1, indices.first);
         _assertPayoutCutpoint(1, indices.neighbor);
-        if (frame) {
+        if (input.frame) {
             _assertPayoutCutpoint(2, indices.first);
             _assertPayoutCutpoint(2, indices.neighbor);
         }
         _assertPayoutCutpoint(1, delta);
-        if (numeric) _assertPayoutCutpoint(2, indices.current);
+        if (input.numeric) _assertPayoutCutpoint(2, indices.current);
     }
 
-    function _assertThirdIndex(uint256 amount) private pure returns (uint256 index) {
+    function _assertThirdIndex(uint256 amount, uint256 knownResidue) private pure returns (uint256 index) {
         amount = _smallAmount(amount);
         (uint256 whole, uint256 residue) = _assertThirdParts(amount);
-        uint256 fraction = _narrowProduct(RAY / 3, residue);
+        assert(knownResidue == residue);
+        uint256 fraction = _narrowProduct(RAY / 3, knownResidue);
         index = _narrowProduct(RAY, whole) + fraction;
         assert(index == _narrowProduct(RAY, amount) / 3);
         assert(index / RAY == whole && index % RAY == fraction);
@@ -425,6 +460,27 @@ contract ProductionAccountingFV is Test {
 
     function testReachabilitySymbolicClaimCarry() public {
         this.path_SymbolicClaimConservation(2, 2);
+    }
+
+    function testReachabilitySymbolicClaimPartitions() public {
+        uint256 snapshot = vm.snapshotState();
+        uint256 coverage;
+        uint256 histories;
+        for (uint256 first = 1; first <= 5; ++first) {
+            for (uint256 second = 1; second <= 5; ++second) {
+                vm.warp(100 hours);
+                this.path_SymbolicClaimConservation(first, second);
+                assert(vm.revertToState(snapshot));
+                uint256 bit = uint256(1) << ((first - 1) * 5 + second - 1);
+                assert(bit != 0 && (coverage & bit) == 0);
+                coverage |= bit;
+                ++histories;
+            }
+        }
+        assert(histories == 25);
+        assert(coverage == 0x1ffffff);
+        emit log_named_uint("claim partition histories", histories);
+        emit log_named_uint("claim partition coverage", coverage);
     }
 
     function testReachabilitySymbolicDenominatorMinimum() public {
