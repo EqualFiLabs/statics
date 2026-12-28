@@ -58,6 +58,14 @@ contract ProductionAccountingFV is Test {
         bool frame;
     }
 
+    struct MixedParts {
+        uint256 thirdWhole;
+        uint256 quarterWhole;
+        uint256 thirdResidue;
+        uint256 quarterResidue;
+        uint256 whole;
+    }
+
     struct Frontier {
         uint256 funded;
         uint256 index;
@@ -352,15 +360,16 @@ contract ProductionAccountingFV is Test {
     function _denominatorPrefix(uint256 first, uint256 second) private returns (ClaimReference memory ref) {
         require(msg.sender == address(this));
         require(first > 0 && first <= type(uint16).max && second > 0 && second <= type(uint16).max);
-        _assertArithmeticCutpoint(first, 3);
+        MixedParts memory parts = _assertMixedParts(first, second);
         _assertArithmeticCutpoint(second, 4);
+        uint256 secondIndex = _narrowProduct(RAY, second) / 4;
+        _assertFloor(second / 4, secondIndex, RAY);
+        _assertArithmeticCutpoint(first, 3);
         {
             uint256 referenceIndex = _narrowProduct(RAY, first) / 3;
             _assumeFundingCapacity(first, referenceIndex, 4);
             _assertOrdinaryCapacityCutpoint(referenceIndex, 4);
         }
-        uint256 secondIndex = _narrowProduct(RAY, second) / 4;
-        _assertFloor(second / 4, secondIndex, RAY);
         token.mint(ALICE, 3);
         vm.warp(124 hours);
         ledger.accrueReserved(ASSET, first);
@@ -376,8 +385,16 @@ contract ProductionAccountingFV is Test {
         uint256 index = firstIndex + secondIndex;
         _assertBook(ASSET, index, 0, first + second);
         (uint256 currentIndex,,,) = ledger.rewardIndexState(ASSET);
+        assert(currentIndex == index);
         // Prove limb and remainder bounds for the pending-share payout deltas.
+        _assumeMixedPayout(parts.whole, parts.thirdResidue, parts.quarterResidue, currentIndex);
         _assertPayoutCutpoint(3, currentIndex);
+        {
+            assert(currentIndex >= firstIndex);
+            uint256 delta = currentIndex - firstIndex;
+            assert(delta == secondIndex);
+            _assumeMixedPayout(parts.quarterWhole, 0, parts.quarterResidue, delta);
+        }
         _assertPayoutCutpoint(1, currentIndex - firstIndex);
         uint256 alice = ledger.earned(ALICE, ASSET);
         uint256 bob = ledger.earned(BOB, ASSET);
@@ -386,6 +403,23 @@ contract ProductionAccountingFV is Test {
         assert(ledger.earned(ALICE, NEIGHBOR) == 0 && ledger.earned(BOB, NEIGHBOR) == 0);
 
         ref = ClaimReference(first + second, alice, bob);
+    }
+
+    function _assertMixedParts(uint256 first, uint256 second) private pure returns (MixedParts memory parts) {
+        first = _smallAmount(first);
+        second = _smallAmount(second);
+        (parts.thirdWhole, parts.thirdResidue) = _assertThirdParts(first);
+        parts.quarterWhole = _smallAmount(second / 4);
+        parts.quarterResidue = _smallAmount(second % 4);
+        parts.whole = parts.thirdWhole + parts.quarterWhole;
+        uint256 flags = 1;
+        flags &= _bit(parts.thirdWhole <= type(uint16).max);
+        flags &= _bit(parts.quarterWhole <= type(uint16).max);
+        flags &= _bit(parts.thirdResidue < 3);
+        flags &= _bit(parts.quarterResidue < 4);
+        flags &= _bit(_narrowProduct(4, parts.quarterWhole) + parts.quarterResidue == second);
+        flags &= _bit(parts.whole <= type(uint16).max);
+        assert(flags == 1);
     }
 
     function check_IndexCapacityFrontier(uint16 headroom) public {
@@ -783,6 +817,21 @@ contract ProductionAccountingFV is Test {
         assert(remainder == mulmod(amount, RAY, 3));
         // The observed remainder is matched before applying its enumerated pure normalization facts.
         vm.assume(FundingArithmeticFacts.fundingRemainderHolds(amount, remainder));
+    }
+
+    function _assumeMixedPayout(uint256 whole, uint256 thirdResidue, uint256 quarterResidue, uint256 index)
+        private
+        view
+    {
+        if (!fundingSummaryMode) return;
+        assert(whole <= type(uint16).max);
+        assert(thirdResidue < 3);
+        assert(quarterResidue < 4);
+        uint256 grid = _narrowProduct(RAY, whole) + _narrowProduct(RAY / 3, thirdResidue)
+            + _narrowProduct(RAY / 4, quarterResidue);
+        assert(grid <= type(uint128).max);
+        assert(index == grid);
+        vm.assume(FundingArithmeticFacts.mixedPayoutHolds(whole, thirdResidue, quarterResidue, index));
     }
 
     function _headroomTopUp(uint256 factor, uint256 headroom) private pure returns (uint256) {
