@@ -262,10 +262,31 @@ contract ProductionAccountingFV is Test {
         assert(total <= type(uint32).max);
         uint256 normalizedTotal = uint32(total);
         assert(normalizedTotal == total);
+        uint256[3] memory whole;
+        uint256[3] memory residue;
+        (whole[0], residue[0]) = _assertThirdParts(_smallAmount(input.first));
+        (whole[1], residue[1]) = _assertThirdParts(_smallAmount(input.second));
+        (whole[2], residue[2]) = _assertThirdParts(normalizedTotal);
+        uint256 smallFlags = 1;
+        smallFlags &= _bit(whole[0] <= type(uint16).max);
+        smallFlags &= _bit(whole[1] <= type(uint16).max);
+        smallFlags &= _bit(whole[2] <= type(uint16).max);
+        smallFlags &= _bit(residue[0] == firstResidue);
+        smallFlags &= _bit(residue[1] == secondResidue);
+        smallFlags &= _bit(whole[2] == whole[0] + whole[1] + residueCarry);
+        smallFlags &= _bit(residue[2] == (firstResidue + secondResidue) % 3);
+        assert(smallFlags == 1);
         uint256 flags = 1;
         flags &= _bit(total / 3 == input.first / 3 + input.second / 3 + residueCarry);
         flags &= _bit(total % 3 == (firstResidue + secondResidue) % 3);
         assert(flags == 1);
+        {
+            uint256[3] memory grid;
+            grid[0] = _narrowProduct(RAY, whole[0]) + _narrowProduct(RAY / 3, firstResidue);
+            grid[1] = _narrowProduct(RAY, whole[1]) + _narrowProduct(RAY / 3, secondResidue);
+            grid[2] = _narrowProduct(RAY, whole[2]) + _narrowProduct(RAY / 3, residue[2]);
+            assert(grid[0] + (grid[1] + residueCarry) == grid[2]);
+        }
         // Match the original wide expression to the normalized operand covered by the funding facts.
         assert(_narrowProduct(RAY, input.first + input.second) == _narrowProduct(RAY, normalizedTotal));
     }
