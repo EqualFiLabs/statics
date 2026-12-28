@@ -144,9 +144,9 @@ contract ProductionAccountingFV is Test {
     {
         input.first = _assertReconstructedAmount(input.first, firstResidue);
         input.second = _assertReconstructedAmount(input.second, secondResidue);
-        _assertArithmeticCutpoint(input.first, 3);
-        _assertArithmeticCutpoint(input.second, 3);
-        _assertArithmeticCutpoint(input.first + input.second, 3);
+        _assertThirdArithmeticCutpoint(input.first, firstResidue);
+        _assertThirdArithmeticCutpoint(input.second, secondResidue);
+        _assertThirdArithmeticCutpoint(input.first + input.second, (firstResidue + secondResidue) % 3);
         ClaimIndices memory indices = _assertClaimPayoutCutpoints(input, firstResidue, secondResidue);
         _assertOrdinaryCapacityCutpoint(indices.first, 3);
         _mintPair(1, 2);
@@ -613,12 +613,28 @@ contract ProductionAccountingFV is Test {
         assert(high + carry == supply - 1);
     }
 
+    function _assertThirdArithmeticCutpoint(uint256 amount, uint256 knownResidue) private pure {
+        amount = _smallAmount(amount);
+        assert(amount <= 2 * uint256(type(uint16).max));
+        (uint256 whole, uint256 residue) = _assertThirdParts(amount);
+        assert(knownResidue == residue);
+        assert(whole <= 2 * uint256(type(uint16).max) / 3);
+        uint256 expectedQuotient = _narrowProduct(RAY, uint16(whole)) + _narrowProduct(RAY / 3, knownResidue);
+        // RAY = 3*q + 1, so the literal residue also reconstructs the scaled product.
+        uint256 product = _narrowProduct(3, expectedQuotient) + knownResidue;
+        assert(product == _narrowProduct(RAY, amount));
+        _assertArithmeticCutpoint(amount, 3, product);
+    }
+
     function _assertArithmeticCutpoint(uint256 amount, uint256 denominator) private pure {
         // Assert these arithmetic facts before production calls, so each is a checked obligation.
         // Guarded callers use fixed positive denominators and amounts within the uint32 range.
         amount = _smallAmount(amount);
         if (denominator == 3) _assertThirdParts(amount);
-        uint256 product = _narrowProduct(RAY, amount);
+        _assertArithmeticCutpoint(amount, denominator, _narrowProduct(RAY, amount));
+    }
+
+    function _assertArithmeticCutpoint(uint256 amount, uint256 denominator, uint256 product) private pure {
         assert(product < MAX);
         assert(product <= type(uint128).max);
         product = uint128(product);
