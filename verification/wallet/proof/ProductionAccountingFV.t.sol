@@ -264,12 +264,12 @@ contract ProductionAccountingFV is Test {
         vm.warp(124 hours);
         // Expanding prefix = INDEX_BASE_PREFIX - headroom gives these same references.
         // A uint16 headroom keeps both subtractions positive and headroom * RAY representable.
-        uint256 funded = INDEX_BASE_FUNDED - 3 * headroom;
+        uint256 funded = INDEX_BASE_FUNDED - _narrowProduct(3, headroom);
         uint256 index = INDEX_BASE_INDEX - _narrowProduct(RAY, headroom);
         // The constant seed and small top-up have the same denominator and accounting period.
         // They reach the original symbolic funding's exact index, carry and indexed amount.
         ledger.accrueReserved(ASSET, INDEX_SEED_FUNDED);
-        ledger.accrueReserved(ASSET, 3 * (MAX_HEADROOM - headroom));
+        ledger.accrueReserved(ASSET, _narrowProduct(3, MAX_HEADROOM - headroom));
         _assertBook(ASSET, index, 1, funded);
         (,,, uint256 assigned) = ledger.rewardIndexState(ASSET);
         assert(assigned == 0 && ledger.treasuryDust(ASSET) == 0);
@@ -279,7 +279,7 @@ contract ProductionAccountingFV is Test {
         assert(ledger.effectiveEligibleShares() == 4);
 
         // RAY is divisible by four, so adding headroom * RAY to index room adds exactly 4*headroom.
-        uint256 capacity = INDEX_BASE_CAPACITY + 4 * headroom;
+        uint256 capacity = INDEX_BASE_CAPACITY + _narrowProduct(4, headroom);
         ref = Frontier(funded, index, capacity);
     }
 
@@ -336,14 +336,14 @@ contract ProductionAccountingFV is Test {
         vm.warp(124 hours);
         // funded = MAX - 2*(headroom+1), hence floor((funded-1)/2) = AMOUNT_BASE_INDEX-headroom.
         // The full uint16 headroom range fits below both compile-time bases.
-        uint256 funded = AMOUNT_BASE_FUNDED - 2 * headroom;
+        uint256 funded = AMOUNT_BASE_FUNDED - _narrowProduct(2, headroom);
         uint256 index = AMOUNT_BASE_INDEX - headroom;
         // Claiming the constant seed before the small top-up avoids a symbolic wide mulDiv.
         // The second claim restores the original single-funding claim's checkpoint and credit.
         ledger.accrueReserved(ASSET, AMOUNT_SEED_FUNDED);
         uint256 paid = ledger.takeReward(ALICE, ASSET);
         assert(paid == AMOUNT_SEED_FUNDED - 1);
-        ledger.accrueReserved(ASSET, 2 * (MAX_HEADROOM - headroom));
+        ledger.accrueReserved(ASSET, _narrowProduct(2, MAX_HEADROOM - headroom));
         paid += ledger.takeReward(ALICE, ASSET);
         assert(paid == funded - 1);
         _assertBook(ASSET, index, RAY, funded);
@@ -353,7 +353,7 @@ contract ProductionAccountingFV is Test {
         _assertAliceRewardState(index, 0, 2 * RAY, 0, 0);
 
         token.mint(BOB, 2 * RAY);
-        uint256 capacity = 2 * headroom + 3;
+        uint256 capacity = _narrowProduct(2, headroom) + 3;
         assert(ledger.canAccrueReserved(ASSET, capacity - 1));
         assert(!ledger.canAccrueReserved(ASSET, capacity));
         vm.warp(148 hours);
@@ -417,8 +417,8 @@ contract ProductionAccountingFV is Test {
 
     function _assertIndexCapacityCutpoints(uint256 headroom) private pure {
         uint256 index = INDEX_BASE_INDEX - _narrowProduct(RAY, headroom);
-        uint256 capacity = INDEX_BASE_CAPACITY + 4 * headroom;
-        _assertArithmeticCutpoint(3 * (MAX_HEADROOM - headroom), 3);
+        uint256 capacity = INDEX_BASE_CAPACITY + _narrowProduct(4, headroom);
+        _assertArithmeticCutpoint(_narrowProduct(3, MAX_HEADROOM - headroom), 3);
         _assertArithmeticCutpoint(capacity - 1, 4);
         _assertArithmeticCutpoint(capacity, 4);
         _assertArithmeticCutpoint(capacity + 1, 4);
@@ -430,8 +430,8 @@ contract ProductionAccountingFV is Test {
 
     function _assertIndexedAmountCapacityCutpoints(uint256 headroom) private pure {
         uint256 index = AMOUNT_BASE_INDEX - headroom;
-        uint256 capacity = 2 * headroom + 3;
-        uint256 topUp = 2 * (MAX_HEADROOM - headroom);
+        uint256 capacity = _narrowProduct(2, headroom) + 3;
+        uint256 topUp = _narrowProduct(2, MAX_HEADROOM - headroom);
         _assertArithmeticCutpoint(topUp, 2 * RAY);
         _assertArithmeticCutpoint(topUp, RAY);
         _assertArithmeticCutpoint(capacity - 1, 4 * RAY);
@@ -484,7 +484,13 @@ contract ProductionAccountingFV is Test {
         assert(amount <= type(uint32).max);
         uint256 product = _narrowProduct(RAY, amount);
         assert(product < MAX);
-        assert(mulmod(amount, RAY, MAX) == product);
+        uint256 rawProduct;
+        unchecked {
+            // The checked operand bounds above prove this multiplication cannot overflow.
+            rawProduct = amount * RAY;
+        }
+        assert(rawProduct == product);
+        assert(mulmod(amount, RAY, MAX) == rawProduct);
         uint256 remainder = product % denominator;
         assert(remainder < denominator);
         assert(mulmod(amount, RAY, denominator) == remainder);
