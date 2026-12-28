@@ -269,7 +269,7 @@ contract ProductionAccountingFV is Test {
         // The constant seed and small top-up have the same denominator and accounting period.
         // They reach the original symbolic funding's exact index, carry and indexed amount.
         ledger.accrueReserved(ASSET, INDEX_SEED_FUNDED);
-        ledger.accrueReserved(ASSET, _narrowProduct(3, MAX_HEADROOM - headroom));
+        ledger.accrueReserved(ASSET, _headroomTopUp(3, headroom));
         _assertBook(ASSET, index, 1, funded);
         (,,, uint256 assigned) = ledger.rewardIndexState(ASSET);
         assert(assigned == 0 && ledger.treasuryDust(ASSET) == 0);
@@ -279,7 +279,7 @@ contract ProductionAccountingFV is Test {
         assert(ledger.effectiveEligibleShares() == 4);
 
         // RAY is divisible by four, so adding headroom * RAY to index room adds exactly 4*headroom.
-        uint256 capacity = INDEX_BASE_CAPACITY + _narrowProduct(4, headroom);
+        uint256 capacity = _smallAmount(INDEX_BASE_CAPACITY + _narrowProduct(4, headroom));
         ref = Frontier(funded, index, capacity);
     }
 
@@ -343,7 +343,7 @@ contract ProductionAccountingFV is Test {
         ledger.accrueReserved(ASSET, AMOUNT_SEED_FUNDED);
         uint256 paid = ledger.takeReward(ALICE, ASSET);
         assert(paid == AMOUNT_SEED_FUNDED - 1);
-        ledger.accrueReserved(ASSET, _narrowProduct(2, MAX_HEADROOM - headroom));
+        ledger.accrueReserved(ASSET, _headroomTopUp(2, headroom));
         paid += ledger.takeReward(ALICE, ASSET);
         assert(paid == funded - 1);
         _assertBook(ASSET, index, RAY, funded);
@@ -353,8 +353,8 @@ contract ProductionAccountingFV is Test {
         _assertAliceRewardState(index, 0, 2 * RAY, 0, 0);
 
         token.mint(BOB, 2 * RAY);
-        uint256 capacity = _narrowProduct(2, headroom) + 3;
-        assert(ledger.canAccrueReserved(ASSET, capacity - 1));
+        uint256 capacity = _smallAmount(_narrowProduct(2, headroom) + 3);
+        assert(ledger.canAccrueReserved(ASSET, _smallAmount(capacity - 1)));
         assert(!ledger.canAccrueReserved(ASSET, capacity));
         vm.warp(148 hours);
         assert(ledger.effectiveEligibleShares() == 4 * RAY);
@@ -417,8 +417,8 @@ contract ProductionAccountingFV is Test {
 
     function _assertIndexCapacityCutpoints(uint256 headroom) private pure {
         uint256 index = INDEX_BASE_INDEX - _narrowProduct(RAY, headroom);
-        uint256 capacity = INDEX_BASE_CAPACITY + _narrowProduct(4, headroom);
-        _assertArithmeticCutpoint(_narrowProduct(3, MAX_HEADROOM - headroom), 3);
+        uint256 capacity = _smallAmount(INDEX_BASE_CAPACITY + _narrowProduct(4, headroom));
+        _assertArithmeticCutpoint(_headroomTopUp(3, headroom), 3);
         _assertArithmeticCutpoint(capacity - 1, 4);
         _assertArithmeticCutpoint(capacity, 4);
         _assertArithmeticCutpoint(capacity + 1, 4);
@@ -430,8 +430,8 @@ contract ProductionAccountingFV is Test {
 
     function _assertIndexedAmountCapacityCutpoints(uint256 headroom) private pure {
         uint256 index = AMOUNT_BASE_INDEX - headroom;
-        uint256 capacity = _narrowProduct(2, headroom) + 3;
-        uint256 topUp = _narrowProduct(2, MAX_HEADROOM - headroom);
+        uint256 capacity = _smallAmount(_narrowProduct(2, headroom) + 3);
+        uint256 topUp = _headroomTopUp(2, headroom);
         _assertArithmeticCutpoint(topUp, 2 * RAY);
         _assertArithmeticCutpoint(topUp, RAY);
         _assertArithmeticCutpoint(capacity - 1, 4 * RAY);
@@ -481,7 +481,7 @@ contract ProductionAccountingFV is Test {
     function _assertArithmeticCutpoint(uint256 amount, uint256 denominator) private pure {
         // Assert these arithmetic facts before production calls, so each is a checked obligation.
         // Guarded callers use fixed positive denominators and amounts within the uint32 range.
-        assert(amount <= type(uint32).max);
+        amount = _smallAmount(amount);
         uint256 product = _narrowProduct(RAY, amount);
         assert(product < MAX);
         uint256 rawProduct;
@@ -494,6 +494,18 @@ contract ProductionAccountingFV is Test {
         uint256 remainder = product % denominator;
         assert(remainder < denominator);
         assert(mulmod(amount, RAY, denominator) == remainder);
+    }
+
+    function _headroomTopUp(uint256 factor, uint256 headroom) private pure returns (uint256) {
+        uint256 units = MAX_HEADROOM - headroom;
+        assert(units <= type(uint16).max);
+        return _smallAmount(_narrowProduct(factor, uint16(units)));
+    }
+
+    function _smallAmount(uint256 amount) private pure returns (uint256) {
+        // Keep the proven bound explicit in the operands passed to production arithmetic.
+        assert(amount <= type(uint32).max);
+        return uint32(amount);
     }
 
     function _assertFloor(uint256 quotient, uint256 numerator, uint256 denominator) private pure {
@@ -556,14 +568,14 @@ contract ProductionAccountingFV is Test {
 
     function _assertCapacity(uint256 capacity) private {
         assert(capacity > 0);
-        assert(ledger.canAccrueReserved(ASSET, capacity - 1));
+        assert(ledger.canAccrueReserved(ASSET, _smallAmount(capacity - 1)));
         assert(ledger.canAccrueReserved(ASSET, capacity));
         _assertRejected(capacity + 1);
     }
 
     function _assertCapacityPrediction(uint256 capacity) private {
         assert(capacity > 0);
-        assert(ledger.canAccrueReserved(ASSET, capacity - 1));
+        assert(ledger.canAccrueReserved(ASSET, _smallAmount(capacity - 1)));
         assert(ledger.canAccrueReserved(ASSET, capacity));
         _assertRejectedCall(capacity + 1);
     }
@@ -575,6 +587,7 @@ contract ProductionAccountingFV is Test {
     }
 
     function _assertRejectedCall(uint256 amount) private {
+        amount = _smallAmount(amount);
         assert(!ledger.canAccrueReserved(ASSET, amount));
         (bool ok, bytes memory reason) = address(ledger).call(abi.encodeCall(ledger.accrueReserved, (ASSET, amount)));
         assert(
