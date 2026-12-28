@@ -1034,7 +1034,7 @@ PRODUCTION_SYMBOLIC = {
     "ProductionAccountingFV": {
         "check_SymbolicClaimConservation(uint16,uint16)": 64,
         "check_SymbolicClaimFrame(uint16,uint16)": 70,
-        "check_SymbolicDenominatorChange(uint16,uint16)": 4,
+        "check_SymbolicDenominatorChange(uint16,uint16)": 8,
     },
     "RouterSettlementFV": {
         "check_RouterSalePreservesOpening(uint256,uint256,uint256)": 2,
