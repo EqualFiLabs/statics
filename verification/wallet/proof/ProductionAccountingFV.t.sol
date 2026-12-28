@@ -108,6 +108,11 @@ contract ProductionAccountingFV is Test {
         _assertArithmeticCutpoint(second, 3);
         _assertArithmeticCutpoint(first + second, 3);
         _assertOrdinaryCapacityCutpoint(_narrowProduct(RAY, first) / 3, 3);
+        if (frame) {
+            // Prove pure view arithmetic before mutations, then bind the actual indices below.
+            _assertPayoutCutpoint(2, _narrowProduct(RAY, first) / 3);
+            _assertPayoutCutpoint(2, _narrowProduct(RAY, second) / 3);
+        }
         _mintPair(1, 2);
         vm.warp(124 hours);
         ledger.accrueReserved(ASSET, first);
@@ -118,8 +123,8 @@ contract ProductionAccountingFV is Test {
             _assertPayoutCutpoint(1, firstIndex);
             _assertPayoutCutpoint(1, neighborIndex);
             if (frame) {
-                _assertPayoutCutpoint(2, firstIndex);
-                _assertPayoutCutpoint(2, neighborIndex);
+                assert(firstIndex == _narrowProduct(RAY, first) / 3);
+                assert(neighborIndex == _narrowProduct(RAY, second) / 3);
             }
         }
 
