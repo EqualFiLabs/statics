@@ -421,9 +421,16 @@ Replay validates every raw report before constructing the contract-level
 inventory. A shared complete endpoint history can witness both frontier
 prediction and commitment.
 The production checks use the pinned cvc5 executable through Halmos. Accounting
-uses Solidity storage and enables arithmetic abstraction and refinement in
-cvc5's bit-blasting solver (`--bv-solver=bitblast --bv-abstraction`), retaining
-native bit-vector semantics. Its limits are one-second branch pruning,
+uses Solidity storage and the versioned `cvc_portfolio.py` runner. It sends each
+unchanged query to two modes of the pinned cvc5: native bit-blasting and
+arithmetic abstraction with exact refinement. It forwards the first complete
+SAT/model or UNSAT response, kills and reaps the other worker, and retains
+Halmos's normal model parsing and arithmetic refinement checks. Unknown, errors and
+incomplete model responses cannot win. Completed conflicting responses fail
+closed. The accounting profile uses one query thread, so at most two solver
+workers share the enclosing job's memory budget. Saved queries, strategy
+responses and termination records stay in the private output's
+`accounting-solvers` directory. Its limits remain one-second branch pruning,
 300 seconds per assertion and 1,800 seconds per independent invocation. Router checks retain generic storage,
 five-second branch pruning, 120 seconds per assertion and 900 seconds per
 invocation. Other symbolic checks retain Z3 and their existing bounds. Both

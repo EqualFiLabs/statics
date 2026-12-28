@@ -1,13 +1,18 @@
 """Check replay acceptance criteria with synthetic results and pinned inventories."""
+import asyncio
 import copy
 import json
+import os
+import shlex
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import replay
+import cvc_portfolio
 
 
 def passing_forge_log(suites):
@@ -734,7 +739,7 @@ class Acceptance(unittest.TestCase):
     def test_symbolic_profiles_preserve_solver_and_execution_bounds(self):
         profiles = (
             ("ProductionAccountingFV", "solidity", "1s", "300s", 1800,
-             ["--solver-command", "cvc5 --lang=smt2 --produce-models --bv-solver=bitblast --bv-abstraction"]),
+             ["--solver-command", shlex.join([sys.executable, "-B", str(replay.KIT / "cvc_portfolio.py")])]),
             ("RouterSettlementFV", "generic", "5s", "120s", 900,
              ["--solver-command", "cvc5 --lang=smt2 --produce-models"]),
             ("MathFV", "generic", "5s", "30s", 500, ["--solver", "z3"]),
@@ -759,10 +764,115 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(len(observed), 1)
                 args, timeout = observed[0]
                 self.assertEqual(timeout, deadline)
+                self.assertEqual(args[args.index("--solver-threads") + 1],
+                                 "1" if contract == "ProductionAccountingFV" else "2")
                 for option, value in (("--storage-layout", storage), ("--solver-timeout-branching", branch),
                                       ("--solver-timeout-assertion", assertion), ("--loop", "32")):
                     self.assertEqual(args[args.index(option) + 1], value)
                 self.assertEqual(args[args.index(solver[0]):args.index(solver[0]) + 2], solver)
+
+    def test_portfolio_accepts_only_complete_solver_protocol(self):
+        accepted = ((0, b"unsat\n", "unsat"),
+                    (0, b"unsat\n" + cvc_portfolio.MODEL_UNAVAILABLE + b"\n", "unsat"),
+                    (0, b"sat\n(\n(define-fun x () Bool true)\n)\n", "sat"),
+                    (0, b'sat\n((define-fun |x(y)| () String "a""(b)"))\n', "sat"))
+        rejected = ((1, b"unsat\n"), (0, b"unknown\n"), (0, b"sat\n"),
+                    (0, b"unsat\nunknown\n"), (0, b"sat\n(error \"missing model\")\n"),
+                    (0, b"warning\nunsat\n"), (0, b"unsat\n(error \"unexpected\")\n"),
+                    (0, b"sat\n(\n"), (0, b"sat\n((define-fun x () Bool true)) garbage"),
+                    (0, b"sat\n(garbage)\n"), (0, b"sat\n((define-fun |x () Bool true))"))
+        for code, output, expected in accepted:
+            with self.subTest(output=output):
+                self.assertEqual(cvc_portfolio.answer(code, output), expected)
+        for code, output in rejected:
+            with self.subTest(output=output):
+                self.assertIsNone(cvc_portfolio.answer(code, output))
+
+    def test_portfolio_waits_after_an_incomplete_strategy(self):
+        incomplete = [sys.executable, "-c", "print('unknown')"]
+        definitive = [sys.executable, "-c", "import time; time.sleep(0.05); print('unsat')"]
+        winner, rows = asyncio.run(cvc_portfolio.race([incomplete, definitive]))
+        self.assertEqual(winner[:2], (1, "unsat"))
+        self.assertEqual(len(rows), 2)
+
+    def test_portfolio_never_promotes_failed_or_unknown_strategies(self):
+        failed = [sys.executable, "-c", "import sys; print('unsat'); sys.exit(2)"]
+        unknown = [sys.executable, "-c", "print('unknown')"]
+        winner, rows = asyncio.run(cvc_portfolio.race([failed, unknown]))
+        self.assertIsNone(winner)
+        self.assertEqual({row["status"] for row in rows}, {"incomplete"})
+
+    def test_portfolio_drains_large_models_and_reaps_losing_child(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "loser.pid"
+            loser = [sys.executable, "-c", "import os,sys,time; from pathlib import Path; "
+                     "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(30)", str(marker)]
+            output = [sys.executable, "-c", "import sys,time; from pathlib import Path; "
+                      "p=Path(sys.argv[1]); deadline=time.monotonic()+3; "
+                      "exec('while not p.exists() and time.monotonic()<deadline: time.sleep(0.01)'); "
+                      "sys.stdout.write('sat\\n(\\n(define-fun x () (_ BitVec 300000) #b'+'0'*300000+')\\n)\\n')",
+                      str(marker)]
+            async def run():
+                return await asyncio.wait_for(cvc_portfolio.race([output, loser]), 5)
+            winner, rows = asyncio.run(run())
+            self.assertEqual(winner[:2], (0, "sat"))
+            self.assertGreater(len(winner[2]), 300000)
+            self.assertTrue(all(row["returncode"] is not None for row in rows))
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(marker.read_text()), 0)
+
+    def test_portfolio_cancellation_reaps_both_children(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            markers = [Path(tmp) / f"child-{index}.pid" for index in range(2)]
+            children = [[sys.executable, "-c", "import os,sys,time; from pathlib import Path; "
+                         "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(30)", str(marker)]
+                        for marker in markers]
+            recorded = []
+            async def run():
+                task = asyncio.create_task(cvc_portfolio.race(
+                    children, lambda *row: recorded.append(row)))
+                async def started():
+                    while not all(marker.exists() for marker in markers):
+                        await asyncio.sleep(0.01)
+                try:
+                    await asyncio.wait_for(started(), 3)
+                finally:
+                    before = asyncio.get_running_loop().time()
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    self.assertLess(asyncio.get_running_loop().time() - before, 2)
+            asyncio.run(run())
+            self.assertEqual(recorded[0][2], "CancelledError")
+            self.assertIsNone(recorded[0][0])
+            for marker in markers:
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(marker.read_text()), 0)
+
+    def test_portfolio_records_startup_failure_after_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recorded = []
+            children = [[sys.executable, "-c", "import time; time.sleep(30)"],
+                        [str(Path(tmp) / "missing-solver")]]
+            with self.assertRaises(FileNotFoundError):
+                asyncio.run(cvc_portfolio.race(children, lambda *row: recorded.append(row)))
+            winner, rows, reason = recorded[0]
+            self.assertIsNone(winner)
+            self.assertEqual(reason, "FileNotFoundError")
+            self.assertTrue(all(row["returncode"] is not None for row in rows))
+
+    def test_portfolio_rechecks_late_conflicting_responses(self):
+        original_wait = asyncio.wait
+        async def late(tasks, **kwargs):
+            finished, _ = await original_wait(tasks, return_when=asyncio.ALL_COMPLETED)
+            first = next(iter(finished))
+            return {first}, finished - {first}
+        recorded = []
+        children = [[sys.executable, "-c", "print('unsat')"],
+                    [sys.executable, "-c", "print('sat\\n(\\n(define-fun x () Bool true)\\n)')"]]
+        with patch.object(cvc_portfolio.asyncio, "wait", late):
+            winner, _ = asyncio.run(cvc_portfolio.race(children, lambda *row: recorded.append(row)))
+        self.assertIsNone(winner)
+        self.assertEqual(recorded[0][2], "conflicting responses")
 
     def test_capacity_run_requires_census_after_successful_execution(self):
         bare = passing_forge_log(replay.CAPACITY_MATRIX)
