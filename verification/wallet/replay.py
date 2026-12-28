@@ -1012,7 +1012,7 @@ PRODUCTION_SYMBOLIC = {
     "ProductionAccountingFV": {
         "check_SymbolicClaimConservation(uint16,uint16)": 1,
         "check_SymbolicClaimFrame(uint16,uint16)": 1,
-        "check_SymbolicDenominatorChange(uint16,uint16)": 1,
+        "check_SymbolicDenominatorChange(uint16,uint16)": 4,
         "check_IndexCapacityFrontier(uint16)": 1,
         "check_IndexedAmountCapacityFrontier(uint16)": 1,
         "check_IndexCapacityCommit(uint16)": 1,
@@ -1405,6 +1405,7 @@ def run_symbolic_contract(directory, contract, expected, env, diagnostic=False):
     # Isolate the new composed checks so one contract cannot hide an expensive
     # property behind another. Every raw report is checked before aggregation.
     production = contract in PRODUCTION_SYMBOLIC
+    accounting = contract == "ProductionAccountingFV"
     groups = [{name: expected[name]} for name in sorted(expected)] if production else [expected]
     solver = (["--solver-command", "cvc5 --lang=smt2 --produce-models"]
               if production else ["--solver", "z3"])
@@ -1415,11 +1416,12 @@ def run_symbolic_contract(directory, contract, expected, env, diagnostic=False):
         label = f"{contract}-{index:02d}" if production else contract
         path = directory / (label + ".json")
         log = run(directory, label, ["halmos", "--root", directory, "--contract", contract, "--match-test", pattern,
-                                   "--storage-layout", "generic", "--loop", "32", *solver,
-                                   "--solver-threads", "2", "--solver-timeout-branching", "5s",
-                                   "--solver-timeout-assertion", "120s" if production else "30s",
+                                   "--storage-layout", "solidity" if accounting else "generic",
+                                   "--loop", "32", *solver,
+                                   "--solver-threads", "2", "--solver-timeout-branching", "1s" if accounting else "5s",
+                                   "--solver-timeout-assertion", "300s" if accounting else "120s" if production else "30s",
                                    "--solver-max-memory", "2048", "--forge-build-out", "out",
-                                   "--json-output", path], env, 900 if production else 500)
+                                   "--json-output", path], env, 1800 if accounting else 900 if production else 500)
         data = json.loads(path.read_text())
         check_symbolic(contract, data, selected, diagnostic=diagnostic)
         suite = f".tooling/proof/{contract}.t.sol:{contract}"

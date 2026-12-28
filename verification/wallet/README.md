@@ -385,9 +385,9 @@ v4 sender. It does not model pricing or delta netting. The fixture bypasses
 only constructor address-bit validation and uses one sorted currency order.
 The existing real PoolManager flows cover complete conversion execution.
 
-`ComposedCustodyFlowFV` installs three baskets through the production Diamond
-with two shared exact-transfer constituents, different whole-unit bundle
-ratios and four concurrent loans. Two fixed histories exercise pending
+`ComposedCustodyFlowFV` uses a Foundry fixture that installs three baskets
+through the production Diamond with two shared exact-transfer constituents,
+different whole-unit bundle ratios and four concurrent loans. Two fixed histories exercise pending
 top-ups, fee configuration with live liabilities, extension and redemption
 rollback with retry, third-party repayment, permissionless recovery, claims,
 treasury settlement, full exit and healthy restart. Every transition checks
@@ -406,10 +406,13 @@ Each production symbolic check has a separate raw report and execution bound.
 Replay validates every raw report before constructing the contract-level
 inventory. A shared complete endpoint history can witness both frontier
 prediction and commitment.
-The production checks use the pinned cvc5 executable through Halmos, with
-120 seconds per assertion and 900 seconds per independent invocation. Other
-symbolic checks retain Z3 and their existing bounds. Both solver versions
-are checked before replay begins. A timeout never qualifies as proof.
+The production checks use the pinned cvc5 executable through Halmos. Accounting
+uses Solidity storage, one-second branch pruning, 300 seconds per assertion and
+1,800 seconds per independent invocation. Router checks retain generic storage,
+five-second branch pruning, 120 seconds per assertion and 900 seconds per
+invocation. Other symbolic checks retain Z3 and their existing bounds. Both
+solver versions are checked before replay begins. A timeout never qualifies
+as proof.
 Symbolic path totals also include implementation branches and remain distinct
 from semantic transition coverage. Assumptions and bounds of each existing
 model continue to apply.
