@@ -237,6 +237,7 @@ contract ProductionAccountingFV is Test {
         // RAY = 3*q + 1. Only the two input residues can add one to the neighbor index.
         uint256 delta = indices.neighbor + residueCarry;
         indices.current = indices.first + delta;
+        _assertClaimQuotientBridge(first, second);
         assert(indices.current == _narrowProduct(RAY, first + second) / 3);
         assert(delta / RAY == _smallAmount(second) / 3);
         assert(delta % RAY == _narrowProduct(RAY / 3, secondResidue) + residueCarry);
@@ -277,6 +278,17 @@ contract ProductionAccountingFV is Test {
         index = _narrowProduct(RAY, whole) + fraction;
         assert(index == _narrowProduct(RAY, amount) / 3);
         assert(index / RAY == whole && index % RAY == fraction);
+    }
+
+    function _assertClaimQuotientBridge(uint256 first, uint256 second) private pure {
+        uint256 total = first + second;
+        assert(total <= type(uint32).max);
+        uint256 wideProduct = _narrowProduct(RAY, total);
+        uint256 normalizedProduct = _narrowProduct(RAY, uint32(total));
+        assert(normalizedProduct <= type(uint128).max);
+        uint256 normalizedProduct128 = uint128(normalizedProduct);
+        assert(wideProduct == normalizedProduct128);
+        assert(wideProduct / 3 == normalizedProduct128 / 3);
     }
 
     function _assertThirdParts(uint256 amount) private pure returns (uint256 whole, uint256 residue) {
