@@ -1033,7 +1033,7 @@ PRODUCTION_WITNESSES[".tooling/proof/RouterSettlementFV.t.sol:RouterSettlementFV
 PRODUCTION_SYMBOLIC = {
     "ProductionAccountingFV": {
         "check_SymbolicClaimConservation(uint16,uint16)": 64,
-        "check_SymbolicClaimFrame(uint16,uint16)": 70,
+        "check_SymbolicClaimFrame(uint16,uint16)": 86,
         "check_SymbolicDenominatorChange(uint16,uint16)": 8,
     },
     "RouterSettlementFV": {
