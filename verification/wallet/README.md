@@ -357,6 +357,8 @@ assertion groups.
 The claim checks dispatch exhaustively over the nine input remainder pairs
 modulo three. Literal remainders are asserted equal to the actual input
 remainders; no partition narrows the combined positive uint16 domain. A
+checked reconstruction of each amount bounds the quotient before narrowing
+and preserves exact equality between reference and production funding inputs. A
 concrete witness runs all 25 ordered funding pairs from one through five,
 restoring the fixture and resetting time for each complete history. The
 replay requires its exact history count and unique-case mask within that

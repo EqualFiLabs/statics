@@ -142,6 +142,8 @@ contract ProductionAccountingFV is Test {
         private
         returns (ClaimReference memory ref)
     {
+        input.first = _assertReconstructedAmount(input.first, firstResidue);
+        input.second = _assertReconstructedAmount(input.second, secondResidue);
         _assertArithmeticCutpoint(input.first, 3);
         _assertArithmeticCutpoint(input.second, 3);
         _assertArithmeticCutpoint(input.first + input.second, 3);
@@ -239,6 +241,18 @@ contract ProductionAccountingFV is Test {
         residue = _smallAmount(amount % 3);
         assert(residue < 3);
         assert(_narrowProduct(whole, 3) + residue == amount);
+    }
+
+    function _assertReconstructedAmount(uint256 amount, uint256 knownResidue) private pure returns (uint256) {
+        (uint256 whole, uint256 residue) = _assertThirdParts(amount);
+        assert(knownResidue == residue);
+        assert(_narrowProduct(3, whole) + knownResidue == amount);
+        assert(whole <= type(uint16).max / 3);
+        // Normalize only after proving correspondence to the original guarded input.
+        uint256 reconstructed = _narrowProduct(3, uint16(whole)) + knownResidue;
+        assert(reconstructed == amount);
+        assert(reconstructed <= type(uint16).max);
+        return uint16(reconstructed);
     }
 
     function check_SymbolicDenominatorChange(uint16 first, uint16 second) public {
