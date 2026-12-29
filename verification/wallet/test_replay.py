@@ -1,37 +1,74 @@
 """Check replay acceptance criteria with synthetic results and pinned inventories."""
 import json
 from pathlib import Path
-import re
 import tempfile
 import unittest
 
 import replay
 
 
+def passing_forge_log(suites):
+    lines = []
+    for suite, names in suites.items():
+        lines.append(f"Ran {len(names)} tests for {suite}")
+        lines.extend(f"[PASS] {name} (gas: 100)" for name in sorted(names))
+    count = sum(map(len, suites.values()))
+    lines.append(f"Ran {len(suites)} test suites: {count} tests passed, 0 failed, 0 skipped")
+    return "\n".join(lines)
+
+
 class Acceptance(unittest.TestCase):
     def test_requires_assertion_witness_sanity_and_totals(self):
+        expected = {"sample": ("amount>0", "amount__0")}
+        witness = "Verified: sample-Satisfy_amount__0_(test_spec_20_2)"
         lines = [
             "Verified: sample-Assertions",
-            "Verified: sample-Satisfy_positive",
+            witness,
             "Violated: sample-rule_not_vacuous",
-            "RuleCheckResultsStats: numTotal = 1; numVerified = 1; numViolated = 0; numTimeout = 0; numError = 0",
+            "Duration 14, RuleCheckResultsStats: numTotal = 1; numVerified = 1; numViolated = 0; "
+            "numTimeout = 0; numError = 0",
         ]
-        replay.check_cvl("\n".join(lines), ["sample"])
+        report = "\n".join(lines)
+        replay.check_cvl(report, "test", expected)
+        replay.check_cvl(report.replace("_spec_20_2", "_spec_91_6"), "test", expected)
         for line in lines:
             with self.subTest(missing=line), self.assertRaises(RuntimeError):
-                replay.check_cvl("\n".join(s for s in lines if s != line), ["sample"])
+                replay.check_cvl("\n".join(s for s in lines if s != line), "test", expected)
+        for old, new in (
+            ("sample-", "different-"),
+            ("amount__0", "amount__1"),
+            ("_(test_spec_20_2)", ""),
+            ("(test_spec_20_2)", "(other_spec_20_2)"),
+            (witness, witness + "\n" + witness),
+            ("numError = 0", "numError = 01"),
+            ("numTimeout = 0", "numTimeout = 1"),
+        ):
+            with self.subTest(replacement=new), self.assertRaises(RuntimeError):
+                replay.check_cvl(report.replace(old, new), "test", expected)
+
+    def test_cvl_source_rejects_equal_count_rule_or_witness_substitution(self):
+        source = "rule sample(env e) {\n satisfy amount>0;\n}\n"
+        expected = {"sample": ("amount>0", "amount__0")}
+        replay.check_cvl_source(source, expected)
+        for old, new in (
+            ("sample", "different"),
+            ("amount>0", "amount<0"),
+            ("satisfy amount>0;", "// satisfy amount>0;"),
+            ("satisfy amount>0;", "satisfy amount>0;\n satisfy amount>1;"),
+        ):
+            with self.subTest(replacement=new), self.assertRaises(RuntimeError):
+                replay.check_cvl_source(source.replace(old, new), expected)
 
     def test_required_cvl_inventory_keeps_distinct_claim_rules(self):
-        inventory = {}
-        for label, (_, _, _, expected) in replay.CV.items():
-            source = (replay.KIT / "cv" / f"{label}.spec").read_text()
-            rules = re.findall(r"^rule (\w+)\(", source, re.M)
-            self.assertEqual(len(rules), expected, label)
-            self.assertEqual(len(set(rules)), expected, label)
-            inventory[label] = set(rules)
-        self.assertEqual(sum(map(len, inventory.values())), 22)
-        self.assertEqual(inventory["ledger"], {"claimOnce", "dustSeparate", "fundingBook"})
-        self.assertEqual(inventory["bounded"], {"claimOnce"})
+        inventory = replay.CVL_WITNESSES
+        self.assertEqual(set(inventory), set(replay.CV) | set(replay.EXTRA))
+        for folder, options in (("cv", replay.CV), ("diagnostics", replay.EXTRA)):
+            for label in options:
+                source = (replay.KIT / folder / f"{label}.spec").read_text()
+                replay.check_cvl_source(source, inventory[label])
+        self.assertEqual(sum(len(inventory[label]) for label in replay.CV), 22)
+        self.assertEqual(set(inventory["ledger"]), {"claimOnce", "dustSeparate", "fundingBook"})
+        self.assertEqual(set(inventory["bounded"]), {"claimOnce"})
 
     def test_rejects_incomplete_symbolic_runs(self):
         case = dict(name="check_sample(bool)", exitcode=0, num_models=0, num_bounded_loops=0, num_paths=[3, 2, 0])
@@ -67,8 +104,10 @@ class Acceptance(unittest.TestCase):
     def test_rejects_skipped_or_missing_tests(self):
         log = "[PASS] example()\nRan 1 test suite: 1 tests passed, 0 failed, 0 skipped"
         replay.check_forge(log, 1)
-        with self.assertRaises(RuntimeError):
-            replay.check_forge(log.replace("0 skipped", "1 skipped"), 1)
+        for change in (log.replace("0 skipped", "1 skipped"), log.replace("0 skipped", "0 skipped (2 total tests)"),
+                       log + "\n[FAIL] different()", log + "\n" + log.splitlines()[1], log.splitlines()[0]):
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                replay.check_forge(change, 1)
         with self.assertRaises(RuntimeError):
             replay.check_forge(log, 2)
 
@@ -93,6 +132,47 @@ class Acceptance(unittest.TestCase):
                 replay.check_forge_inventory(log.replace(old, new), expected)
         with self.assertRaises(RuntimeError):
             replay.check_fuzz_runs(log.replace("runs: 64", "runs: 63"), ["testFuzz_two(uint256)"], 64)
+
+    def test_legacy_inventories_reject_equal_count_test_substitution(self):
+        for expected, name in (
+            (replay.BASELINE_REGRESSIONS, replay.BASELINE_INVARIANT),
+            (replay.WALLET_FLOWS, "testFuzz_history(uint256)"),
+            (replay.WALLET_WITNESSES, "testReachabilityRecoveryLarge()"),
+        ):
+            log = passing_forge_log(expected)
+            replay.check_forge_inventory(log, expected)
+            self.assertIn(name, log)
+            with self.subTest(replaced=name), self.assertRaises(RuntimeError):
+                replay.check_forge_inventory(log.replace(name, "test_unrelated()"), expected)
+
+    def test_invariant_campaign_requires_its_named_pass_and_exact_metrics(self):
+        name = replay.BASELINE_INVARIANT
+        log = f"[PASS] {name} (runs: 256, calls: 12800, reverts: 0)"
+        replay.check_invariant_runs(log, name, 256, 12800, 0)
+        for old, new in ((name, "invariantUnrelated()"), ("256", "255"), ("12800", "12799"), ("reverts: 0", "reverts: 1")):
+            with self.subTest(replacement=new), self.assertRaises(RuntimeError):
+                replay.check_invariant_runs(log.replace(old, new), name, 256, 12800, 0)
+
+    def test_credit_transitions_require_each_symbolic_check_and_concrete_witness(self):
+        expected = replay.SYMBOLIC["CreditBackingFV"]
+        witness_suite, = replay.CREDIT_WITNESSES
+        cases = [dict(name=name, exitcode=0, num_models=0, num_bounded_loops=0, num_paths=[count, count, 0])
+                 for name, count in expected.items()]
+        data = dict(exitcode=0, test_results={witness_suite: cases})
+        replay.check_symbolic("CreditBackingFV", data, expected)
+        for index, item in enumerate(cases):
+            missing = cases[:index] + cases[index + 1:]
+            with self.subTest(missing=item["name"]), self.assertRaises(RuntimeError):
+                replay.check_symbolic("CreditBackingFV", data | {"test_results": {witness_suite: missing}}, expected)
+
+        witness_log = passing_forge_log(replay.CREDIT_WITNESSES)
+        replay.check_forge_inventory(witness_log, replay.CREDIT_WITNESSES)
+        for witnesses in replay.CREDIT_TRANSITIONS.values():
+            for witness in witnesses:
+                line = f"[PASS] {witness} (gas: 100)"
+                for replacement in ("", "[PASS] testUnrelated() (gas: 100)"):
+                    with self.subTest(witness=witness, replacement=replacement), self.assertRaises(RuntimeError):
+                        replay.check_forge_inventory(witness_log.replace(line, replacement), replay.CREDIT_WITNESSES)
 
     def test_rejects_missing_duplicate_or_partial_packed_case_counts(self):
         count = "  packed canonical vectors: 1024\n"
@@ -120,6 +200,9 @@ class Acceptance(unittest.TestCase):
                     replay.check_model(query, {"sample"})
 
             report.write_text(json.dumps([rule]))
+            witness.unlink()
+            with self.assertRaises(RuntimeError):
+                replay.check_model(query, {"sample"})
             witness.write_text(" \n")
             with self.assertRaises(RuntimeError):
                 replay.check_model(query, {"sample"})
@@ -146,10 +229,18 @@ class Acceptance(unittest.TestCase):
             with self.subTest(wrong=wrong), self.assertRaises(RuntimeError):
                 replay.check_abi(wrong, expected, "Sample")
 
-    def test_required_compact_inventories(self):
+    def test_required_inventories_keep_all_groups(self):
         self.assertEqual({key: len(rules) for key, rules in replay.MODEL_RULES.items()},
-                         {"history": 41, "encoding": 113, "masks": 7})
-        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 35)
+                         {"history": 41, "encoding": 113, "masks": 7, "credit": 28})
+        self.assertLessEqual({"creditBackingRepayThenRecover", "creditBackingRecoverThenRepay"},
+                             replay.MODEL_RULES["credit"])
+        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 38)
+        self.assertEqual(sum(map(len, replay.BASELINE_REGRESSIONS.values())), 28)
+        self.assertEqual(sum(map(len, replay.WALLET_FLOWS.values())), 20)
+        self.assertEqual(sum(map(len, replay.WALLET_WITNESSES.values())), 45)
+        self.assertEqual(sum(map(len, replay.CUSTODY_MATRIX.values())), 64)
+        self.assertEqual(sum(map(len, replay.CREDIT_FLOWS.values())), 2)
+        self.assertEqual(sum(map(len, replay.CREDIT_WITNESSES.values())), 5)
         self.assertEqual(sum(map(len, replay.COMPACT_REGRESSIONS.values())), 46)
         self.assertEqual(sum(map(len, replay.COMPACT_FLOWS.values())), 6)
         self.assertEqual(sum(map(len, replay.COMPACT_WITNESSES.values())), 16)
