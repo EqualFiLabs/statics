@@ -216,7 +216,7 @@ class Acceptance(unittest.TestCase):
     def test_symbolic_results_require_exact_successful_paths(self):
         retained = {contract: expected for contract, expected in replay.SYMBOLIC.items()
                     if contract != "ProductionAccountingFV"}
-        self.assertEqual(sum(map(len, retained.values())), 55)
+        self.assertEqual(sum(map(len, retained.values())), 58)
         for contract, expected in retained.items():
             suite = f".tooling/proof/{contract}.t.sol:{contract}"
             cases = [dict(name=name, exitcode=0, num_models=0, num_bounded_loops=0, num_paths=[count, count, 0])

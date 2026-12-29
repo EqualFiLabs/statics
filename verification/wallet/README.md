@@ -16,7 +16,8 @@ archived build output is required.
 The full replay requires the quote-credit model, bounded checks, endpoint
 witnesses and production histories. The focused replay runs the same new
 checks and records the same quote-credit correspondence, using a fresh
-output directory.
+output directory. Use the pinned environment below and run the command on
+the dedicated verification machine under its verification job launcher.
 
 ```bash
 python -B verification/wallet/replay.py --verification-machine --only usd-credit "../quote-credit-$(git rev-parse --short HEAD)"
@@ -366,7 +367,7 @@ tests before either stage to check that replay rejects missing evidence.
 - The replay pins each required Foundry suite and test signature, the CVL
   identities and positive expressions, the model witness names, the identity
   of each independently replayed reach query, and the required path acceptance
-  policy for each Halmos check. The 55 earlier and router checks retain exact
+  policy for each Halmos check. The 58 other checks, including the quote-credit and router checks, retain exact
   successful-path counts. The three named accounting checks require complete
   execution with positive successful paths and the independent witness censuses
   described below. Each reach query retains the full positive premise and
@@ -566,7 +567,7 @@ rather than fixed semantic coverage counts. Only the three explicitly named
 accounting checks use a literal-pinned minimum of one successful path; each must
 still finish with exit code zero and no models, blocked paths or bounded-loop
 violations. Missing properties, malformed counters and incomplete solver runs
-remain failures. The other 55 required symbolic checks, including all four
+remain failures. The other 58 required symbolic checks, including all four
 router checks, retain their exact successful-path counts.
 The named property inventory, stated input domains, actual-wrapper positive
 witness censuses and complete finite arithmetic domains establish the required

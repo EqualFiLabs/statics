@@ -439,10 +439,10 @@ def check_model(query, expected, *, independent_reach=False):
     return rules
 
 
-def model(out, env, selection=MODEL_RULES):
+def model(out, env, selection=None):
+    rules = MODEL_RULES if selection is None else {label: MODEL_RULES[label] for label in selection}
     results = {}
-    for label in selection:
-        expected = MODEL_RULES[label]
+    for label, expected in rules.items():
         d = out / "model" / label
         d.mkdir(parents=True)
         query = d / "queries"

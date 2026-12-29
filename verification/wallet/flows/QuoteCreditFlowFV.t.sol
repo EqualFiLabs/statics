@@ -358,28 +358,41 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
     }
 
     function _creditBooks(Fixture memory f, uint256 loanId, uint256 sibling) private view returns (bytes32 state) {
-        IStaticsBasketToken token = IStaticsBasketToken(f.token);
-        state = keccak256(
-            abi.encode(
-                _loanState(loanId), _loanState(sibling), token.totalSupply(),
-                token.balanceOf(alice), token.lockedBalanceOf(alice), token.balanceOf(bob), token.lockedBalanceOf(bob),
-                token.rewardLedger().effectiveEligibleShares()
-            )
-        );
+        state = keccak256(abi.encode(_loanState(loanId), _loanState(sibling), _shareBooks(f.token)));
         address[] memory assets = baskets.basket(f.basketId).assets;
         for (uint256 i; i < assets.length; ++i) {
             state = keccak256(abi.encode(state, _currencyBooks(f, assets[i])));
         }
     }
 
-    function _currencyBooks(Fixture memory f, address asset) private view returns (bytes32) {
+    function _shareBooks(address basketToken) private view returns (bytes32) {
+        IERC20 shares = IERC20(basketToken);
+        IStaticsBasketToken wallet = IStaticsBasketToken(basketToken);
         return keccak256(
+            abi.encode(
+                shares.totalSupply(),
+                shares.balanceOf(alice),
+                wallet.lockedBalanceOf(alice),
+                shares.balanceOf(bob),
+                wallet.lockedBalanceOf(bob),
+                wallet.rewardLedger().effectiveEligibleShares()
+            )
+        );
+    }
+
+    function _currencyBooks(Fixture memory f, address asset) private view returns (bytes32) {
+        bytes32 backing = keccak256(
             abi.encode(
                 IERC20(asset).balanceOf(address(diamond)),
                 baskets.vaultBalance(f.basketId, asset),
                 lending.outstandingPrincipal(f.basketId, asset),
                 custody.globalReservedByToken(asset),
-                custody.reservedByAccount(custody.basketCustodyAccount(f.basketId), asset),
+                custody.reservedByAccount(custody.basketCustodyAccount(f.basketId), asset)
+            )
+        );
+        return keccak256(
+            abi.encode(
+                backing,
                 custody.reservedByAccount(custody.feeCustodyAccount(), asset),
                 globalRewards.treasuryAccrued(asset),
                 holderRewards.basketHolderRewardReserve(f.basketId, asset),
