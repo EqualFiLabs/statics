@@ -20,7 +20,7 @@ phase-specific one-time initialization.
 - the fresh full-stack launcher concatenates those same four cuts instead of maintaining a second
   handwritten full manifest.
 
-The complete plan contains 438 selectors. CI deploys Phase 1, applies the Safe
+The complete plan contains 440 selectors. CI deploys Phase 1, applies the Safe
 configuration and later timelocked selector batches to the same Diamond, and
 compares every final selector and implementation runtime hash with a
 fresh full deployment. A selector addition or reassignment must therefore update the canonical
@@ -120,8 +120,9 @@ use the timelock.
 
 ## Phase 2: baskets, conversion, credit, flash composition, and Genesis integration
 
-The production release installs 362 selectors across 52 facets, including
-six basket conversion selectors and three quote-asset credit selectors.
+The production release installs 364 selectors across 52 facets, including
+six basket conversion selectors, three quote-asset credit selectors, and two
+selectors for the basket credit fee allocation.
 The basket foundation and both conversion facets enter the Diamond through one
 governed cut. The cut enables the following operations.
 
@@ -151,7 +152,7 @@ interfaces and USDG-funded round trip.
 
 ## Phase 3: Statics Dollar
 
-Phase 3 adds 58 selectors. The base plan reaches 411 selectors across 55 facets.
+Phase 3 adds 58 selectors. The base plan reaches 413 selectors across 55 facets.
 A Diamond with conversion reaches 417 selectors across 56 facets. It adds Dollar custody,
 Risk Share staking and incentives, fee routing, the pairing vault, the Dollar gateway, and series
 migration.
@@ -169,7 +170,7 @@ atomically install and initialize the periphery before finalizing the core-to-Di
 
 ## Phase 4: Morpho
 
-Phase 4 adds 27 selectors. The base plan reaches 438 selectors across 60 facets.
+Phase 4 adds 27 selectors. The base plan reaches 440 selectors across 60 facets.
 A Diamond with conversion reaches 444 selectors across 61 facets. The phase installs the remaining
 Position portfolio view plus Morpho administration, actions, settlement, recovery, and views.
 
