@@ -13,11 +13,15 @@ BLOCK_ENV = "STATICS_REHEARSAL_FORK_BLOCK"
 HASH_ENV = "STATICS_REHEARSAL_FORK_HASH"
 FACET_COUNT = 52
 SELECTOR_COUNT = 362
-CONVERSION_ROLES = {
+MINT_REDEEM_CONVERSION_ROLES = {
     "conversionHook": "StaticsBasketConversionHook",
     "conversionZap": "StaticsBasketConversionZap",
     "conversionRouter": "StaticsBasketConversionRouter",
     "conversionFacet": "BasketConversionFacet",
+}
+CONVERSION_ROLES = {
+    **MINT_REDEEM_CONVERSION_ROLES,
+    "basketCreditConversionFacet": "BasketCreditConversionFacet",
 }
 CANDIDATE_ROLES = {
     "generalHookV2": "StaticsSwapFeeHookV2",
@@ -26,7 +30,6 @@ CANDIDATE_ROLES = {
     "manager": "StaticsLiquidityManager",
     "initializer": "StaticsPublicHookReleaseInit",
     **CONVERSION_ROLES,
-    "basketCreditConversionFacet": "BasketCreditConversionFacet",
 }
 CONVERSION_ROUTE = "(address[],(address,address,uint24,int24,address)[],bytes[])"
 CONVERSION_REQUEST = "(uint256,uint256,bytes,bytes32," + CONVERSION_ROUTE + "[])"

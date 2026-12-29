@@ -12,7 +12,11 @@ spec = importlib.util.spec_from_file_location("public_hook_release", ROOT/"scrip
 base = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = base
 spec.loader.exec_module(base)
-NAMES = tuple(base.CONVERSION_ROLES.values())
+from phase_two_pin import MINT_REDEEM_CONVERSION_ROLES
+
+# These fixtures bind the mint and redeem contracts. The combined deployment
+# inventory also verifies the credit facet, which has its own rehearsal cases.
+MINT_REDEEM_ARTIFACTS = tuple(MINT_REDEEM_CONVERSION_ROLES.values())
 
 
 def check_liquidity(fixture):
@@ -103,7 +107,7 @@ def check_execution(directory, commit, evidence, pin, deep=False):
 
 
 def check_contract_bindings(fixture, evidence):
-    for label,name in zip(("hook","zap","router","facet"),NAMES):
+    for label,name in zip(("hook","zap","router","facet"),MINT_REDEEM_ARTIFACTS):
         frozen = json.loads((evidence/"contracts"/name/"artifact.json").read_text())
         immutable_values = base.check_runtime(frozen,base.hexbytes(fixture[label+"Runtime"]))
         values = ([fixture["poolManager"],fixture["core"]] if label == "hook" else
@@ -118,7 +122,7 @@ def check_contract_bindings(fixture, evidence):
         check_bindings(frozen,immutable_values,roles)
         if len(base.hexbytes(frozen["bytecode"]["object"])) + len(base.hexbytes(fixture[label+"Constructor"])) > 49_152:
             raise ValueError("conversion initcode size overflow")
-    hook_artifact = json.loads((evidence/"contracts"/NAMES[0]/"artifact.json").read_text())
+    hook_artifact = json.loads((evidence/"contracts"/MINT_REDEEM_ARTIFACTS[0]/"artifact.json").read_text())
     init_hash = base.keccak(base.hexbytes(hook_artifact["bytecode"]["object"]) + base.hexbytes(fixture["hookConstructor"]))
     predicted = base.keccak(b"\xff" + base.hexbytes(fixture["deployer"]) + base.hexbytes(fixture["hookSalt"]) + base.hexbytes(init_hash))[-40:]
     if predicted != fixture["hook"][2:].lower():

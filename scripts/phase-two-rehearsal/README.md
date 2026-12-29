@@ -364,8 +364,9 @@ Safe JSON, and smoke calldata have been reviewed. Its presence alone is not
 current-head evidence; only a passing `summary.json` tied to the captured block
 hash and input digests is evidence.
 
-The production preflight requires the conversion hook, zap, router and facet
-as frozen deployment roles and consumes all three checked combined selector
+The production preflight requires frozen artifacts for the combined conversion
+deployment's five contracts. These are the hook, zap, router, basket conversion facet, and credit
+conversion facet. Preflight consumes all three checked combined selector
 inventories. Use the cut from `PrepareStaticsPublicHookUpgrade.buildCombined`.
 The standalone basket-only Forge simulation remains a separate regression.
 

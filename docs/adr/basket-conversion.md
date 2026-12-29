@@ -189,15 +189,17 @@ installation order at block 91,275,907. It is outside release qualification.
 
 A single gate requires bytecode reproduction, combined wallet and pool
 lifecycles, conversion strategies and receipt evidence. The combined upgrade
-installs 51 facets and 359 selectors. Every qualified user
+installs 52 facets and 362 selectors. Every qualified user
 transaction must consume less than 90% of 16,777,216 gas. The gate checks actual
 receipt status, gas, transaction and call-trace binding; exact shared hook identity;
 constructor/immutable values and CREATE2 permission bits; metadata and reproduced
 creation/runtime bytecode. Evidence is candidate-specific; prototype results do
 not satisfy this gate.
 
-Use `DeployStaticsBasketConversion` to deploy the shared hook, zap, router and
-constructor-bound facet only. It does not cut the Diamond or approve distributors.
+Use `DeployStaticsBasketConversion` to deploy the shared hook, zap, router,
+constructor-bound conversion facet and credit conversion facet. The mint and
+redeem fixtures bind the first four contracts. The combined inventory freezes
+all five and the credit lifecycle has dedicated cases.
 Use `PrepareStaticsPublicHookUpgrade.buildCombined` for deployment from Phase 1.
 `PrepareStaticsBasketConversionUpgrade.buildSafeJson` remains a migration helper
 for an earlier basket-only state. It adds conversion selectors and replaces any

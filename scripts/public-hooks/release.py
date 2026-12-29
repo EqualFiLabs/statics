@@ -316,6 +316,8 @@ def check_conversion_immutables(artifact, values, candidate, pool_manager, role)
                         **{key: candidate[key] for key in ("conversionHook", "conversionZap", "conversionRouter")})
     elif role in ("conversionZap", "conversionRouter"):
         expected["hook"] = candidate["conversionHook"]
+    elif role == "basketCreditConversionFacet":
+        expected = {}
     check_named_immutables(artifact, values, expected)
 
 

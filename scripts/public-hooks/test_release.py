@@ -96,6 +96,21 @@ class PreDeploymentGateTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, required[0]):
                 r.check_toolchain()
 
+    def test_credit_conversion_is_a_frozen_deployment_without_immutable_bindings(self):
+        from phase_two_pin import MINT_REDEEM_CONVERSION_ROLES
+
+        role = "basketCreditConversionFacet"
+        self.assertEqual(r.CONVERSION_ROLES[role], "BasketCreditConversionFacet")
+        self.assertNotIn(role, MINT_REDEEM_CONVERSION_ROLES)
+        self.assertEqual(r.CANDIDATE_ROLES[role], r.CONVERSION_ROLES[role])
+        candidate = {"diamond": "0x" + "01" * 20}
+        pool = "0x" + "02" * 20
+        r.check_conversion_immutables({"immutableNames": {}}, {}, candidate, pool, role)
+        with self.assertRaisesRegex(ValueError, "immutable binding differs"):
+            r.check_conversion_immutables(
+                {"immutableNames": {"1": "manager"}}, {"1": "0x" + "02" * 32}, candidate, pool, role
+            )
+
     def test_upgrade_evidence_binds_a_checksum_address_and_the_clean_retry(self):
         from copy import deepcopy
         from phase_two_runtime import ZERO, selector
