@@ -92,17 +92,57 @@ No arbitrary target calls or canonical-arbitrage validation exceptions are added
 Ordinary launch and secondary AMMs retain gauges, bribes, and wallet credit
 composition. The atomic borrow-to-gauge helper is a separate feature.
 
+## Quote-asset credit
+
+The Diamond exposes three additional actions on a registered conversion market.
+USDG is the initial quote asset. The market identifies the specific basket and
+quote for the loan. All three actions use the existing conversion request and
+underlying routes. The loan remains denominated in basket constituent quantities.
+
+| Diamond action | Caller | Settlement |
+| --- | --- | --- |
+| `borrowToQuote(poolId, sharesIn, request)` | Borrower | Locks wallet shares, charges the normal origination fee and sells the loan's principal. Returns the loan ID and measured quote receipt. |
+| `repayWithQuote(poolId, loanId, request)` | Any payer | Purchases the exact healthy principal, restores backing, closes the full loan and unlocks the original borrower's collateral. Returns measured quote spend. |
+| `extendWithQuote(poolId, loanId, request)` | Borrower | Purchases the exact fees from `quoteExtension` and advances maturity by one term. Returns measured quote spend. |
+
+Borrowing needs no BasketToken approval or distributor approval. Repayment and
+extension need one quote-token allowance to the zap from
+`basketConversionConfiguration()`. The zap charges the actual quote cost up to
+the request's aggregate maximum. Borrow runs the sell direction with minimum
+outputs. Repayment and extension run the buy direction with maximum inputs. A
+quote constituent settles with a direct
+transfer between the payer and Diamond when buying, and between the zap and
+borrower when selling. The quote constituent still counts toward both bounds.
+
+Quote repayment accepts an active, quarantined or exit-only basket with an
+active, unblocked market. For impaired assets, set the corresponding packed
+limits to zero and omit their path contents or use a committed preset. The path
+vector still uses basket order. A healthy purchase cannot use an impaired
+constituent as quote or as an intermediate currency. The loan write-off path
+discards impaired principal without transferring an impaired asset. Borrowing
+and extension require an active basket. Market retirement and protocol swap
+pauses disable quote settlement. Direct repayment remains available in these
+states and after maturity.
+
+Loan conversion applies the existing lending fees and applicable swap fees.
+The Diamond still emits the loan lifecycle events. `LoanBorrowedToQuote`,
+`LoanRepaidWithQuote` and `LoanExtendedWithQuote` include the loan ID, conversion
+market, actor, quote token and actual quote settlement. The Diamond requires exact fresh constituent
+receipts before accounting for repayment or extension. A single authenticated
+PoolManager unlock binds each settlement to the selected market, amounts and
+limits. A failure reverts the loan, all transfers and the route execution.
+
 ## Release
 
-Install the Phase 2 facet bundle and its conversion facet in one governed cut.
-The canonical selector plan includes the conversion facet and initialization
-registers its interface. The updated AMM
+Install the Phase 2 facet bundle, conversion facet and credit conversion facet
+in one governed cut. The canonical selector plan includes both conversion facets
+and initialization registers both interfaces. The updated AMM
 resolver is inlined into its importing facets; an already installed older
 Phase 2 bundle must receive those candidate facet replacements before conversion
 registration. Installing only the new facet against an old bundle is insufficient.
 Preserve the original Phase 2 fixtures and execute its existing qualification gate.
 
-Deploy and fully verify the hook, zap, router and bound facet with solc 0.8.33,
+Deploy and fully verify the hook, zap, router and conversion facets with solc 0.8.33,
 Cancun, optimizer 200, no IR and IPFS metadata. Freeze and reproduce exact source,
 creation/runtime bytes, constructor arguments, permission bits and selectors.
 Prepare the combined Diamond cut for owner execution. For each initial basket,
