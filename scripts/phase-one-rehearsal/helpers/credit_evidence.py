@@ -6,7 +6,7 @@ from pathlib import Path
 from eth_abi import decode, encode
 from eth_utils import keccak
 
-from execution_evidence import calls, require
+from execution_evidence import calls, require, validate_view
 from packed_amounts import unpack_amounts
 from phase_two_pin import (
     CONVERSION_REQUEST, CONVERSION_ROUTE, CREDIT_FEE_SETTER, CREDIT_FEE_VIEW, CREDIT_SIGNATURES,
@@ -54,6 +54,8 @@ CREDIT_FEE_EVENT = "BasketCreditFeeDistributed(uint256,uint256,address,uint8,uin
 CUSTOM_CREDIT_FEE_SPLIT = (4000, 3000)
 UNAUTHORIZED_SETTER = "NotContractOwner(address,address)"
 FEE_CUSTODY = keccak(text="statics.custody.account.fees")
+STAKER_ELIGIBILITY_VIEW = "canAccrueStakerRewards(address)"
+STAKER_DUST_EVENT = "RewardAssetDustRouted(address,uint256)"
 
 
 def _sig(text):
@@ -220,11 +222,13 @@ def _fee_execution(row, market, allocation):
                 (kind, gross, holders, stakers, fee["treasury"]), "credit fee distribution or rounding differs")
         books = fee["books"]
         principal = books["principal"]
+        staker_dust = sum(int(entry["data"], 16) for entry in _logs(receipt, market["core"], STAKER_DUST_EVENT)
+                          if int(entry["topics"][1], 16) == int(asset, 16))
         expected_physical = -principal if kind == 0 else gross if kind == 1 else -caller
         expected_vault = -gross - principal if kind == 0 else 0 if kind == 1 else -gross - caller
         require((principal >= 0 if kind == 0 else principal == 0 if kind == 1 else principal <= 0)
-                and books == dict(indexed=holders, holderReserve=holders, stakerReserve=stakers,
-                                  treasury=fee["treasury"], feeCustody=stakers + fee["treasury"],
+                and books == dict(indexed=holders, holderReserve=holders, stakerReserve=stakers - staker_dust,
+                                  treasury=fee["treasury"] + staker_dust, feeCustody=stakers + fee["treasury"],
                                   globalReserved=expected_physical, physical=expected_physical,
                                   vault=expected_vault, principal=principal), "credit fee custody or reserve deltas differ")
         if kind:
@@ -253,6 +257,31 @@ def _logs(receipt, emitter, event):
     return [log for log in receipt["logs"] if log["address"].lower() == emitter and log["topics"][0] == _sig(event)]
 
 
+def validate_staker_baseline(eligibility):
+    require(len(eligibility) == 4 and all(type(available) is bool for available in eligibility)
+            and all(eligibility[:2]) and not all(eligibility[2:]),
+            "credit branch needs two eligible opted-in assets and an independently unavailable staker leg")
+
+
+def _staker_baseline(branch, market, opened):
+    selector = _sig(STAKER_ELIGIBILITY_VIEW)[:10]
+    views = [row for row in branch.rows("observed-views.jsonl") if row["selector"] == selector]
+    assets = market["assets"]
+    require(len(views) == len(assets), "missing constituent staker eligibility views")
+    eligibility = []
+    for asset, view in zip(assets, views):
+        validate_view(branch.root, view)
+        branch.read(view["blockFile"])
+        require(view["status"] == "0x1" and _receipt_block(view) == opened
+                and _address(view["to"]) == market["core"]
+                and view["request"]["data"] == selector + encode(["address"], [asset]).hex(),
+                "credit staker eligibility was read for another asset or checkpoint")
+        eligibility.append(decode(["bool"], bytes.fromhex(view["result"][2:]))[0])
+    validate_staker_baseline(eligibility)
+    require(market["stakerEligibility"] == eligibility, "credit branch staker eligibility differs from saved views")
+    return eligibility
+
+
 def _setup(directory, evidence, market, original, opened, size):
     labels = ("wallet-basket-prepare", "wallet-basket-finalize", "wallet-conversion-market",
               "credit-seed-holder", "credit-seed-buyer", "credit-revoke-distributor")
@@ -266,6 +295,7 @@ def _setup(directory, evidence, market, original, opened, size):
     # Evidence is scoped to this branch so identical fixture labels cannot substitute across sizes.
     branch = _Evidence(directory / "setup")
     anchors = _case_anchor(branch.root, labels, branch)
+    eligibility = _staker_baseline(branch, market, opened) if size == 4 else None
     for name, checksum in branch.files.items():
         evidence.files[directory.name + "/setup/" + name] = checksum
     commitments, policy_heights = {}, {}
@@ -317,7 +347,7 @@ def _setup(directory, evidence, market, original, opened, size):
                     "credit preset hash differs from the mined hook event")
             commitments[buying] = commitment
     require(_receipt_block(anchors["credit-revoke-distributor"]) == opened, "credit branch setup checkpoint drift")
-    return commitments, policy_heights
+    return commitments, policy_heights, eligibility
 
 
 def _branch(evidence, size, candidate, original, anchor):
@@ -330,7 +360,7 @@ def _branch(evidence, size, candidate, original, anchor):
             and report["core"] == market["core"] and report["openLoans"] == 0,
             "credit branch baseline, operation coverage or closing loans differ")
     opened = report["openedBlock"]
-    commitments, policy_heights = _setup(evidence.root / case, evidence, market, original, opened, size)
+    commitments, policy_heights, eligibility = _setup(evidence.root / case, evidence, market, original, opened, size)
     files = sorted((evidence.root / case).glob("[0-9]*.json"))
     require(len(files) == report["receipts"], "credit receipt count differs")
     seq = 0
@@ -359,7 +389,7 @@ def _branch(evidence, size, candidate, original, anchor):
             if size == 4 and label in ("quote-borrow", "quote-extend", "recover", "overlapping-borrow"):
                 require(custom == (label == "overlapping-borrow"), "changed credit policy missed its origination")
                 require(all(bool(fee["holderWeight"]) == (label != "quote-borrow")
-                            and fee["stakerEligible"] == (index < 2)
+                            and fee["stakerEligible"] == eligibility[index]
                             for index, fee in enumerate(fees[asset] for asset in market["assets"])),
                         "credit matrix does not exercise the independent eligibility paths")
         if label == "credit-staker-claim":

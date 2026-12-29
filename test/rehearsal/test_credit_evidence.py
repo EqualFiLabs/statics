@@ -1,8 +1,10 @@
 """Credit release evidence must bind the operation, payer and rollback."""
 
 from copy import deepcopy
+import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 from eth_abi import encode
@@ -10,8 +12,9 @@ from eth_abi import encode
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path[:0] = [str(SCRIPTS), str(SCRIPTS / "phase-one-rehearsal/helpers")]
 from credit_evidence import (
-    CONVERSION_REQUEST, CREDIT_FEE_EVENT, CREDIT_SIGNATURES, FAILURES, GAS_CAP, SIZES, USDG,
-    _execution, _fee_execution, _matrix, _sig,
+    CONVERSION_REQUEST, CREDIT_FEE_EVENT, CREDIT_SIGNATURES, FAILURES, GAS_CAP, SIZES, STAKER_DUST_EVENT,
+    STAKER_ELIGIBILITY_VIEW, USDG, _Evidence, _execution, _fee_execution, _matrix, _sig, _staker_baseline,
+    validate_staker_baseline,
     validate_credit_summary,
 )
 from packed_amounts import pack_amounts
@@ -139,9 +142,42 @@ class CreditEvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "custody or reserve"):
             _fee_execution(row, market, (4500, 4500))
         fees["books"]["feeCustody"] -= 1
+        row["receipt"]["logs"].append(dict(address=self.core, topics=[_sig(STAKER_DUST_EVENT), word(int(USDG, 16))],
+                                             data=word(2)))
+        with self.assertRaisesRegex(ValueError, "custody or reserve"):
+            _fee_execution(row, market, (4500, 4500))
+        fees["books"].update(stakerReserve=-2, treasury=64)
+        self.assertEqual(_fee_execution(row, market, (4500, 4500)), 1)
         payment["data"] = "0x" + encode(["uint256", "uint256"], [100, 110]).hex()
         with self.assertRaisesRegex(ValueError, "full payment"):
             _fee_execution(row, market, (4500, 4500))
+
+    def test_credit_staker_eligibility_includes_inherited_stake_in_candidate_books(self):
+        assets = ["0x" + f"{index:02x}" * 20 for index in range(11, 15)]
+        eligibility = [True, True, False, True]
+        market = self.market | {"assets": assets, "stakerEligibility": eligibility}
+        opened = dict(number="0x3", hash="0x" + "bc" * 32)
+        view_selector = _sig(STAKER_ELIGIBILITY_VIEW)[:10]
+        for invalid in ([True, True, True, True], [False, True, False, True], [1, 1, 0, 1]):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "independently unavailable"):
+                validate_staker_baseline(invalid)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            view_block = "opening-block.json"
+            (root / view_block).write_text(json.dumps(opened))
+            views = [dict(status="0x1", request=dict(to=self.core, data=view_selector + encode(["address"], [asset]).hex()),
+                          to=self.core, selector=view_selector, blockFile=view_block, blockNumber=opened["number"],
+                          blockHash=opened["hash"], result="0x" + encode(["bool"], [available]).hex())
+                     for asset, available in zip(assets, eligibility)]
+            journal = root / "observed-views.jsonl"
+            journal.write_text("".join(json.dumps(view) + "\n" for view in views))
+            self.assertEqual(_staker_baseline(_Evidence(root), market, opened), eligibility)
+            with self.assertRaisesRegex(ValueError, "differs from saved views"):
+                _staker_baseline(_Evidence(root), market | {"stakerEligibility": [True, True, False, False]}, opened)
+            views[2]["request"]["data"] = views[3]["request"]["data"]
+            journal.write_text("".join(json.dumps(view) + "\n" for view in views))
+            with self.assertRaisesRegex(ValueError, "another asset or checkpoint"):
+                _staker_baseline(_Evidence(root), market, opened)
 
     def test_summary_requires_same_checkpoint_and_gas_for_every_size_and_selector(self):
         anchor = dict(number="0x2", hash="0x" + "ab" * 32)

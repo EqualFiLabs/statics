@@ -8,7 +8,9 @@ import requests
 from eth_abi import decode, encode
 from eth_utils import keccak
 from execution_evidence import block, isolated, save
-from credit_evidence import CUSTOM_CREDIT_FEE_SPLIT, UNAUTHORIZED_SETTER
+from credit_evidence import (
+    CUSTOM_CREDIT_FEE_SPLIT, STAKER_ELIGIBILITY_VIEW, UNAUTHORIZED_SETTER, validate_staker_baseline,
+)
 from packed_amounts import pack_amounts
 from phase_two_pin import (
     CONVERSION_REQUEST, CONVERSION_ROUTE, CREDIT_FEE_SETTER, CREDIT_SIGNATURES, DEFAULT_CREDIT_FEE_SPLIT,
@@ -59,6 +61,11 @@ def fixture_for(run, size):
         purchase = market.zap_data(pool, shares, wallet, market.request(paths, run.deadline(), True), True)
         run.send("credit-seed-" + label, zap, purchase, sender=wallet)
     run.govern("credit-revoke-distributor", "setBasketDistributor(uint256,address,bool)", basket, zap, False)
+    eligibility = None
+    if size == 4:
+        eligibility = [run.scalar(run.diamond, STAKER_ELIGIBILITY_VIEW + "(bool)", asset)
+                       for asset in assets]
+        validate_staker_baseline(eligibility)
     return dict(
         core=run.diamond.lower(), basket=share, basketId=basket, rewardLedger=run.reward_ledger(share),
         holder=holder, buyer=buyer, quote=market.USDG, poolManager=run.pool_manager.lower(),
@@ -241,7 +248,7 @@ class CreditScenarios(WalletModel):
         assert self.state["creditPolicy",] == DEFAULT_CREDIT_FEE_SPLIT
         if size == 4:
             assert self.num(self.core, "nonSwapStakerShareBps()") == 0
-            assert [self.state["stakerEligible", asset] for asset in self.assets] == [1, 1, 0, 0]
+            assert [bool(self.state["stakerEligible", asset]) for asset in self.assets] == self.fixture["stakerEligibility"]
         pending = self.wallet[y][1]
         assert pending > 0 and self.wallet[y][0] == 0
         i = self.credit("quote-borrow", 0, y, 3 * U)

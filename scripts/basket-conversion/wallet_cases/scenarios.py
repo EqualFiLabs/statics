@@ -90,7 +90,7 @@ class Scenarios(WalletModel):
             self.state = self.snapshot()
             self.check_state(self.state)
             assert all(
-                (prev[k] == v for k, v in self.state.items() if k[0] not in ["eligible", "eligibility"])
+                (prev[k] == v for k, v in self.state.items() if k[0] not in ("eligible", "eligibility", "stakerEligible"))
             )
             self.counts["idle-block"] += 1
 

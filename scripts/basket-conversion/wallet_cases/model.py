@@ -7,7 +7,7 @@ from collections import Counter
 from functools import lru_cache
 
 import execution as e
-from credit_evidence import CREDIT_FEE_EVENT, CREDIT_FEE_OPERATIONS, FEE_CUSTODY
+from credit_evidence import CREDIT_FEE_EVENT, CREDIT_FEE_OPERATIONS, FEE_CUSTODY, STAKER_DUST_EVENT
 from eth_abi import decode, encode
 from eth_utils import keccak
 from packed_amounts import pack_amounts
@@ -391,6 +391,10 @@ class WalletModel:
                 and int(row["topics"][2], 16) == 0 and words(row["data"]) == (burned,)
             ]
             assert len(burns) == 1 and all(index > burns[0] for index, _ in events), "fee precedes collateral burn"
+        staker_dust = Counter()
+        for log in receipt["logs"]:
+            if log["address"].lower() == self.core and log["topics"][0] == topic(STAKER_DUST_EVENT):
+                staker_dust[addr(log["topics"][1])] += words(log["data"])[0]
         fee_rows = {}
         holder_weight = self.state["eligible",]
         for asset, bundle in zip(self.assets, self.fixture["bundleAmounts"]):
@@ -429,7 +433,8 @@ class WalletModel:
             )
             assert (books["indexed"], books["holderReserve"], books["stakerReserve"], books["treasury"],
                     books["feeCustody"], books["globalReserved"]) == (
-                holders, holders, stakers, treasury, stakers + treasury, physical,
+                holders, holders, stakers - staker_dust[asset], treasury + staker_dust[asset],
+                stakers + treasury, physical,
             )
             if kind == 2:
                 receiver = receipt["from"].lower()

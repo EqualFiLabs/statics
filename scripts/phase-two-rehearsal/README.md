@@ -125,7 +125,10 @@ post-upgrade checkpoint, transaction receipts, trace and accounting checks, and
 per-selector gas maxima for each basket size. Each credit charge reconciles the
 underlying fee with the basket holder, STATICS staker and Treasury reserves.
 The four-asset branch stakes STATICS in two constituents before shares enter the
-basket wallets. It checks each reward leg's independent fallback, the 20% recovery
+basket wallets. Opening views record the complete staking eligibility vector,
+including any eligible stake already present on the target deployment. At least
+one remaining constituent must establish the staker fallback independently.
+The branch checks the 20% recovery
 caller payment, and a mined STATICS-staker claim. The existing Safe changes and
 restores the basket credit allocation with the global non-swap share set to zero.
 
