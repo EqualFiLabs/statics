@@ -2,9 +2,9 @@
 
 import json
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from eth_abi import decode
+from eth_abi import decode, encode
 from eth_utils import keccak
 from wallet_cases import credit, market
 from packed_amounts import pack_amounts_hex
@@ -50,6 +50,54 @@ class CreditPathsTest(TestCase):
         actual = self.model.send.call_args.args[3]
         self.assertEqual(actual, expected)
         return decode(["bytes32", "uint256", CONVERSION_REQUEST], bytes.fromhex(actual[10:]))[-1]
+
+    def test_four_asset_fixture_supplies_lifecycle_eligibility_and_staker_claim_position(self):
+        model = self.model
+        run = model.run
+        run.diamond, run.alice, run.pool_manager = model.core, self.borrower, model.pool_manager
+        run.candidate = {
+            "conversionZap": "0x" + "11" * 20,
+            "conversionHook": "0x" + "12" * 20,
+            "conversionRouter": "0x" + "13" * 20,
+            "router": "0x" + "14" * 20,
+        }
+        run.reward_ledger.return_value = "0x" + "15" * 20
+        run.deadline.return_value = 100
+        eligibility = [True, True, False, True]
+        run.scalar.side_effect = ["72", "0", True, "true", "false", True]
+        share = "0x" + "16" * 20
+        with (
+            patch.object(market, "routes_from_fork", return_value=(self.paths, [], [])),
+            patch.object(market, "create_basket", return_value=(0, share)),
+            patch.object(market, "conversion", return_value=(None, self.pool)),
+            patch.object(market, "fund_quote"),
+        ):
+            model.fixture = credit.fixture_for(run, 4)
+
+        model.assets = model.fixture["assets"]
+        model.buyer, model.holder = model.fixture["buyer"], model.fixture["holder"]
+        model.wallet = {model.buyer: (0, 10 * credit.U, 0, 90_000)}
+        model.num = Mock(return_value=0)
+        model.state = {
+            ("creditPolicy",): credit.DEFAULT_CREDIT_FEE_SPLIT,
+            **{("stakerEligible", asset): int(available) for asset, available in zip(model.assets, eligibility)},
+        }
+        model.credit = Mock(side_effect=RuntimeError("first borrow reached"))
+        with self.assertRaisesRegex(RuntimeError, "first borrow reached"):
+            model.lifecycle(4)
+        model.credit.assert_called_once_with("quote-borrow", 0, model.buyer, 3 * credit.U)
+
+        asset = model.assets[0]
+        balance_key = ("balance", model.holder, asset)
+        model.state[balance_key] = 100
+        model.call = Mock(side_effect=["0x" + encode(["uint256[]"], [[7]]).hex(),
+                                       "0x" + encode(["uint256[]"], [[0]]).hex()])
+        model.send = Mock(side_effect=lambda *args: model.state.update({balance_key: 107}))
+        model.claim_staker(model.holder, asset)
+        self.assertEqual(model.call.call_args.args, (model.core, "pendingRewards(uint256,address[])", 72, (asset,)))
+        self.assertEqual(decode(["uint256", "address[]", "address", "uint256[]"],
+                                bytes.fromhex(model.send.call_args.args[3][10:])),
+                         (72, (asset,), model.holder, (7,)))
 
     def test_credit_inline_calldata_matches_cast_for_every_basket_size(self):
         zero = ([self.quote], [], [])

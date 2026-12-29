@@ -65,6 +65,7 @@ def fixture_for(run, size):
     if size == 4:
         eligibility = [run.scalar(run.diamond, STAKER_ELIGIBILITY_VIEW + "(bool)", asset)
                        for asset in assets]
+        eligibility = [{"true": True, "false": False}.get(value, value) for value in eligibility]
         validate_staker_baseline(eligibility)
     return dict(
         core=run.diamond.lower(), basket=share, basketId=basket, rewardLedger=run.reward_ledger(share),
@@ -72,6 +73,7 @@ def fixture_for(run, size):
         zap=zap.lower(), hook=run.candidate["conversionHook"].lower(), router=run.candidate["conversionRouter"].lower(),
         marketRouter=run.candidate["router"].lower(), conversionPool=pool,
         assets=assets, bundleAmounts=bundles, routes=paths,
+        position=position, stakerEligibility=eligibility,
     )
 
 
