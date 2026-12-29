@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {LibBasketConversion} from "../../src/libraries/LibBasketConversion.sol";
@@ -171,7 +172,9 @@ contract BasketConversionAbuseTest is BasketConversionTestBase {
         f.routes[0].hookData = new bytes[](2);
         _trade(f, true, 10 ether, false, false);
         BasketConversionRequest memory r = _request(f, false, false);
-        r.routeLimits[0] = type(uint128).max;
+        uint256[] memory limits = new uint256[](2);
+        limits[0] = type(uint128).max;
+        r.routeLimits = LibPackedAmounts.pack(limits);
         vm.prank(alice);
         vm.expectRevert();
         conversionZap.sell(f.poolId, 1 ether, alice, r);

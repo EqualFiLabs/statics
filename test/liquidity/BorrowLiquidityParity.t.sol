@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IStaticsBasketLiquidity} from "../../src/interfaces/IStaticsBasketLiquidity.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
@@ -46,7 +47,7 @@ contract BorrowLiquidityParityTest is BorrowLiquidityTestBase {
         for (uint256 i; i < basketAssets.length; ++i) {
             IERC20(basketAssets[i]).approve(address(diamond), mintQuote[i]);
         }
-        baskets.mint(basketId, basketShares, bob, mintQuote);
+        baskets.mint(basketId, basketShares, bob, LibPackedAmounts.pack(mintQuote));
         vm.stopPrank();
         AccountingSnapshot memory separate = _accounting(separateLoanId);
 

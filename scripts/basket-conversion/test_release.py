@@ -18,16 +18,17 @@ FORK_BLOCK = 153_000_000
 FORK_HASH = "0x" + "a" * 64
 PIN = {"chainId": 4663, "number": hex(FORK_BLOCK), "hash": FORK_HASH}
 POST_CUT = {"number": hex(FORK_BLOCK + 8), "hash": "0x" + "b" * 64}
+PRESET_STRATEGY = "testUsdGCommittedPresetWalletRoundTripWithSixteenConstituents()"
 
 
 def strategy_results():
-    return {"suite": {"test_results": {
-        str(i): {"status": "Success", "traces": [
+    return {execution.fork.STRATEGY_SUITE: {"test_results": {
+        name: {"status": "Success", "traces": [
             ["Execution", {"arena": [
                 {"parent": None, "children": [1], "trace": {"address": "0x01", "kind": "CALL", "success": True}},
                 {"parent": 0, "children": [], "trace": {"address": "0x02", "kind": "CALL", "success": True}},
             ]}],
-        ]} for i in range(18)
+        ]} for name in execution.fork.STRATEGY_CASES
     }}}
 
 
@@ -143,23 +144,27 @@ class ConversionEvidenceGateTest(unittest.TestCase):
 
     def test_strategy_suite_rejects_missing_or_skipped_cases(self):
         report = strategy_results()
-        cases = report["suite"]["test_results"]
+        cases = report[execution.fork.STRATEGY_SUITE]["test_results"]
         execution.fork.check_strategies(report)
-        with patch.dict(cases["0"], traces=[]), self.assertRaisesRegex(ValueError, "trace missing"):
+        with patch.dict(cases[PRESET_STRATEGY], traces=[]), self.assertRaisesRegex(ValueError, "trace missing"):
             execution.fork.check_strategies(report)
-        root = cases["0"]["traces"][0][1]["arena"][0]["trace"]
+        root = cases[PRESET_STRATEGY]["traces"][0][1]["arena"][0]["trace"]
         with patch.dict(root, success=False), self.assertRaisesRegex(ValueError, "invalid root"):
             execution.fork.check_strategies(report)
-        cases["0"]["status"] = "Skipped"
+        cases[PRESET_STRATEGY]["status"] = "Skipped"
         with self.assertRaises(ValueError):
             execution.fork.check_strategies(report)
-        del cases["0"]
-        with self.assertRaises(ValueError):
+        cases[PRESET_STRATEGY]["status"] = "Success"
+        cases["testUnexpectedStrategy()"] = cases.pop(PRESET_STRATEGY)
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            execution.fork.check_strategies(report)
+        del cases["testUnexpectedStrategy()"]
+        with self.assertRaisesRegex(ValueError, "incomplete"):
             execution.fork.check_strategies(report)
 
     def test_strategy_suite_requires_a_nested_contract_call(self):
         report = strategy_results()
-        traces = report["suite"]["test_results"]["0"]["traces"]
+        traces = report[execution.fork.STRATEGY_SUITE]["test_results"][PRESET_STRATEGY]["traces"]
         arena = traces[0][1]["arena"]
         root, child = arena
         for address in (execution.fork.CHEATCODE, execution.fork.CONSOLE):
@@ -174,7 +179,7 @@ class ConversionEvidenceGateTest(unittest.TestCase):
 
     def test_strategy_execution_traces_exclude_setup_and_cheatcode_arguments(self):
         report = strategy_results()
-        traces = report["suite"]["test_results"]["0"]["traces"]
+        traces = report[execution.fork.STRATEGY_SUITE]["test_results"][PRESET_STRATEGY]["traces"]
         traces.insert(0, ["Setup", {"arena": [{"trace": {"data": "private-setup"}}]}])
         root, direct_call = traces[1][1]["arena"]
         direct_call["trace"].update(success=False, data="0xabcdef01", output="0x1234")
@@ -184,7 +189,7 @@ class ConversionEvidenceGateTest(unittest.TestCase):
         traces[1][1]["arena"].append(cheatcode)
         execution.fork.retain_execution_traces(report)
         execution.fork.check_strategies(report)
-        [trace] = report["suite"]["test_results"]["0"]["traces"]
+        [trace] = report[execution.fork.STRATEGY_SUITE]["test_results"][PRESET_STRATEGY]["traces"]
         self.assertEqual(trace[0], "Execution")
         self.assertEqual(trace[1]["arena"][1]["trace"]["output"], "0x1234")
         self.assertEqual(cheatcode["trace"]["data"], "0xabcdef02")

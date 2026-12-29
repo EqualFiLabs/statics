@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -69,7 +70,7 @@ contract AtomicBasketLaunchTest is CanonicalPoolTestBase {
         uint256[] memory quote = baskets.quoteMint(basketId, 1 ether);
         _fundAndApprove(alice, quote[0], quote[1]);
         vm.prank(alice);
-        baskets.mint(basketId, 1 ether, alice, quote);
+        baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(quote));
         _approveV4Router(alice, basketToken);
         _approveV4Router(alice, address(assetA));
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsGovernance} from "../../src/interfaces/IStaticsGovernance.sol";
@@ -36,7 +37,7 @@ contract BasketDecommissionTest is StaticsTestBase {
                 LibBasket.BasketNotActive.selector, basketId, IStaticsBasket.BasketStatus.Quarantined
             )
         );
-        baskets.mint(basketId, 1 ether, alice, mintQuote);
+        baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(mintQuote));
 
         vm.prank(alice);
         vm.expectRevert(
@@ -52,7 +53,7 @@ contract BasketDecommissionTest is StaticsTestBase {
                 LibBasket.BasketNotActive.selector, basketId, IStaticsBasket.BasketStatus.Quarantined
             )
         );
-        lending.extend(loanId, new uint256[](2));
+        lending.extend(loanId, LibPackedAmounts.zeros(2));
 
         MockFlashBorrower receiver = new MockFlashBorrower(address(diamond));
         vm.expectRevert(
@@ -69,7 +70,7 @@ contract BasketDecommissionTest is StaticsTestBase {
         vm.roll(block.number + 1);
         uint256 shares = IERC20(token).balanceOf(alice);
         uint256[] memory redemption = baskets.quoteRedeem(basketId, shares);
-        baskets.redeem(basketId, shares, alice, redemption);
+        baskets.redeem(basketId, shares, alice, LibPackedAmounts.pack(redemption));
         vm.stopPrank();
 
         globalRewards.distributeTreasuryFees(address(assetA));
@@ -143,7 +144,7 @@ contract BasketDecommissionTest is StaticsTestBase {
         vm.roll(block.number + 1);
         uint256[] memory redemption = baskets.quoteRedeem(basketId, recoveryQuote.unlockedShares);
         vm.prank(alice);
-        baskets.redeem(basketId, recoveryQuote.unlockedShares, alice, redemption);
+        baskets.redeem(basketId, recoveryQuote.unlockedShares, alice, LibPackedAmounts.pack(redemption));
         assertEq(IERC20(token).totalSupply(), launchSupply);
     }
 
@@ -158,7 +159,7 @@ contract BasketDecommissionTest is StaticsTestBase {
         uint256 shares = IERC20(token).balanceOf(alice);
         uint256[] memory redemption = baskets.quoteRedeem(basketId, shares);
         vm.prank(alice);
-        baskets.redeem(basketId, shares, alice, redemption);
+        baskets.redeem(basketId, shares, alice, LibPackedAmounts.pack(redemption));
 
         assertEq(IERC20(token).totalSupply(), launchSupply);
         assertEq(uint8(baskets.basketStatus(basketId)), uint8(IStaticsBasket.BasketStatus.ExitOnly));
@@ -169,7 +170,7 @@ contract BasketDecommissionTest is StaticsTestBase {
         uint256[] memory quote = baskets.quoteMint(basketId, shares);
         _fundAndApprove(user, quote[0], quote[1]);
         vm.prank(user);
-        baskets.mint(basketId, shares, user, quote);
+        baskets.mint(basketId, shares, user, LibPackedAmounts.pack(quote));
         assertEq(IERC20(token).balanceOf(user), shares);
     }
 }

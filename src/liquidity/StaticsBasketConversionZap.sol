@@ -59,6 +59,7 @@ contract StaticsBasketConversionZap is IStaticsBasketConversionDelivery {
         uint256 beforeBalance;
         if (!buying) {
             LibBasketConversion.Context memory c = LibBasketConversion.context(poolManager, core, hook, id);
+            LibBasketConversion.validateLimits(r, c.assets.length);
             LibBasketConversion.signed(shares);
             basketToken = IERC20(c.market.basketToken);
             beforeBalance = basketToken.balanceOf(address(this));
@@ -88,16 +89,16 @@ contract StaticsBasketConversionZap is IStaticsBasketConversionDelivery {
         (PoolId id, bool buying, uint256 shares, address payer, address receiver, BasketConversionRequest memory r) =
             abi.decode(data, (PoolId, bool, uint256, address, address, BasketConversionRequest));
         LibBasketConversion.Context memory c = LibBasketConversion.context(poolManager, core, hook, id);
-        BasketConversionRoute[] memory paths = LibBasketConversion.routes(c, r, buying);
+        (BasketConversionRoute[] memory paths, uint256[] memory limits) = LibBasketConversion.resolve(c, r, buying);
         uint256 q;
         if (buying) {
-            q = LibBasketConversion.buy(c, shares, receiver, paths, r.routeLimits);
+            q = LibBasketConversion.buy(c, shares, receiver, paths, limits);
             if (q > r.limit) revert LibBasketConversion.ConversionBound();
             poolManager.sync(Currency.wrap(c.market.quote));
             IERC20(c.market.quote).safeTransferFrom(payer, address(poolManager), q);
             if (poolManager.settle() != q) revert LibBasketConversion.InexactConversionTransfer();
         } else {
-            q = LibBasketConversion.sell(c, shares, paths, r.routeLimits);
+            q = LibBasketConversion.sell(c, shares, paths, limits);
             if (q < r.limit) revert LibBasketConversion.ConversionBound();
             poolManager.take(Currency.wrap(c.market.quote), receiver, q);
         }

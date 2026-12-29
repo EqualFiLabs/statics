@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -74,7 +75,7 @@ contract BasketWalletHandler is Test {
         uint256[] memory maximums = baskets.quoteMint(basketId, shares);
         vm.recordLogs();
         vm.prank(actor);
-        baskets.mint(basketId, shares, actor, maximums);
+        baskets.mint(basketId, shares, actor, LibPackedAmounts.pack(maximums));
         _recordRewards();
     }
 
@@ -86,7 +87,7 @@ contract BasketWalletHandler is Test {
         uint256[] memory minimums = baskets.quoteRedeem(basketId, shares);
         vm.recordLogs();
         vm.prank(actor);
-        baskets.redeem(basketId, shares, actor, minimums);
+        baskets.redeem(basketId, shares, actor, LibPackedAmounts.pack(minimums));
         _recordRewards();
     }
 
@@ -144,12 +145,15 @@ contract BasketWalletHandler is Test {
     function claim(uint256 ownerSeed, uint256 actorSeed, uint256 assetSeed) external {
         address owner = _actor(ownerSeed);
         address payer = _actor(actorSeed);
-        address asset = assets[assetSeed % 3];
+        uint256 assetIndex = assetSeed % 3;
+        address asset = assets[assetIndex];
+        uint256 claimIndex = (assetIndex + 1) % 3;
+        uint32 assetMask = uint32(1) << uint32(claimIndex);
         uint256 beforeBalance = IERC20(asset).balanceOf(owner);
         vm.recordLogs();
         vm.prank(payer);
         uint256 paid = payer == owner
-            ? rewards.claimBasketHolderReward(basketId, asset)
+            ? rewards.claimBasketHolderRewards(basketId, assetMask)[claimIndex]
             : rewards.claimBasketHolderRewardFor(basketId, owner, asset);
         assertEq(IERC20(asset).balanceOf(owner) - beforeBalance, paid);
         paidRewards[asset] += paid;
@@ -260,7 +264,7 @@ contract BasketWalletStateInvariantTest is CanonicalPoolTestBase {
             _fundAndApprove(actor, 100_000 ether, 100_000 ether);
             uint256[] memory maximums = baskets.quoteMint(basketId, 10 ether);
             vm.startPrank(actor);
-            baskets.mint(basketId, 10 ether, actor, maximums);
+            baskets.mint(basketId, 10 ether, actor, LibPackedAmounts.pack(maximums));
             IERC20(basketToken).approve(address(diamond), type(uint256).max);
             vm.stopPrank();
             for (uint256 j; j < assets.length; ++j) {

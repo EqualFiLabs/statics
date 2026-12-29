@@ -17,6 +17,28 @@ sys.path.insert(0, str(ROOT / "scripts/phase-one-rehearsal/helpers"))
 from phase_two_pin import CHAIN_ID, fork_pin
 
 STRATEGY_EVIDENCE_KIND = "foundry-simulated-strategy"
+STRATEGY_SUITE = "test/liquidity/BasketConversionFork.t.sol:BasketConversionForkTest"
+STRATEGY_CASES = frozenset({
+    "testEvalAtomicTemporaryGaugeLegCannotCaptureHistoryOrManufactureEmission()",
+    "testEvalBothArbitrageDirectionsWithOutstandingCredit()",
+    "testEvalBoundaryCrossingArbitrageCannotPayNewLiquidityHistory()",
+    "testEvalConversionArbitrageRevenueConservationBothDirections(uint256,uint256)",
+    "testEvalConversionMintRevenueIsIndexedOnce()",
+    "testEvalConversionWithOutstandingCreditAndBackingRollback()",
+    "testEvalCreditPlusFlashShortageRevertsConversionAndFlashAtomically()",
+    "testEvalDeepConversionWithMaturingHolders()",
+    "testEvalExistingArbitrageHelperRejectsConversionPoolAtomically()",
+    "testEvalExtensionRecoveryKeepsGaugeActiveAfterTransfer()",
+    "testEvalImpairmentExplicitExitAndConversionRollback()",
+    "testEvalLateAttachmentCannotCaptureHistoryDuringAtomicConversion()",
+    "testEvalLateAttachmentDuringBuyRedeemArbitrage()",
+    "testEvalStrategyTransferCollectUnwindRepay()",
+    "testEvalTemporaryGaugeDuringBuyRedeemArbitrage()",
+    "testEvalThinLiveRouteRevertsAllMintAndSwaps()",
+    "testUsdGCommittedPresetWalletRoundTripWithSixteenConstituents()",
+    "testUsdGWalletRoundTripWithSixteenConstituents()",
+    "testUsdGWalletRoundTripWithZeroHopConstituent()",
+})
 CHEATCODE = "0x7109709ecfa91a80626ff3989d68f67f5b1dd12d"
 CONSOLE = "0x000000000000000000636f6e736f6c652e6c6f67"
 
@@ -121,9 +143,10 @@ def retain_execution_traces(results):
 
 
 def check_strategies(results):
-    [suite] = results.values()
-    tests = suite["test_results"]
-    if len(tests) != 18 or any(item["status"] != "Success" for item in tests.values()):
+    if results.keys() != {STRATEGY_SUITE}:
+        raise ValueError("unexpected conversion strategy suite")
+    tests = results[STRATEGY_SUITE]["test_results"]
+    if tests.keys() != STRATEGY_CASES or any(item["status"] != "Success" for item in tests.values()):
         raise ValueError("conversion strategy suite incomplete or skipped")
     # Foundry keeps one execution arena per test, including the fuzz test.
     for test in tests.values():

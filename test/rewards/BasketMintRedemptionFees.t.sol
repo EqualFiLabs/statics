@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {BasketAdminFacet} from "../../src/facets/BasketAdminFacet.sol";
 import {LibBasket} from "../../src/libraries/LibBasket.sol";
@@ -65,8 +66,8 @@ contract BasketMintRedemptionFeesTest is StaticsTestBase {
         assertEq(holderRewards.basketHolderRewardReserve(basketId, address(assetA)), 2 * stakerA);
         assertEq(holderRewards.basketHolderRewardReserve(basketId, address(assetB)), 2 * stakerB);
         vm.startPrank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, address(assetA)), 2 * stakerA);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, address(assetB)), 2 * stakerB);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 2)[1], 2 * stakerA);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 4)[2], 2 * stakerB);
         vm.stopPrank();
         assertEq(assetA.balanceOf(alice), 2 * stakerA);
         assertEq(assetB.balanceOf(alice), 2 * stakerB);
@@ -131,8 +132,8 @@ contract BasketMintRedemptionFeesTest is StaticsTestBase {
         assertEq(globalRewards.treasuryAccrued(address(assetA)) - treasuryBefore, ASSET_A_FEE);
         _assertRewards(alice, basketId, ASSET_A_FEE, ASSET_B_FEE);
         vm.startPrank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, address(assetA)), ASSET_A_FEE);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, address(assetB)), ASSET_B_FEE);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 2)[1], ASSET_A_FEE);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 4)[2], ASSET_B_FEE);
         vm.stopPrank();
     }
 
@@ -156,7 +157,7 @@ contract BasketMintRedemptionFeesTest is StaticsTestBase {
         uint256 aliceIncrease = holderRewards.basketHolderEarned(basketId, alice, address(assetA)) - originalBefore;
         assertApproxEqAbs(aliceIncrease, bobReward, 1);
         vm.prank(carol);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, address(assetA)), carolReward);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 2)[1], carolReward);
     }
 
     function testRewardRestrictedConstituentFeeGoesToTreasury() public {
@@ -204,13 +205,13 @@ contract BasketMintRedemptionFeesTest is StaticsTestBase {
         uint256 beforeB = globalRewards.treasuryAccrued(address(assetB));
         uint256[] memory outputs = impairment.quoteRedeemImpaired(basketId, TRADE_SHARES);
         vm.prank(trader);
-        impairment.redeemImpaired(basketId, TRADE_SHARES, trader, outputs);
+        impairment.redeemImpaired(basketId, TRADE_SHARES, trader, LibPackedAmounts.pack(outputs));
         assertEq(globalRewards.treasuryAccrued(address(assetA)), beforeA);
         assertEq(globalRewards.treasuryAccrued(address(assetB)) - beforeB, ASSET_B_FEE - ASSET_B_FEE / 2);
         _assertRewards(alice, basketId, ASSET_A_FEE / 2, 2 * (ASSET_B_FEE / 2));
         vm.startPrank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, address(assetA)), ASSET_A_FEE / 2);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, address(assetB)), 2 * (ASSET_B_FEE / 2));
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 2)[1], ASSET_A_FEE / 2);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 4)[2], 2 * (ASSET_B_FEE / 2));
         vm.stopPrank();
     }
 
@@ -226,13 +227,13 @@ contract BasketMintRedemptionFeesTest is StaticsTestBase {
         uint256[] memory inputs = baskets.quoteMint(basketId, shares);
         _fundAndApprove(wallet, inputs[0], inputs[1]);
         vm.prank(wallet);
-        baskets.mint(basketId, shares, wallet, inputs);
+        baskets.mint(basketId, shares, wallet, LibPackedAmounts.pack(inputs));
     }
 
     function _redeemWallet(uint256 basketId, address wallet, uint256 shares) private {
         uint256[] memory outputs = baskets.quoteRedeem(basketId, shares);
         vm.prank(wallet);
-        baskets.redeem(basketId, shares, wallet, outputs);
+        baskets.redeem(basketId, shares, wallet, LibPackedAmounts.pack(outputs));
     }
 
     function _assertRewards(address account, uint256 basketId, uint256 amountA, uint256 amountB) private view {

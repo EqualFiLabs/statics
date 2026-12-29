@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
@@ -162,7 +163,9 @@ contract FlashCompositionHandler is Test {
         receiver.approveProtocol(assetB, type(uint256).max);
         receiver.setRepay(true);
         receiver.setReentryData(
-            abi.encodeCall(IStaticsBasket.mint, (firstBasketId, shares, address(receiver), maximums))
+            abi.encodeCall(
+                IStaticsBasket.mint, (firstBasketId, shares, address(receiver), LibPackedAmounts.pack(maximums))
+            )
         );
         try receiver.execute(firstBasketId, shares, bytes("mint")) {
             if (
@@ -184,7 +187,7 @@ contract FlashCompositionHandler is Test {
         FlashBooksSnapshot memory before = _snapshotFlashBooks(firstBasketId);
         receiver.setRepay(true);
         receiver.setReentryData(
-            abi.encodeCall(IStaticsBasket.redeem, (firstBasketId, shares, address(receiver), new uint256[](2)))
+            abi.encodeCall(IStaticsBasket.redeem, (firstBasketId, shares, address(receiver), LibPackedAmounts.zeros(2)))
         );
         try receiver.execute(firstBasketId, shares, bytes("redeem")) {
             if (
@@ -262,7 +265,10 @@ contract FlashCompositionHandler is Test {
         bytes32 secondBefore = _basketHash(secondBasketId, secondAccount);
         crossBasketReceiver.setRepay(true);
         crossBasketReceiver.setReentryData(
-            abi.encodeCall(IStaticsBasket.mint, (secondBasketId, shares, address(crossBasketReceiver), maximums))
+            abi.encodeCall(
+                IStaticsBasket.mint,
+                (secondBasketId, shares, address(crossBasketReceiver), LibPackedAmounts.pack(maximums))
+            )
         );
         try crossBasketReceiver.execute(firstBasketId, shares, bytes("cross basket")) {
             siblingBasketChanged = true;
@@ -285,7 +291,10 @@ contract FlashCompositionHandler is Test {
         fundedCrossBasketReceiver.approveProtocol(assetB, type(uint256).max);
         fundedCrossBasketReceiver.setRepay(true);
         fundedCrossBasketReceiver.setReentryData(
-            abi.encodeCall(IStaticsBasket.mint, (secondBasketId, shares, address(fundedCrossBasketReceiver), maximums))
+            abi.encodeCall(
+                IStaticsBasket.mint,
+                (secondBasketId, shares, address(fundedCrossBasketReceiver), LibPackedAmounts.pack(maximums))
+            )
         );
         try fundedCrossBasketReceiver.execute(firstBasketId, shares, bytes("funded cross basket")) {
             if (
@@ -437,7 +446,7 @@ contract FlashCompositionInvariantTest is StdInvariant, CanonicalPoolTestBase {
         uint256[] memory receiverBacking = baskets.quoteMint(firstBasketId, 100 ether);
         _fundAndApprove(alice, receiverBacking[0], receiverBacking[1]);
         vm.prank(alice);
-        baskets.mint(firstBasketId, 100 ether, compositionReceiver, receiverBacking);
+        baskets.mint(firstBasketId, 100 ether, compositionReceiver, LibPackedAmounts.pack(receiverBacking));
         handler.successfulV4Redeem(0.05 ether);
         assertTrue(handler.v4SuccessObserved());
         targetContract(address(handler));
@@ -483,7 +492,7 @@ contract FlashCompositionInvariantTest is StdInvariant, CanonicalPoolTestBase {
         uint256[] memory maximums = baskets.quoteMint(basketId, shares);
         _fundAndApprove(alice, maximums[0], maximums[1]);
         vm.prank(alice);
-        baskets.mint(basketId, shares, alice, maximums);
+        baskets.mint(basketId, shares, alice, LibPackedAmounts.pack(maximums));
         assertEq(IERC20(basketToken).balanceOf(alice), shares);
     }
 
@@ -528,7 +537,7 @@ contract FlashCompositionInvariantTest is StdInvariant, CanonicalPoolTestBase {
         vm.startPrank(alice);
         assetA.approve(address(diamond), type(uint256).max);
         assetA.approve(address(v4Router), type(uint256).max);
-        baskets.mint(basketId, 100 ether, alice, maximums);
+        baskets.mint(basketId, 100 ether, alice, LibPackedAmounts.pack(maximums));
         IERC20(basketToken).approve(address(v4Router), type(uint256).max);
         vm.stopPrank();
 

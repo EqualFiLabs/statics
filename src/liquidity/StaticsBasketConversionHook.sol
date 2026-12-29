@@ -120,16 +120,16 @@ contract StaticsBasketConversionHook is BaseHook, IStaticsBasketConversionRoutes
         returns (int128)
     {
         BasketConversionRequest memory r = abi.decode(data, (BasketConversionRequest));
-        BasketConversionRoute[] memory paths = LibBasketConversion.routes(c, r, buying);
+        (BasketConversionRoute[] memory paths, uint256[] memory limits) = LibBasketConversion.resolve(c, r, buying);
         uint256 quoteAmount;
         if (buying) {
-            quoteAmount = LibBasketConversion.buy(c, shares, address(poolManager), paths, r.routeLimits);
+            quoteAmount = LibBasketConversion.buy(c, shares, address(poolManager), paths, limits);
             if (quoteAmount > r.limit) revert LibBasketConversion.ConversionBound();
         } else {
             IStaticsBasketSettlement(address(core))
                 .authorizeBasketPoolClaim(c.poolId, Currency.wrap(c.market.basketToken), address(this), shares);
             poolManager.take(Currency.wrap(c.market.basketToken), address(this), shares);
-            quoteAmount = LibBasketConversion.sell(c, shares, paths, r.routeLimits);
+            quoteAmount = LibBasketConversion.sell(c, shares, paths, limits);
             if (quoteAmount < r.limit) revert LibBasketConversion.ConversionBound();
         }
         return LibBasketConversion.signed(quoteAmount);

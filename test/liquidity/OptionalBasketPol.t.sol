@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
@@ -66,9 +67,9 @@ contract OptionalBasketPolTest is CanonicalPoolTestBase {
         _fundAndApprove(alice, 10 ether, 20 ether);
         uint256[] memory quote = baskets.quoteMint(f.id, 2 ether);
         vm.startPrank(alice);
-        baskets.mint(f.id, 2 ether, alice, quote);
+        baskets.mint(f.id, 2 ether, alice, LibPackedAmounts.pack(quote));
         assertEq(IERC20(f.token).balanceOf(alice), 2 ether);
-        baskets.redeem(f.id, 2 ether, alice, new uint256[](2));
+        baskets.redeem(f.id, 2 ether, alice, LibPackedAmounts.zeros(2));
         vm.stopPrank();
         assertEq(IERC20(f.token).totalSupply(), 0);
     }
@@ -432,7 +433,7 @@ contract OptionalBasketPolTest is CanonicalPoolTestBase {
         _fundAndApprove(alice, 100 ether, 100 ether);
         uint256[] memory quote = baskets.quoteMint(f.id, 20 ether);
         vm.prank(alice);
-        baskets.mint(f.id, 20 ether, alice, quote);
+        baskets.mint(f.id, 20 ether, alice, LibPackedAmounts.pack(quote));
         _approveV4Router(alice, f.token);
         _approveV4Router(alice, address(assetA));
         vm.prank(alice);

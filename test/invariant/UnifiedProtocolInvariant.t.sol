@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {IERC721Receiver} from "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
@@ -148,11 +149,13 @@ contract UnifiedProtocolHandler is Test, IERC721Receiver, IERC1155Receiver {
         STATICS_DOLLAR.approve(config.core, type(uint256).max);
         STATICS_DOLLAR_RISK.setApprovalForAll(config.diamond, true);
 
-        uint256[] memory minimums = new uint256[](3);
         REENTRANT.setCallback(
             config.diamond,
             config.diamond,
-            abi.encodeCall(IStaticsBasket.redeem, (config.firstBasketId, uint256(1), config.reentrantToken, minimums))
+            abi.encodeCall(
+                IStaticsBasket.redeem,
+                (config.firstBasketId, uint256(1), config.reentrantToken, LibPackedAmounts.zeros(3))
+            )
         );
     }
 
@@ -349,7 +352,7 @@ contract UnifiedProtocolHandler is Test, IERC721Receiver, IERC1155Receiver {
         bytes32 siblingBefore = _accountReservationsHash(otherAccount);
         uint256 shares = bound(rawShares, 0.02 ether, 10 ether);
         uint256[] memory maximums = BASKETS.quoteMint(basketId, shares);
-        try BASKETS.mint(basketId, shares, address(this), maximums) {} catch {}
+        try BASKETS.mint(basketId, shares, address(this), LibPackedAmounts.pack(maximums)) {} catch {}
         _observeBasketIsolation(dollarReservationsBefore, siblingBefore, otherAccount);
     }
 
@@ -360,7 +363,7 @@ contract UnifiedProtocolHandler is Test, IERC721Receiver, IERC1155Receiver {
         bytes32 dollarReservationsBefore = _dollarReservationsHash();
         bytes32 siblingBefore = _accountReservationsHash(otherAccount);
         uint256 shares = bound(rawShares, 1, unlocked);
-        try BASKETS.redeem(basketId, shares, address(this), new uint256[](3)) {
+        try BASKETS.redeem(basketId, shares, address(this), LibPackedAmounts.zeros(3)) {
             _recordWalletExit(basketId);
         } catch {}
         _observeBasketIsolation(dollarReservationsBefore, siblingBefore, otherAccount);
@@ -384,7 +387,7 @@ contract UnifiedProtocolHandler is Test, IERC721Receiver, IERC1155Receiver {
             uint256 nextLayerShares = Math.mulDiv(principals[0], SHARE_SCALE, wethBundle);
             if (nextLayerShares != 0) {
                 uint256[] memory maximums = BASKETS.quoteMint(basketId, nextLayerShares);
-                try BASKETS.mint(basketId, nextLayerShares, address(this), maximums) {} catch {}
+                try BASKETS.mint(basketId, nextLayerShares, address(this), LibPackedAmounts.pack(maximums)) {} catch {}
             }
         } catch {}
         _observeBasketIsolation(dollarReservationsBefore, siblingBefore, otherAccount);
@@ -420,7 +423,7 @@ contract UnifiedProtocolHandler is Test, IERC721Receiver, IERC1155Receiver {
         for (uint256 i; i < feeLength; ++i) {
             grossAmountsIn[i] = requiredFees[i] + (rawOverpayment % (requiredFees[i] + 1));
         }
-        try LENDING.extend(loanId, grossAmountsIn) returns (uint256[] memory) {} catch {}
+        try LENDING.extend(loanId, LibPackedAmounts.pack(grossAmountsIn)) returns (uint256[] memory) {} catch {}
         _observeBasketIsolation(dollarReservationsBefore, siblingBefore, otherAccount);
     }
 

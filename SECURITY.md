@@ -51,7 +51,8 @@ healthy-asset redemption path. Burning permanently forfeits impaired backing;
 there are no recovery claims. Residual assets stay reserved to that basket,
 without treasury reclassification. Basket holder rewards stop accruing in an impaired constituent. Existing
 credit remains reserved per basket and asset, and an unsuccessful payout leaves
-it intact. Each claim accesses only its selected reward asset. See [basket impairment](docs/adr/basket-impairment.md).
+it intact. A holder can omit the affected asset from a claim. If any selected
+payout fails, the claim reverts atomically. See [basket impairment](docs/adr/basket-impairment.md).
 
 ## Custody and execution
 

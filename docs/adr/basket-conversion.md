@@ -63,10 +63,24 @@ cycles, native/basket intermediates, mismatched keys, and every pool using the
 conversion hook. Every swap must fill exactly; deadline, constituent bounds and
 aggregate bounds remain caller-controlled.
 
-Optional presets are governed by the current Diamond owner, stored only on the
-shared hook and keyed by PoolId/direction. The zap reads that same source.
-Presets store execution paths, not users' amount bounds. Empty paths clear a
-preset. No registered route is required for caller-supplied execution.
+The zap request and conversion hook data use the tuple
+`(uint256 deadline, uint256 limit, bytes routeLimits, bytes32 expectedPresetHash, BasketConversionRoute[] routes)`.
+Encode one quote-denominated bound per constituent in basket order using the
+[packed basket amount format](../integration.md#packed-basket-amounts). A buy
+sets maximum quote input for each leg and for the aggregate. A sell sets
+minimum quote output for each leg and for the aggregate.
+
+The Diamond owner sets optional presets on the shared hook by PoolId and
+direction. Read `preset(poolId, buying)`, review the paths, and send their
+`keccak256(abi.encode(paths))` as `expectedPresetHash` with an empty `routes`
+array. This is the hash emitted by `BasketConversionPresetSet`. The hook and
+zap verify it against that pool's current directional preset and execute the
+resolved paths. A missing, cleared, or changed preset reverts. For explicit
+routing, set `expectedPresetHash` to zero and send the full path vector.
+
+For 16 one-hop routes with limits of 100,000,000 raw quote units, the zap buy
+calldata uses 8,644 bytes with explicit paths and 452 bytes with a committed
+preset. The previous array-limit request used 9,060 and 868 bytes respectively.
 
 The typed router executes one to four same-basket/quote swap steps and requires
 the selected conversion market to appear. It can atomically mint then sell to

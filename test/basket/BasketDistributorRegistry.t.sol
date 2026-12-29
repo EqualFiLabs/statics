@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {BasketAdminFacet} from "../../src/facets/BasketAdminFacet.sol";
 import {IStaticsBasketAdmin} from "../../src/interfaces/IStaticsBasketAdmin.sol";
@@ -23,7 +24,7 @@ contract BasketDistributorRegistryTest is CanonicalPoolTestBase {
         uint256[] memory quote = baskets.quoteMint(id, 10 ether);
         _fundAndApprove(alice, quote[0], quote[1]);
         vm.prank(alice);
-        baskets.mint(id, 10 ether, alice, quote);
+        baskets.mint(id, 10 ether, alice, LibPackedAmounts.pack(quote));
     }
 
     function testOnlyOwnerApprovesAndOwnershipDoesNotExemptTransfers() public {

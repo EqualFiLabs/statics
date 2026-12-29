@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
@@ -761,7 +762,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         uint256[] memory quote = baskets.quoteMint(basketId, 5 ether);
         _fundAndApprove(alice, quote[0], quote[1]);
         vm.prank(alice);
-        baskets.mint(basketId, 5 ether, alice, quote);
+        baskets.mint(basketId, 5 ether, alice, LibPackedAmounts.pack(quote));
     }
 
     function _stakePosition(uint256 shares, bool earnsFees) private returns (uint256 positionId) {

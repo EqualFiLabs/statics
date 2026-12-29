@@ -100,10 +100,12 @@ interface IStaticsBasket {
         uint256 launchDeadline,
         bytes32 preparationId
     ) external payable returns (uint256 basketId, address token);
-    function mint(uint256 basketId, uint256 shares, address receiver, uint256[] calldata maxAmountsIn)
+    /// @param packedMaxAmountsIn Maximums in basket order, using a minimal width byte followed by fixed-width big-endian amounts.
+    function mint(uint256 basketId, uint256 shares, address receiver, bytes calldata packedMaxAmountsIn)
         external
         returns (uint256[] memory amountsIn);
-    function redeem(uint256 basketId, uint256 shares, address receiver, uint256[] calldata minAmountsOut)
+    /// @param packedMinAmountsOut Minimums in basket order, using the same encoding as mint.
+    function redeem(uint256 basketId, uint256 shares, address receiver, bytes calldata packedMinAmountsOut)
         external
         returns (uint256[] memory amountsOut);
     function quoteMint(uint256 basketId, uint256 shares) external view returns (uint256[] memory amountsIn);

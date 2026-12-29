@@ -34,12 +34,12 @@ contract BasketMintFacet is ReentrancyGuard {
         LibBasketMint.mintLaunchFromPayer(basketId, basketShares, payer, mintMaximums);
     }
 
-    function mint(uint256 basketId, uint256 shares, address receiver, uint256[] calldata maxAmountsIn)
+    function mint(uint256 basketId, uint256 shares, address receiver, bytes calldata packedMaxAmountsIn)
         external
         nonReentrant
         returns (uint256[] memory amountsIn)
     {
-        return LibBasketMint.mintFromPayer(basketId, shares, msg.sender, receiver, maxAmountsIn);
+        return LibBasketMint.mintFromPacked(basketId, shares, msg.sender, receiver, packedMaxAmountsIn);
     }
 
     function quoteMint(uint256 basketId, uint256 shares) external view returns (uint256[] memory amountsIn) {

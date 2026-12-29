@@ -19,6 +19,7 @@ import {
 import {StaticsProtocolParts, StaticsProtocolPlan} from "../../script/libraries/StaticsProtocolPlan.sol";
 import {IStaticsDollarGateway} from "../../src/dollar/interfaces/IStaticsDollarGateway.sol";
 import {CoreViewFacet} from "../../src/dollar/core/facets/CoreViewFacet.sol";
+import {DiamondKernel} from "../../src/diamond/DiamondKernel.sol";
 import {StaticsPhaseTwoInit} from "../../src/diamond/StaticsPhaseTwoInit.sol";
 import {GlobalRewardsFacet} from "../../src/facets/GlobalRewardsFacet.sol";
 import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
@@ -171,6 +172,7 @@ contract DeployStaticsPhasesTest is Test {
 
         _assertManifest(diamond, 51, PHASE_TWO_SELECTORS + 6);
         _assertBasketMovementSelectorRouting(IDiamondLoupe(diamond), phaseTwo.parts);
+        _assertPackedBasketAbi(IDiamondLoupe(diamond), phaseTwo.parts);
         _assertGlobalRewardSelection(diamond, stakedPosition, address(fixture.weth));
         assertEq(keccak256(abi.encode(_sharedPositionFacets(diamond))), keccak256(abi.encode(sharedPositionFacets)));
         assertEq(IStaticsBasketAdmin(diamond).creationFee(), 0);
@@ -232,9 +234,40 @@ contract DeployStaticsPhasesTest is Test {
         assertEq(loupe.facetAddress(IStaticsBasketAdmin.setBasketDistributor.selector), parts.basketAdmin);
 
         assertEq(
-            loupe.facetAddress(IStaticsBasketHolderRewards.claimBasketHolderReward.selector), parts.basketHolderRewards
+            loupe.facetAddress(IStaticsBasketHolderRewards.claimBasketHolderRewards.selector), parts.basketHolderRewards
         );
+        assertEq(loupe.facetAddress(0x14fdd1c8), parts.basketHolderRewards);
+        assertEq(loupe.facetAddress(0xfc8005fb), address(0));
+        assertEq(type(IStaticsBasketHolderRewards).interfaceId, bytes4(0x9a5179e3));
+        assertTrue(IERC165(address(loupe)).supportsInterface(0x9a5179e3));
+        assertFalse(IERC165(address(loupe)).supportsInterface(0x722cadd0));
         _assertRetiredBasketSelectorsAbsent(loupe);
+    }
+
+    function _assertPackedBasketAbi(IDiamondLoupe loupe, StaticsProtocolParts memory parts) private view {
+        assertEq(loupe.facetAddress(0x5ca5933a), parts.basketMint);
+        assertEq(loupe.facetAddress(0x32bc3464), parts.basketRedemption);
+        assertEq(loupe.facetAddress(0x73e11373), parts.basketRedemption);
+        assertEq(loupe.facetAddress(0x406c62bc), parts.lending);
+
+        bytes4[4] memory formerSelectors = [bytes4(0x6daf3848), 0x8f334802, 0x588c1bc1, 0x6c32bf69];
+        for (uint256 i; i < formerSelectors.length; ++i) {
+            assertEq(loupe.facetAddress(formerSelectors[i]), address(0));
+            (bool success, bytes memory result) = address(loupe).staticcall(abi.encodePacked(formerSelectors[i]));
+            assertFalse(success);
+            assertEq(result, abi.encodeWithSelector(DiamondKernel.FunctionNotFound.selector, formerSelectors[i]));
+        }
+
+        IERC165 erc165 = IERC165(address(loupe));
+        assertEq(type(IStaticsBasket).interfaceId, bytes4(0x5cf6b5a8));
+        assertEq(type(IStaticsBasketImpairment).interfaceId, bytes4(0xd993a8f8));
+        assertEq(type(IStaticsLending).interfaceId, bytes4(0x8918fecc));
+        assertTrue(erc165.supportsInterface(type(IStaticsBasket).interfaceId));
+        assertTrue(erc165.supportsInterface(type(IStaticsBasketImpairment).interfaceId));
+        assertTrue(erc165.supportsInterface(type(IStaticsLending).interfaceId));
+        assertFalse(erc165.supportsInterface(0xd07362bc));
+        assertFalse(erc165.supportsInterface(0xf2fea04a));
+        assertFalse(erc165.supportsInterface(0xa5462319));
     }
 
     function _assertRetiredBasketSelectorsAbsent(IDiamondLoupe loupe) private view {

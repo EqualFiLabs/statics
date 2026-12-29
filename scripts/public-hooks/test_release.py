@@ -94,6 +94,38 @@ class PreDeploymentGateTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "never reached"):
                 r.check_upgrade_evidence(run, cases, candidate, fixture)
 
+    def test_conversion_round_trip_requires_the_compact_buy_and_sell_selectors(self):
+        candidate = {"conversionZap": "0x" + "11" * 20}
+        market, shares = "0x" + "22" * 32, 100
+        empty = dict(supply=0, shares=0, backing=[0, 0], zapShares=0, zapQuote=0)
+        evidence = dict(
+            poolId=market, shares=shares, maximum=30, minimum=15, buyHash="0x01", sellHash="0x02",
+            before=dict(empty, quote=100),
+            bought=dict(empty, supply=shares, shares=shares, backing=[10, 15], quote=75),
+            sold=dict(empty, quote=95),
+        )
+        compact = {"buy": "0xc80e0f33", "sell": "0x41c646ef"}
+        legacy = {"buy": "0x6c968232", "sell": "0xaddee68a"}
+        payload = market[2:] + f"{shares:064x}"
+        cases = {}
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            r.save(run / "conversion-round-trip.json", evidence)
+            for direction, amount in (("buy", 25), ("sell", 20)):
+                trace = direction + "-trace.json"
+                r.save(run / trace, {"output": hex(amount)})
+                cases["conversion-" + direction] = dict(
+                    to=candidate["conversionZap"], status="0x1", transactionHash=evidence[direction + "Hash"],
+                    selector=compact[direction], calldata=compact[direction] + payload, traceFile=trace, callPath=[],
+                )
+            self.assertEqual(r.check_conversion_round_trip(run, cases, candidate), r.sha(r.canonical(evidence)))
+            for direction, other in (("buy", "sell"), ("sell", "buy")):
+                for wrong in (legacy[direction], compact[other]):
+                    with (self.subTest(direction=direction, selector=wrong),
+                          patch.dict(cases["conversion-" + direction], selector=wrong, calldata=wrong + payload),
+                          self.assertRaisesRegex(ValueError, "receipt or payout mismatch")):
+                        r.check_conversion_round_trip(run, cases, candidate)
+
     def test_multi_pool_funding_requires_exact_sources_and_custody(self):
         from copy import deepcopy
         from phase_two_runtime import REWARD_SWAPS, ZERO, keccak, validate_reward_funding
@@ -160,7 +192,7 @@ class PreDeploymentGateTest(unittest.TestCase):
             (root / "case-evidence.jsonl").write_text("\n".join(map(json.dumps, rows)))
             state = dict(before=dict(impairment=dict(asset="0x" + "a" * 40, flagged=True, frozen=True)))
             r.save(root / "state.json", state)
-            r.save(root / "trace.json", dict(to="0x" + "b" * 40, output="0x" + "00" * 32))
+            r.save(root / "trace.json", dict(to="0x" + "b" * 40, output="0x" + "".join(f"{n:064x}" for n in (32, 3, 0, 0, 0))))
             r.check_impairment_evidence(root, requirements)
             r.save(root / "trace.json", dict(to="0x" + "b" * 40, calls=[dict(type="STATICCALL", to=state["before"]["impairment"]["asset"])]))
             with self.assertRaisesRegex(ValueError, "impaired asset called"):
@@ -185,7 +217,7 @@ class PreDeploymentGateTest(unittest.TestCase):
         tx, block = word(20), word(21)
         event = dict(address=diamond, topics=[r.keccak(b"BasketHolderRewardClaimed(uint256,address,address,uint256)"),
                      word(basket), word(int(token, 16)), word(int(wallet, 16))], data=word(healthy))
-        row = dict(to=diamond, sender=wallet, calldata=data("claimBasketHolderReward(uint256,address)", basket, token),
+        row = dict(to=diamond, sender=wallet, calldata=data("claimBasketHolderRewards(uint256,uint32)", basket, 1),
                    receiptFile="receipt.json", traceFile="trace.json", callPath=[])
         receipt = dict(transactionHash=tx, blockHash=block, blockNumber="0x2", logs=[event])
         frozen_earned = data("basketHolderEarned(uint256,address,address)", basket, wallet, bad)
@@ -202,7 +234,9 @@ class PreDeploymentGateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
 
-            def write(observed_receipt=receipt, observed_evidence=evidence, observed_views=views, observed_output=word(healthy)):
+            expected_output = "0x" + "".join(f"{n:064x}" for n in (32, 3, healthy, 0, 0))
+
+            def write(observed_receipt=receipt, observed_evidence=evidence, observed_views=views, observed_output=expected_output):
                 r.save(root / "receipt.json", observed_receipt)
                 r.save(root / "trace.json", dict(output=observed_output))
                 r.save(root / "impaired-reward-claim.json", observed_evidence)

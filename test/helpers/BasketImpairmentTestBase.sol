@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
 import {MockImpairableERC20} from "../mocks/MockImpairableERC20.sol";
 import {StaticsTestBase} from "./StaticsTestBase.sol";
@@ -24,7 +25,7 @@ abstract contract BasketImpairmentTestBase is StaticsTestBase {
         uint256[] memory amounts = baskets.quoteMint(basketId, shares);
         _fundAndApprove(alice, amounts[0], amounts[1]);
         vm.prank(alice);
-        baskets.mint(basketId, shares, alice, amounts);
+        baskets.mint(basketId, shares, alice, LibPackedAmounts.pack(amounts));
     }
 
     function _impair() internal {

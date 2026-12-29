@@ -237,7 +237,7 @@ contract CreditFV is Test {
     function _claim(uint256 owed) private {
         uint256 holderBefore = asset.balanceOf(HOLDER);
         vm.prank(HOLDER);
-        uint256 paid = protocol.claimBasketHolderReward(0, address(asset));
+        uint256 paid = protocol.claimBasketHolderRewards(0, 2)[1];
         assert(paid == owed && asset.balanceOf(HOLDER) == holderBefore + owed);
     }
 

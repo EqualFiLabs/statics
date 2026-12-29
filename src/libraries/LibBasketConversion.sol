@@ -26,6 +26,7 @@ import {
     BasketConversionRequest,
     IStaticsBasketConversionRoutes
 } from "../interfaces/IStaticsBasketConversionRoutes.sol";
+import {LibPackedAmounts} from "./LibPackedAmounts.sol";
 
 /// @notice Unlock-compatible conversion execution; all balances remain in the calling adapter's account.
 library LibBasketConversion {
@@ -45,6 +46,7 @@ library LibBasketConversion {
     }
 
     error InvalidConversionRoute();
+    error InvalidConversionPreset();
     error ConversionBound();
     error InexactConversionTransfer();
     error ConversionReentered();
@@ -75,18 +77,29 @@ library LibBasketConversion {
         c = Context(pm, core, id, m, hook, b.assets);
     }
 
-    function routes(Context memory c, BasketConversionRequest memory r, bool buying)
+    function validateLimits(BasketConversionRequest memory request, uint256 assetCount) internal view {
+        _enforceDeadline(request.deadline);
+        LibPackedAmounts.validateMemory(request.routeLimits, assetCount);
+    }
+
+    function _enforceDeadline(uint256 deadline) private view {
+        if (block.timestamp > deadline) revert ConversionExpired();
+    }
+
+    function resolve(Context memory c, BasketConversionRequest memory request, bool buying)
         internal
         view
-        returns (BasketConversionRoute[] memory paths)
+        returns (BasketConversionRoute[] memory paths, uint256[] memory limits)
     {
-        if (block.timestamp > r.deadline) revert ConversionExpired();
-        if (r.routeLimits.length != c.assets.length) revert InvalidConversionRoute();
-        if (r.preset) {
-            if (r.routes.length != 0) revert InvalidConversionRoute();
+        _enforceDeadline(request.deadline);
+        limits = LibPackedAmounts.decodeMemory(request.routeLimits, c.assets.length);
+        paths = request.routes;
+        if (request.expectedPresetHash != bytes32(0)) {
+            if (paths.length != 0) revert InvalidConversionRoute();
             paths = IStaticsBasketConversionRoutes(c.hook).preset(c.poolId, buying);
-        } else {
-            paths = r.routes;
+            if (paths.length == 0 || keccak256(abi.encode(paths)) != request.expectedPresetHash) {
+                revert InvalidConversionPreset();
+            }
         }
         validate(c, paths);
     }
@@ -175,7 +188,7 @@ library LibBasketConversion {
             floors[i] = IERC20(c.assets[i]).balanceOf(address(this));
         }
         uint256[] memory amounts =
-            c.core.redeem(c.market.basketId, shares, address(this), new uint256[](c.assets.length));
+            c.core.redeem(c.market.basketId, shares, address(this), LibPackedAmounts.zeros(c.assets.length));
         for (uint256 i; i < c.assets.length; ++i) {
             address asset = c.assets[i];
             uint256 output = amounts[i];

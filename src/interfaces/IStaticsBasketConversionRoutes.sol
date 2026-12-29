@@ -20,8 +20,9 @@ struct BasketConversionRoute {
 struct BasketConversionRequest {
     uint256 deadline;
     uint256 limit;
-    uint256[] routeLimits;
-    bool preset;
+    bytes routeLimits;
+    /// @dev Nonzero requires empty inline routes and commits to the current directional preset.
+    bytes32 expectedPresetHash;
     BasketConversionRoute[] routes;
 }
 

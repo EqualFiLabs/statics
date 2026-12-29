@@ -100,9 +100,7 @@ contract CollectionFV is Test {
         h.activate(id, hook, address(0x8921));
         a.mint(address(this), 256);
         a.approve(address(h), 256);
-        uint256[] memory amounts = new uint256[](1);
-        amounts[0] = 256;
-        h.mint(0, 256, A, amounts);
+        h.mint(0, 256, A, hex"020100");
     }
 
     function check_collection(bool wasReady, bool change) public {
@@ -119,10 +117,8 @@ contract CollectionFV is Test {
         assert(hook.claimLiability(c) == 10037 && pm.balanceOf(address(hook), uint160(x)) == 10037);
         assert(hook.pendingFeeDistribution(id, c).basketStaker == (ready ? 3011 : 0));
         if (change && ready) {
-            uint256[] memory amounts = new uint256[](1);
-            amounts[0] = 256;
             vm.prank(A);
-            h.redeem(0, 256, A, amounts);
+            h.redeem(0, 256, A, hex"020100");
         }
         if (change && !ready) vm.warp(124 hours);
         uint256 keep = ready && !change ? 3011 : 0;

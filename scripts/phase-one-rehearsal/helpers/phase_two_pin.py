@@ -24,6 +24,10 @@ CANDIDATE_ROLES = {
     "initializer": "StaticsPublicHookReleaseInit",
     **CONVERSION_ROLES,
 }
+CONVERSION_ZAP_ARGS = (
+    "(bytes32,uint256,address,"
+    "(uint256,uint256,bytes,bytes32,(address[],(address,address,uint24,int24,address)[],bytes[])[]))"
+)
 CONVERSION_SIGNATURES = (
     "basketConversionConfiguration()",
     "basketConversionMarket(bytes32)",

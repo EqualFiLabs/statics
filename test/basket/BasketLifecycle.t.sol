@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Permit.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
@@ -56,7 +57,7 @@ contract BasketLifecycleTest is StaticsTestBase {
         vm.expectRevert(notFound);
         baskets.basketStatus(missing);
         vm.expectRevert(notFound);
-        baskets.mint(missing, 1 ether, alice, new uint256[](0));
+        baskets.mint(missing, 1 ether, alice, hex"");
         vm.expectRevert(notFound);
         baskets.quoteRedeem(missing, 1 ether);
         vm.expectRevert(notFound);
@@ -144,10 +145,10 @@ contract BasketLifecycleTest is StaticsTestBase {
         _fundAndApprove(alice, 2 ether, 5 ether);
         uint256[] memory quote = baskets.quoteMint(basketId, 1 ether);
         vm.prank(alice);
-        baskets.mint(basketId, 1 ether, alice, quote);
+        baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(quote));
         uint256[] memory minimums = baskets.quoteRedeem(basketId, 1 ether);
         vm.prank(alice);
-        baskets.redeem(basketId, 1 ether, alice, minimums);
+        baskets.redeem(basketId, 1 ether, alice, LibPackedAmounts.pack(minimums));
     }
 
     function testStaticTierFeesDoNotChargeHistoricalBuyIn() public {
@@ -169,7 +170,7 @@ contract BasketLifecycleTest is StaticsTestBase {
         assertEq(aliceQuote[0], 20.2 ether);
         assertEq(aliceQuote[1], 50.5 ether);
         vm.prank(alice);
-        baskets.mint(basketId, 10 ether, alice, aliceQuote);
+        baskets.mint(basketId, 10 ether, alice, LibPackedAmounts.pack(aliceQuote));
         assertEq(baskets.vaultBalance(basketId, address(assetA)) - launchVaultA, 20 ether);
         assertEq(globalRewards.treasuryAccrued(address(assetA)) - launchTreasuryA, 0.2 ether);
 
@@ -181,7 +182,7 @@ contract BasketLifecycleTest is StaticsTestBase {
         uint256[] memory bobQuote = baskets.quoteMint(basketId, 100 ether);
         assertEq(bobQuote[0], 201 ether);
         vm.prank(bob);
-        baskets.mint(basketId, 100 ether, bob, bobQuote);
+        baskets.mint(basketId, 100 ether, bob, LibPackedAmounts.pack(bobQuote));
         assertEq(baskets.vaultBalance(basketId, address(assetA)) - launchVaultA, 220 ether);
         assertEq(globalRewards.treasuryAccrued(address(assetA)) - launchTreasuryA, 1.2 ether);
 
@@ -189,14 +190,14 @@ contract BasketLifecycleTest is StaticsTestBase {
         assertEq(redeemQuote[0], 19.9 ether);
         uint256 aliceBefore = assetA.balanceOf(alice);
         vm.prank(alice);
-        baskets.redeem(basketId, 10 ether, alice, redeemQuote);
+        baskets.redeem(basketId, 10 ether, alice, LibPackedAmounts.pack(redeemQuote));
         assertEq(assetA.balanceOf(alice) - aliceBefore, redeemQuote[0]);
         assertEq(IERC20(token).balanceOf(alice), 0);
 
         uint256[] memory finalQuote = baskets.quoteRedeem(basketId, 100 ether);
         assertEq(finalQuote[0], 199.6 ether);
         vm.prank(bob);
-        baskets.redeem(basketId, 100 ether, bob, finalQuote);
+        baskets.redeem(basketId, 100 ether, bob, LibPackedAmounts.pack(finalQuote));
         assertEq(IERC20(token).totalSupply(), launchSupply);
         assertEq(baskets.vaultBalance(basketId, address(assetA)), launchVaultA);
         assertEq(globalRewards.treasuryAccrued(address(assetA)) - launchTreasuryA, 1.7 ether);
@@ -207,17 +208,17 @@ contract BasketLifecycleTest is StaticsTestBase {
         _fundAndApprove(alice, 10 ether, 20 ether);
         uint256[] memory quote = baskets.quoteMint(basketId, 1 ether);
         vm.prank(alice);
-        baskets.mint(basketId, 1 ether, alice, quote);
+        baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(quote));
 
         vm.prank(guardian);
         governance.pause(1 << 0);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(LibBasketMint.ActionPaused.selector, 1 << 0));
-        baskets.mint(basketId, 1 ether, alice, quote);
+        baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(quote));
 
         uint256[] memory minimums = baskets.quoteRedeem(basketId, 1 ether);
         vm.prank(alice);
-        baskets.redeem(basketId, 1 ether, alice, minimums);
+        baskets.redeem(basketId, 1 ether, alice, LibPackedAmounts.pack(minimums));
     }
 
     function testLiquidityPauseBlocksAtomicBasketLaunch() public {
@@ -242,7 +243,7 @@ contract BasketLifecycleTest is StaticsTestBase {
         _fundAndApprove(alice, 10 ether, 20 ether);
         uint256[] memory quote = baskets.quoteMint(basketId, 1 ether);
         vm.prank(alice);
-        baskets.mint(basketId, 1 ether, alice, quote);
+        baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(quote));
         uint256 revenue = globalRewards.treasuryAccrued(address(assetA));
         uint256 before = assetA.balanceOf(treasury);
         globalRewards.distributeTreasuryFees(address(assetA));
@@ -328,8 +329,8 @@ contract BasketLifecycleTest is StaticsTestBase {
         uint256[] memory firstQuote = baskets.quoteMint(firstBasket, 1 ether);
         uint256[] memory secondQuote = baskets.quoteMint(secondBasket, 2 ether);
         vm.startPrank(alice);
-        baskets.mint(firstBasket, 1 ether, alice, firstQuote);
-        baskets.mint(secondBasket, 2 ether, alice, secondQuote);
+        baskets.mint(firstBasket, 1 ether, alice, LibPackedAmounts.pack(firstQuote));
+        baskets.mint(secondBasket, 2 ether, alice, LibPackedAmounts.pack(secondQuote));
         vm.stopPrank();
 
         uint256 aggregateRevenue = globalRewards.treasuryAccrued(address(assetA));
@@ -383,7 +384,7 @@ contract BasketLifecycleTest is StaticsTestBase {
         taxed.approve(address(diamond), type(uint256).max);
         assetB.approve(address(diamond), type(uint256).max);
         uint256[] memory quote = baskets.quoteMint(basketId, 1 ether);
-        baskets.mint(basketId, 1 ether, alice, quote);
+        baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(quote));
         vm.stopPrank();
 
         _assertTaxCreditSettlement(basketId, address(taxed), token, quote[0] * 99 / 100, snapshot);
@@ -439,7 +440,7 @@ contract BasketLifecycleTest is StaticsTestBase {
         taxed.approve(address(diamond), type(uint256).max);
         assetB.approve(address(diamond), type(uint256).max);
         uint256[] memory inputs = baskets.quoteMint(basketId, 1 ether);
-        baskets.mint(basketId, 1 ether, alice, inputs);
+        baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(inputs));
         taxed.setTaxedSender(address(diamond));
         uint256[] memory outputs = baskets.quoteRedeem(basketId, 1 ether);
         vm.expectRevert(
@@ -447,10 +448,10 @@ contract BasketLifecycleTest is StaticsTestBase {
                 BasketRedemptionFacet.MinimumOutputNotMet.selector, address(taxed), outputs[0] * 99 / 100, outputs[0]
             )
         );
-        baskets.redeem(basketId, 1 ether, alice, outputs);
+        baskets.redeem(basketId, 1 ether, alice, LibPackedAmounts.pack(outputs));
         outputs[0] = outputs[0] * 99 / 100;
         uint256 beforeBalance = taxed.balanceOf(alice);
-        baskets.redeem(basketId, 1 ether, alice, outputs);
+        baskets.redeem(basketId, 1 ether, alice, LibPackedAmounts.pack(outputs));
         vm.stopPrank();
 
         assertEq(taxed.balanceOf(alice) - beforeBalance, outputs[0]);
@@ -472,14 +473,14 @@ contract BasketLifecycleTest is StaticsTestBase {
         assetB.approve(address(diamond), type(uint256).max);
         uint256[] memory firstInputs = baskets.quoteMint(firstBasket, 1 ether);
         uint256[] memory secondInputs = baskets.quoteMint(secondBasket, 1 ether);
-        baskets.mint(firstBasket, 1 ether, alice, firstInputs);
-        baskets.mint(secondBasket, 1 ether, alice, secondInputs);
+        baskets.mint(firstBasket, 1 ether, alice, LibPackedAmounts.pack(firstInputs));
+        baskets.mint(secondBasket, 1 ether, alice, LibPackedAmounts.pack(secondInputs));
         taxed.setTaxedSender(address(diamond));
         uint256[] memory outputs = baskets.quoteRedeem(firstBasket, 1 ether);
         vm.expectRevert(
             abi.encodeWithSelector(LibCustody.DebitExceedsAuthorization.selector, address(taxed), 2.02 ether, 2 ether)
         );
-        baskets.redeem(firstBasket, 1 ether, alice, outputs);
+        baskets.redeem(firstBasket, 1 ether, alice, LibPackedAmounts.pack(outputs));
         vm.stopPrank();
 
         _assertSenderTaxIsolation(firstBasket, secondBasket, address(taxed), firstToken, snapshot);
@@ -503,7 +504,7 @@ contract BasketLifecycleTest is StaticsTestBase {
                 LibBasketMint.InputDebitExceedsMaximum.selector, address(taxed), actualDebit, maximums[0]
             )
         );
-        baskets.mint(basketId, 1 ether, alice, maximums);
+        baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(maximums));
         vm.stopPrank();
     }
 
@@ -512,7 +513,7 @@ contract BasketLifecycleTest is StaticsTestBase {
         _fundAndApprove(alice, 2 ether, 5 ether);
         uint256[] memory inputs = baskets.quoteMint(basketId, 1 ether);
         vm.prank(alice);
-        baskets.mint(basketId, 1 ether, alice, inputs);
+        baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(inputs));
 
         uint256 sharesBefore = IERC20(token).balanceOf(alice);
         uint256 supplyBefore = IERC20(token).totalSupply();
@@ -522,7 +523,7 @@ contract BasketLifecycleTest is StaticsTestBase {
 
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(LibCustody.InvalidTransferReceiver.selector, address(diamond)));
-        baskets.redeem(basketId, 1 ether, address(diamond), outputs);
+        baskets.redeem(basketId, 1 ether, address(diamond), LibPackedAmounts.pack(outputs));
 
         assertEq(IERC20(token).balanceOf(alice), sharesBefore);
         assertEq(IERC20(token).totalSupply(), supplyBefore);
@@ -574,14 +575,13 @@ contract BasketLifecycleTest is StaticsTestBase {
         reentrant.approve(address(diamond), type(uint256).max);
         assetB.approve(address(diamond), type(uint256).max);
         uint256[] memory inputs = baskets.quoteMint(basketId, 1 ether);
-        baskets.mint(basketId, 1 ether, alice, inputs);
+        baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(inputs));
         vm.stopPrank();
 
-        uint256[] memory minimums = new uint256[](2);
         reentrant.setCallback(
             address(diamond),
             address(diamond),
-            abi.encodeCall(IStaticsBasket.redeem, (basketId, 1, address(reentrant), minimums))
+            abi.encodeCall(IStaticsBasket.redeem, (basketId, 1, address(reentrant), LibPackedAmounts.zeros(2)))
         );
         globalRewards.distributeTreasuryFees(address(reentrant));
 
@@ -615,10 +615,10 @@ contract BasketLifecycleTest is StaticsTestBase {
         assetA.approve(address(diamond), type(uint256).max);
         uint256[] memory quote = baskets.quoteMint(basketId, 3 ether);
         assertEq(quote[0], 0.15 ether);
-        baskets.mint(basketId, 3 ether, alice, quote);
+        baskets.mint(basketId, 3 ether, alice, LibPackedAmounts.pack(quote));
         uint256[] memory outputs = baskets.quoteRedeem(basketId, 1 ether);
         assertEq(outputs[0], 0.05 ether);
-        baskets.redeem(basketId, 1 ether, alice, outputs);
+        baskets.redeem(basketId, 1 ether, alice, LibPackedAmounts.pack(outputs));
         vm.stopPrank();
 
         assertEq(IERC20(token).balanceOf(alice), 2 ether);
@@ -632,7 +632,7 @@ contract BasketLifecycleTest is StaticsTestBase {
         _fundAndApprove(owner, 2 ether, 5 ether);
         uint256[] memory quote = baskets.quoteMint(basketId, 1 ether);
         vm.prank(owner);
-        baskets.mint(basketId, 1 ether, owner, quote);
+        baskets.mint(basketId, 1 ether, owner, LibPackedAmounts.pack(quote));
 
         uint256 deadline = block.timestamp + 1 days;
         uint256 value = 0.75 ether;
@@ -672,11 +672,11 @@ contract BasketLifecycleTest is StaticsTestBase {
         uint256[] memory quote = baskets.quoteMint(basketId, shares);
         _fundAndApprove(alice, quote[0], quote[1]);
         vm.prank(alice);
-        baskets.mint(basketId, shares, alice, quote);
+        baskets.mint(basketId, shares, alice, LibPackedAmounts.pack(quote));
 
         uint256[] memory outputs = baskets.quoteRedeem(basketId, shares);
         vm.prank(alice);
-        baskets.redeem(basketId, shares, alice, outputs);
+        baskets.redeem(basketId, shares, alice, LibPackedAmounts.pack(outputs));
         assertEq(IERC20(token).totalSupply(), launchSupply);
         assertEq(baskets.vaultBalance(basketId, address(assetA)), launchVaultA);
         assertEq(baskets.vaultBalance(basketId, address(assetB)), launchVaultB);

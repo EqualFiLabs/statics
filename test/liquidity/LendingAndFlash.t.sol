@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -103,7 +104,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         vm.startPrank(alice);
         assetA.approve(address(diamond), snap.quotedFees[0]);
         assetB.approve(address(diamond), snap.quotedFees[1]);
-        uint256[] memory received = lending.extend(loanId, snap.quotedFees);
+        uint256[] memory received = lending.extend(loanId, LibPackedAmounts.pack(snap.quotedFees));
         vm.stopPrank();
 
         _assertExtensionOutcome(basketId, loanId, token, received, snap);
@@ -158,7 +159,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         taxed.approve(address(diamond), type(uint256).max);
         assetB.approve(address(diamond), type(uint256).max);
         uint256[] memory mintInputs = baskets.quoteMint(basketId, 10 ether);
-        baskets.mint(basketId, 10 ether, alice, mintInputs);
+        baskets.mint(basketId, 10 ether, alice, LibPackedAmounts.pack(mintInputs));
         (uint256 loanId,) = lending.borrow(basketId, 5 ether, alice);
         (, uint256[] memory requiredFees) = lending.quoteExtension(loanId);
         uint256[] memory grossAmounts = new uint256[](2);
@@ -168,7 +169,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         assetB.mint(alice, grossAmounts[1]);
         uint256 revenueABefore = globalRewards.treasuryAccrued(address(taxed));
         uint256 revenueBBefore = globalRewards.treasuryAccrued(address(assetB));
-        uint256[] memory received = lending.extend(loanId, grossAmounts);
+        uint256[] memory received = lending.extend(loanId, LibPackedAmounts.pack(grossAmounts));
         vm.stopPrank();
 
         assertGe(received[0], requiredFees[0]);
@@ -195,7 +196,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         assetA.approve(address(diamond), requiredFees[0]);
         assetB.approve(address(diamond), requiredFees[1]);
         vm.expectRevert();
-        lending.extend(loanId, requiredFees);
+        lending.extend(loanId, LibPackedAmounts.pack(requiredFees));
         vm.stopPrank();
 
         assertEq(lending.loan(loanId).maturity, maturityBefore);
@@ -209,8 +210,8 @@ contract LendingAndFlashTest is StaticsTestBase {
         (uint256 loanId,) = lending.borrow(basketId, 5 ether, alice);
 
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.InvalidExtensionInputLength.selector, 1, 2));
-        lending.extend(loanId, new uint256[](1));
+        vm.expectRevert(LibPackedAmounts.InvalidPackedAmounts.selector);
+        lending.extend(loanId, hex"0100");
     }
 
     function testExpiredAndPausedLoansCannotExtend() public {
@@ -224,14 +225,14 @@ contract LendingAndFlashTest is StaticsTestBase {
         governance.pause(1 << 2);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(LendingFacet.ActionPaused.selector, 1 << 2));
-        lending.extend(loanId, fees);
+        lending.extend(loanId, LibPackedAmounts.pack(fees));
 
         governance.unpause(1 << 2);
         IStaticsLending.LoanView memory opened = lending.loan(loanId);
         vm.warp(uint256(opened.maturity) + 1);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(LendingFacet.LoanExpired.selector, loanId, opened.maturity));
-        lending.extend(loanId, fees);
+        lending.extend(loanId, LibPackedAmounts.pack(fees));
     }
 
     function testExtensionRevenueRemainsBasketScopedForSharedAssets() public {
@@ -253,7 +254,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         vm.startPrank(alice);
         assetA.approve(address(diamond), fees[0]);
         assetB.approve(address(diamond), fees[1]);
-        lending.extend(loanId, fees);
+        lending.extend(loanId, LibPackedAmounts.pack(fees));
         vm.stopPrank();
 
         assertEq(globalRewards.treasuryAccrued(address(assetA)), secondRevenueBefore + fees[0]);
@@ -418,7 +419,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         vm.startPrank(bob);
         IERC20(token).approve(address(diamond), 11 ether);
         uint256[] memory minimums = new uint256[](2);
-        baskets.redeem(basketId, 11 ether, bob, minimums);
+        baskets.redeem(basketId, 11 ether, bob, LibPackedAmounts.pack(minimums));
         vm.stopPrank();
 
         IStaticsLending.RecoveryQuote memory recoveryQuote = lending.quoteRecovery(loanId);
@@ -446,13 +447,13 @@ contract LendingAndFlashTest is StaticsTestBase {
         uint40 maturity = lending.loan(loanId).maturity;
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(LendingFacet.UnauthorizedBorrower.selector, loanId, bob));
-        lending.extend(loanId, new uint256[](2));
+        lending.extend(loanId, LibPackedAmounts.zeros(2));
         assertEq(lending.loan(loanId).maturity, maturity);
 
         (, uint256[] memory fees) = lending.quoteExtension(loanId);
         _fundAndApprove(alice, fees[0], fees[1]);
         vm.prank(alice);
-        lending.extend(loanId, fees);
+        lending.extend(loanId, LibPackedAmounts.pack(fees));
         assertEq(lending.loan(loanId).borrower, alice);
         assertEq(lending.loan(loanId).maturity, uint256(maturity) + 30 days);
         assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 4.95 ether);
@@ -492,17 +493,17 @@ contract LendingAndFlashTest is StaticsTestBase {
         uint256 spendable = token.spendableBalanceOf(alice);
         uint256 locked = token.lockedBalanceOf(alice);
         vm.prank(alice);
-        baskets.redeem(basketId, spendable, alice, new uint256[](2));
+        baskets.redeem(basketId, spendable, alice, LibPackedAmounts.zeros(2));
         assertEq(token.balanceOf(alice), locked);
         vm.prank(alice);
         vm.expectPartialRevert(StaticsBasketToken.InsufficientSpendableBalance.selector);
-        baskets.redeem(basketId, 1, alice, new uint256[](2));
+        baskets.redeem(basketId, 1, alice, LibPackedAmounts.zeros(2));
 
         _fundAndApprove(bob, principals[0], principals[1]);
         vm.prank(bob);
         lending.repay(loanId);
         vm.prank(alice);
-        baskets.redeem(basketId, locked, alice, new uint256[](2));
+        baskets.redeem(basketId, locked, alice, LibPackedAmounts.zeros(2));
         assertEq(token.balanceOf(alice), 0);
         assertEq(token.lockedBalanceOf(alice), 0);
     }
@@ -630,7 +631,7 @@ contract LendingAndFlashTest is StaticsTestBase {
             assertApproxEqAbs(principals[1], nextLayer * 5, 10);
             uint256[] memory maximums = baskets.quoteMint(basketId, nextLayer);
             vm.prank(alice);
-            baskets.mint(basketId, nextLayer, alice, maximums);
+            baskets.mint(basketId, nextLayer, alice, LibPackedAmounts.pack(maximums));
             debtEquivalentShares += nextLayer;
             totalDeposited += nextLayer;
             layerShares = nextLayer;
@@ -684,7 +685,7 @@ contract LendingAndFlashTest is StaticsTestBase {
             vm.startPrank(alice);
             taxed.approve(address(diamond), initialMaximums[0]);
             assetB.approve(address(diamond), initialMaximums[1]);
-            baskets.mint(basketId, 10 ether, alice, initialMaximums);
+            baskets.mint(basketId, 10 ether, alice, LibPackedAmounts.pack(initialMaximums));
             vm.stopPrank();
         }
         MockFlashBorrower receiver = new MockFlashBorrower(address(diamond));
@@ -739,7 +740,9 @@ contract LendingAndFlashTest is StaticsTestBase {
         assetB.mint(address(receiver), maximums[1] + fees[1]);
         receiver.approveProtocol(address(assetA), type(uint256).max);
         receiver.approveProtocol(address(assetB), type(uint256).max);
-        receiver.setReentryData(abi.encodeCall(IStaticsBasket.mint, (basketId, 1 ether, address(receiver), maximums)));
+        receiver.setReentryData(
+            abi.encodeCall(IStaticsBasket.mint, (basketId, 1 ether, address(receiver), LibPackedAmounts.pack(maximums)))
+        );
 
         receiver.execute(basketId, 1 ether, bytes(""));
 
@@ -754,9 +757,9 @@ contract LendingAndFlashTest is StaticsTestBase {
         uint256[] memory receiverBacking = baskets.quoteMint(basketId, 1 ether);
         _fundAndApprove(alice, receiverBacking[0], receiverBacking[1]);
         vm.prank(alice);
-        baskets.mint(basketId, 1 ether, address(receiver), receiverBacking);
+        baskets.mint(basketId, 1 ether, address(receiver), LibPackedAmounts.pack(receiverBacking));
         receiver.setReentryData(
-            abi.encodeCall(IStaticsBasket.redeem, (basketId, 1 ether, address(receiver), new uint256[](2)))
+            abi.encodeCall(IStaticsBasket.redeem, (basketId, 1 ether, address(receiver), LibPackedAmounts.zeros(2)))
         );
 
         receiver.execute(basketId, 1 ether, bytes(""));
@@ -901,7 +904,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         vm.startPrank(alice);
         taxed.approve(address(diamond), type(uint256).max);
         assetB.approve(address(diamond), type(uint256).max);
-        baskets.mint(basketId, 10 ether, alice, baskets.quoteMint(basketId, 10 ether));
+        baskets.mint(basketId, 10 ether, alice, LibPackedAmounts.pack(baskets.quoteMint(basketId, 10 ether)));
         vm.stopPrank();
         MockFlashBorrower receiver = new MockFlashBorrower(address(diamond));
         taxed.setTaxedSender(address(diamond));
@@ -970,7 +973,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         vm.startPrank(alice);
         assetA.approve(address(diamond), fees[0]);
         assetB.approve(address(diamond), fees[1]);
-        uint256[] memory received = lending.extend(loanId, fees);
+        uint256[] memory received = lending.extend(loanId, LibPackedAmounts.pack(fees));
         vm.stopPrank();
 
         assertEq(received, fees);
@@ -1006,7 +1009,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         assetA.approve(address(diamond), type(uint256).max);
         lowDecimal.approve(address(diamond), type(uint256).max);
         uint256[] memory mintInputs = baskets.quoteMint(basketId, 100 ether);
-        baskets.mint(basketId, 100 ether, alice, mintInputs);
+        baskets.mint(basketId, 100 ether, alice, LibPackedAmounts.pack(mintInputs));
         for (uint256 i; i < 100; ++i) {
             (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 1 ether, alice);
             assetA.approve(address(diamond), principals[0]);
@@ -1022,7 +1025,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         uint256[] memory quote = baskets.quoteMint(basketId, shares);
         _fundAndApprove(user, quote[0], quote[1]);
         vm.prank(user);
-        baskets.mint(basketId, shares, user, quote);
+        baskets.mint(basketId, shares, user, LibPackedAmounts.pack(quote));
     }
 
     function _createReentrantFlashBasket()
@@ -1044,7 +1047,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         vm.startPrank(alice);
         reentrant.approve(address(diamond), type(uint256).max);
         assetB.approve(address(diamond), type(uint256).max);
-        baskets.mint(basketId, shares, alice, maximums);
+        baskets.mint(basketId, shares, alice, LibPackedAmounts.pack(maximums));
         vm.stopPrank();
         assertEq(IERC20(token).balanceOf(alice), shares);
     }

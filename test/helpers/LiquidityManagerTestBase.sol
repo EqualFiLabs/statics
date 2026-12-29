@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
@@ -99,7 +100,7 @@ abstract contract LiquidityManagerTestBase is CanonicalPoolTestBase {
         uint256[] memory quote = baskets.quoteMint(basketId, 200 ether);
         _fundAndApprove(alice, quote[0], quote[1]);
         vm.prank(alice);
-        baskets.mint(basketId, 200 ether, alice, quote);
+        baskets.mint(basketId, 200 ether, alice, LibPackedAmounts.pack(quote));
         assetA.mint(alice, 200 ether);
         _approveV4Router(alice, basketToken);
         _approveV4Router(alice, address(assetA));
@@ -156,7 +157,7 @@ abstract contract LiquidityManagerTestBase is CanonicalPoolTestBase {
         uint256[] memory quote = baskets.quoteMint(basketId, basketAmount);
         _fundAndApprove(alice, quote[0], quote[1]);
         vm.prank(alice);
-        baskets.mint(basketId, basketAmount, address(diamond), quote);
+        baskets.mint(basketId, basketAmount, address(diamond), LibPackedAmounts.pack(quote));
         assetA.mint(address(diamond), assetAmount);
     }
 

@@ -18,6 +18,7 @@ import {LibCustody} from "../libraries/LibCustody.sol";
 import {LibGovernance} from "../libraries/LibGovernance.sol";
 import {LibLending} from "../libraries/LibLending.sol";
 import {LibLoanOrigination} from "../libraries/LibLoanOrigination.sol";
+import {LibPackedAmounts} from "../libraries/LibPackedAmounts.sol";
 
 contract LendingFacet is IStaticsLending, ReentrancyGuard {
     error LoanNotFound(uint256 loanId);
@@ -28,7 +29,6 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
     error LoanNotRecoverable(uint256 loanId, uint256 recoverableAt);
     error MaturityOverflow();
     error InsufficientTransferReceived(address asset, uint256 required, uint256 received);
-    error InvalidExtensionInputLength(uint256 provided, uint256 required);
 
     struct RecoveryContext {
         uint256 loanId;
@@ -80,7 +80,7 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         emit LoanRepaid(loanId, current.borrower, msg.sender);
     }
 
-    function extend(uint256 loanId, uint256[] calldata grossAmountsIn)
+    function extend(uint256 loanId, bytes calldata packedGrossAmountsIn)
         external
         nonReentrant
         returns (uint256[] memory receivedAmounts)
@@ -94,7 +94,7 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
         LibBasket.enforceActive(configured, current.basketId);
         uint256 length = configured.assets.length;
-        if (grossAmountsIn.length != length) revert InvalidExtensionInputLength(grossAmountsIn.length, length);
+        uint256[] memory grossAmountsIn = LibPackedAmounts.decode(packedGrossAmountsIn, length);
 
         receivedAmounts = new uint256[](length);
         bytes32 custodyAccount = LibCustody.basketAccount(current.basketId);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IStaticsBasketHolderRewards} from "../../src/interfaces/IStaticsBasketHolderRewards.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -41,15 +42,29 @@ contract BasketHolderRewardsTest is StaticsTestBase {
                 98.01 ether
             )
         );
-        holderRewards.claimBasketHolderReward(basketId, address(taxed));
+        holderRewards.claimBasketHolderRewards(basketId, 6);
         assertEq(holderRewards.basketHolderEarned(basketId, alice, address(taxed)), 99 ether);
         assertEq(holderRewards.basketHolderRewardReserve(basketId, address(taxed)), 99 ether);
 
+        assertEq(holderRewards.basketHolderEarned(basketId, alice, address(assetA)), 1 ether);
+        assertEq(holderRewards.basketHolderRewardReserve(basketId, address(assetA)), 1 ether);
+        assertEq(assetA.balanceOf(alice), 0);
+
         vm.prank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, address(assetA)), 1 ether);
+        uint256[] memory paid = holderRewards.claimBasketHolderRewards(basketId, 2);
+        assertEq(paid.length, 3);
+        assertEq(paid[0], 0);
+        assertEq(paid[1], 1 ether);
+        assertEq(paid[2], 0);
+        assertEq(holderRewards.basketHolderEarned(basketId, alice, address(taxed)), 99 ether);
+
+        assertEq(_fund(basketId, assetA, 1 ether), 1 ether);
         taxed.setTaxedSender(address(1));
-        vm.prank(submitter);
-        assertEq(holderRewards.claimBasketHolderRewardFor(basketId, alice, address(taxed)), 99 ether);
+        vm.prank(alice);
+        paid = holderRewards.claimBasketHolderRewards(basketId, 6);
+        assertEq(paid[0], 0);
+        assertEq(paid[1], 1 ether);
+        assertEq(paid[2], 99 ether);
         assertEq(taxed.balanceOf(alice), 99 ether);
         assertEq(taxed.balanceOf(submitter), 0);
         assertEq(baskets.vaultBalance(basketId, address(taxed)), backing);
@@ -108,14 +123,14 @@ contract BasketHolderRewardsTest is StaticsTestBase {
         deal(asset, address(diamond), reserved - 1);
         vm.prank(alice);
         vm.expectPartialRevert(LibCustody.GlobalReservationShortfall.selector);
-        holderRewards.claimBasketHolderReward(basketId, asset);
+        holderRewards.claimBasketHolderRewards(basketId, 2);
         assertEq(holderRewards.basketHolderEarned(basketId, alice, asset), 1 ether);
         assertEq(holderRewards.basketHolderRewardReserve(basketId, asset), 1 ether);
         assertEq(custody.globalReservedByToken(asset), reserved);
 
         deal(asset, address(diamond), balance);
         vm.prank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, asset), 1 ether);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 2)[1], 1 ether);
     }
 
     function testUnsupportedRestrictedAndPendingOnlyFundingAreAtomic() public {
@@ -205,7 +220,7 @@ contract BasketHolderRewardsTest is StaticsTestBase {
         vm.prank(submitter);
         assertEq(holderRewards.claimForMany(basketId, asset, single), 0);
         vm.prank(wallets[1]);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, asset), 1 ether);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 2)[1], 1 ether);
         _fund(basketId, assetA, 20 ether);
         vm.prank(wallets[1]);
         holderRewards.setBasketHolderThirdPartyClaimsAllowed(true);
@@ -254,7 +269,7 @@ contract BasketHolderRewardsTest is StaticsTestBase {
         assertEq(globalRewards.treasuryAccrued(asset) - beforeTreasury, 1);
         assertEq(holderRewards.basketHolderRewardReserve(basketId, asset), 2);
         vm.prank(alice);
-        assertEq(holderRewards.claimBasketHolderReward(basketId, asset), 1);
+        assertEq(holderRewards.claimBasketHolderRewards(basketId, 2)[1], 1);
         vm.prank(submitter);
         assertEq(holderRewards.claimBasketHolderRewardFor(basketId, bob, asset), 1);
         assertEq(holderRewards.basketHolderRewardReserve(basketId, asset), 0);
@@ -272,13 +287,13 @@ contract BasketHolderRewardsTest is StaticsTestBase {
         uint256[] memory inputs = baskets.quoteMint(basketId, shares);
         _fundAndApprove(alice, inputs[0], inputs[1]);
         vm.prank(alice);
-        baskets.mint(basketId, shares, receiver, inputs);
+        baskets.mint(basketId, shares, receiver, LibPackedAmounts.pack(inputs));
     }
 
     function _exit(uint256 basketId, address owner, uint256 shares) private {
         uint256[] memory outputs = baskets.quoteRedeem(basketId, shares);
         vm.prank(owner);
-        baskets.redeem(basketId, shares, owner, outputs);
+        baskets.redeem(basketId, shares, owner, LibPackedAmounts.pack(outputs));
     }
 
     function _basketWithConstituent(MockERC20 asset) private returns (uint256 basketId) {
@@ -298,7 +313,7 @@ contract BasketHolderRewardsTest is StaticsTestBase {
         vm.startPrank(alice);
         assetA.approve(address(diamond), inputs[0]);
         asset.approve(address(diamond), inputs[1]);
-        baskets.mint(basketId, 1 ether, alice, inputs);
+        baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(inputs));
         vm.stopPrank();
     }
 }

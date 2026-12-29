@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IStaticsBasketRewardLedger} from "../../src/interfaces/IStaticsBasketRewardLedger.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
@@ -18,7 +19,7 @@ contract BasketWalletLocksTest is CanonicalPoolTestBase, IUnlockCallback {
         uint256[] memory quote = baskets.quoteMint(basketId, 10 ether);
         _fundAndApprove(alice, quote[0], quote[1]);
         vm.prank(alice);
-        baskets.mint(basketId, 10 ether, alice, quote);
+        baskets.mint(basketId, 10 ether, alice, LibPackedAmounts.pack(quote));
     }
 
     function testOnlyTheDiamondChangesCreditLocks() public {
@@ -51,7 +52,7 @@ contract BasketWalletLocksTest is CanonicalPoolTestBase, IUnlockCallback {
         assertEq(token.spendableBalanceOf(alice), 0);
         vm.prank(alice);
         vm.expectRevert(_insufficient(1, 0));
-        baskets.redeem(basketId, 1, alice, new uint256[](2));
+        baskets.redeem(basketId, 1, alice, LibPackedAmounts.zeros(2));
     }
 
     function testExactProtocolTransferDoesNotSpendLockedShares() public {

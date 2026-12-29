@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
@@ -61,11 +62,12 @@ contract ConversionDeliveryProbe {
         require(msg.sender == address(core));
         if (mode == 1) return;
         if (mode == 5) {
+            bytes memory packedAmounts = LibPackedAmounts.pack(amounts);
             _expectSharedGuard(
                 abi.encodeCall(IStaticsBasketConversion.mintBasketConversion, (id, shares, receiver, amounts))
             );
-            _expectSharedGuard(abi.encodeCall(IStaticsBasket.mint, (basketId, shares, receiver, amounts)));
-            _expectSharedGuard(abi.encodeCall(IStaticsBasket.redeem, (basketId, shares, receiver, amounts)));
+            _expectSharedGuard(abi.encodeCall(IStaticsBasket.mint, (basketId, shares, receiver, packedAmounts)));
+            _expectSharedGuard(abi.encodeCall(IStaticsBasket.redeem, (basketId, shares, receiver, packedAmounts)));
             blockedReentry = true;
         }
         address[] memory assets = core.basket(basketId).assets;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
@@ -93,7 +94,9 @@ contract DiamondWideFlashTest is StaticsTestBase {
         assetB.mint(address(receiver), maximums[1]);
         receiver.approveProtocol(address(assetA), type(uint256).max);
         receiver.approveProtocol(address(assetB), type(uint256).max);
-        receiver.setReentryData(abi.encodeCall(IStaticsBasket.mint, (basketId, 1 ether, address(receiver), maximums)));
+        receiver.setReentryData(
+            abi.encodeCall(IStaticsBasket.mint, (basketId, 1 ether, address(receiver), LibPackedAmounts.pack(maximums)))
+        );
 
         receiver.executeAsset(address(assetA), maximums[0], bytes("mint composition"));
 
@@ -257,6 +260,6 @@ contract DiamondWideFlashTest is StaticsTestBase {
         uint256[] memory maximums = baskets.quoteMint(basketId, shares);
         _fundAndApprove(user, maximums[0], maximums[1]);
         vm.prank(user);
-        baskets.mint(basketId, shares, user, maximums);
+        baskets.mint(basketId, shares, user, LibPackedAmounts.pack(maximums));
     }
 }

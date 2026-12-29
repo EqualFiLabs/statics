@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
@@ -216,7 +217,7 @@ contract RobinhoodFlashArbitrageForkTest is StaticsTestBase {
             vm.stopPrank();
         }
         vm.prank(alice);
-        baskets.mint(basketId, shares, alice, maximums);
+        baskets.mint(basketId, shares, alice, LibPackedAmounts.pack(maximums));
         vm.prank(alice);
         IERC20(basketToken).approve(address(router), type(uint256).max);
     }

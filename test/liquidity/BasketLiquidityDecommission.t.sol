@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
@@ -241,7 +242,7 @@ contract BasketLiquidityDecommissionTest is CanonicalPoolTestBase {
         MockERC20(constituent).mint(alice, quote[0] + 1 ether);
         vm.startPrank(alice);
         IERC20(constituent).approve(address(diamond), quote[0]);
-        baskets.mint(basketId, shares, alice, quote);
+        baskets.mint(basketId, shares, alice, LibPackedAmounts.pack(quote));
         vm.stopPrank();
     }
 }

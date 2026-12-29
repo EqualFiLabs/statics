@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
@@ -155,7 +156,9 @@ contract BasketConversionTest is BasketConversionTestBase {
         vm.prank(alice);
         assertGt(conversionZap.sell(f.poolId, 1 ether, alice, r), 0);
         r = _request(f, true, true);
-        r.routeLimits[0] = 0;
+        uint256[] memory limits = new uint256[](2);
+        limits[1] = r.limit;
+        r.routeLimits = LibPackedAmounts.pack(limits);
         vm.prank(alice);
         vm.expectRevert(LibBasketConversion.ConversionBound.selector);
         conversionZap.buy(f.poolId, 1 ether, alice, r);
@@ -263,7 +266,7 @@ contract BasketConversionTest is BasketConversionTestBase {
         vm.expectRevert();
         _trade(f, false, 1 ether, true, false);
         vm.prank(alice);
-        IStaticsBasketImpairment(address(diamond)).redeemImpaired(f.basketId, 1 ether, alice, new uint256[](2));
+        IStaticsBasketImpairment(address(diamond)).redeemImpaired(f.basketId, 1 ether, alice, LibPackedAmounts.zeros(2));
         assertEq(IERC20(f.token).balanceOf(alice), 9 ether);
     }
 

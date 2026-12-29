@@ -39,11 +39,11 @@ contract CustodyFVHost is BasketHolderRewardsFacet {
     address private immutable redemptionFacet = address(new BasketRedemptionFacet());
     address private immutable revenueFacet = address(new ProtocolRevenueFacet());
 
-    function mint(uint256, uint256, address, uint256[] calldata) external returns (uint256[] memory) {
+    function mint(uint256, uint256, address, bytes calldata) external returns (uint256[] memory) {
         _dispatch(mintFacet);
     }
 
-    function redeem(uint256, uint256, address, uint256[] calldata) external returns (uint256[] memory) {
+    function redeem(uint256, uint256, address, bytes calldata) external returns (uint256[] memory) {
         _dispatch(redemptionFacet);
     }
 
@@ -157,7 +157,7 @@ contract CustodyFV is Test {
         _fund(1, otherAmount);
 
         vm.prank(ALICE);
-        host.redeem(0, SHARES, ALICE, _single(SHARES));
+        host.redeem(0, SHARES, ALICE, _packedSingle(SHARES));
         assert(basket.balanceOf(ALICE) == 0);
         assert(host.basketHolderEarned(0, ALICE, address(asset)) == amount);
 
@@ -207,7 +207,7 @@ contract CustodyFV is Test {
         assert(asset.balanceOf(ALICE) == 0);
 
         vm.prank(ALICE);
-        assert(host.claimBasketHolderReward(0, address(asset)) == amount);
+        assert(host.claimBasketHolderRewards(0, 2)[1] == amount);
         assert(asset.balanceOf(ALICE) == amount);
         assert(asset.balanceOf(SUBMITTER) == 0);
         assert(host.basketHolderRewardReserve(0, address(asset)) == 0);
@@ -384,13 +384,15 @@ contract CustodyFV is Test {
 
     function _mint(uint256 basketId, address owner, uint256 fee) private {
         uint256 required = SHARES + fee;
-        uint256[] memory paid = host.mint(basketId, SHARES, owner, _single(required));
+        uint256[] memory paid = host.mint(basketId, SHARES, owner, _packedSingle(required));
         assert(paid[0] == required);
     }
 
-    function _single(uint256 value) private pure returns (uint256[] memory result) {
-        result = new uint256[](1);
-        result[0] = value;
+    // The fixtures fit within two bytes. Keep the payload length concrete on each symbolic path.
+    function _packedSingle(uint256 value) private pure returns (bytes memory) {
+        if (value <= type(uint8).max) return abi.encodePacked(bytes1(0x01), uint8(value));
+        assert(value <= type(uint16).max);
+        return abi.encodePacked(bytes1(0x02), uint16(value));
     }
 
     function _assertBacking(uint256 basketId, uint256 expected) private view {
@@ -416,7 +418,7 @@ contract CustodyFV is Test {
         _fund(0, last ? 4 : 8);
         host.configureRedeemFee(0, 5);
         vm.prank(ALICE);
-        host.redeem(0, SHARES, ALICE, _single(SHARES - 5));
+        host.redeem(0, SHARES, ALICE, _packedSingle(SHARES - 5));
         assert(asset.balanceOf(ALICE) == SHARES - 5);
         assert(host.basketHolderEarned(0, ALICE, address(asset)) == 4);
         assert(host.basketHolderEarned(0, BOB, address(asset)) == (last ? 0 : 6));

@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from phase_two_runtime import (
     BASKET, GENERAL, KEY, LAUNCH, LP_LEG, MAX, POOL, Q96, Rehearsal, STAKE_POSITION, ZERO, abi, command,
-    data, decoded, event_words, keccak, selector, validate_reward_funding,
+    data, decoded, event_words, keccak, pack_amounts_hex, selector, validate_reward_funding,
 )
 from execution_evidence import isolated, require, save
 import composed_lifecycle
@@ -14,12 +14,16 @@ import configuration_lifecycle
 import native_lifecycle
 import permissioned_lifecycle
 import position_lifecycle
-from phase_two_pin import FACET_COUNT, SELECTOR_COUNT
+from phase_two_pin import CONVERSION_ZAP_ARGS, FACET_COUNT, SELECTOR_COUNT
 
 PREPARE = "prepareBasketToken(" + BASKET + "," + LAUNCH + ",uint256[],uint256,uint256)"
 STAGED = "createBasketStaged(" + BASKET + "," + LAUNCH + ",uint256[],uint256,bytes32,uint256)"
 CONTINUE = "continueBasketLaunch(uint256," + LAUNCH + ",uint256[],uint256,uint256)"
 FINALIZE = "createBasketPrepared(" + BASKET + "," + LAUNCH + ",uint256[],uint256,bytes32)"
+MINT = "mint(uint256,uint256,address,bytes)"
+REDEEM = "redeem(uint256,uint256,address,bytes)"
+REDEEM_IMPAIRED = "redeemImpaired(uint256,uint256,address,bytes)"
+CLAIM_HOLDER_REWARDS = "claimBasketHolderRewards(uint256,uint32)"
 RATE = "defaultFeeRate()(uint16,uint16)"
 GENERAL_ALLOCATION = "generalFeeAllocation()((uint16,uint16,uint16))"
 BASKET_ALLOCATION = "basketFeeAllocation()((uint16,uint16,uint16,uint16))"
@@ -28,7 +32,6 @@ PHASE_SLOT = "0xea30d206b10d004e7f9847c44b48b76ce144f9137bd6caf5687764adb8903763
 RUN = "run(" + KEY + ",uint256,int256,bool,uint160)"
 BASKET_PENDING_DISTRIBUTION = "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256,uint256))"
 MARKET = "(address,address,uint24,int24,uint160,uint256,uint256,bool)"
-CONVERSION_REQUEST = "(uint256,uint256,uint256[],bool,(address[]," + KEY + "[],bytes[])[])"
 
 # The runner cannot silently complete after deleting or skipping a scenario.
 LIFECYCLE = (
@@ -439,8 +442,8 @@ class PhaseTwo(Rehearsal):
         for asset in assets:
             self.approve(asset, self.diamond)
         amounts = self.scalar(self.diamond, "quoteMint(uint256,uint256)(uint256[])", basket_id, 10**19)
-        self.send("basket-mint", self.diamond, data("mint(uint256,uint256,address,uint256[])", basket_id, 10**19, self.alice, amounts))
-        self.send("basket-redeem", self.diamond, data("redeem(uint256,uint256,address,uint256[])", basket_id, 10**17, self.alice, [0, 0]))
+        self.send("basket-mint", self.diamond, data(MINT, basket_id, 10**19, self.alice, pack_amounts_hex(map(int, amounts))))
+        self.send("basket-redeem", self.diamond, data(REDEEM, basket_id, 10**17, self.alice, pack_amounts_hex([0, 0])))
 
     def second_basket(self):
         assets = [self.weth, self.statics]
@@ -467,7 +470,7 @@ class PhaseTwo(Rehearsal):
                 "approval leaked to the new basket")
         quote = self.scalar(self.diamond, "quoteMint(uint256,uint256)(uint256[])", basket_id, 10**18)
         self.send("second-basket-mint", self.diamond,
-                  data("mint(uint256,uint256,address,uint256[])", basket_id, 10**18, self.alice, quote))
+                  data(MINT, basket_id, 10**18, self.alice, pack_amounts_hex(map(int, quote))))
         self.second_token = token
         self.second_basket_id = int(basket_id)
 
@@ -650,7 +653,7 @@ class PhaseTwo(Rehearsal):
             require(expected > 0, "basket fee is not claimable")
             balance = int(self.scalar(token, "balanceOf(address)(uint256)", self.alice))
             self.send("market-reward-claim-" + suffix, self.diamond,
-                      data("claimBasketHolderReward(uint256,address)", basket_id, token))
+                      data(CLAIM_HOLDER_REWARDS, basket_id, 1))
             require(int(self.scalar(token, "balanceOf(address)(uint256)", self.alice)) - balance == expected,
                     "basket reward claim did not pay its currency")
         require(self.scalar(self.diamond, "pendingRewards(uint256,address[])(uint256[])", self.legacy_position, tokens)
@@ -779,10 +782,10 @@ class PhaseTwo(Rehearsal):
         self.swap("basket-exit-swap", key, key[0].lower() == self.token.lower(), -10**12,
                   error="WrappedError(address,bytes4,bytes,bytes)")
         self.send("basket-exit-mint", self.diamond,
-                  data("mint(uint256,uint256,address,uint256[])", self.basket_id, 10**12, self.alice, [MAX, MAX]),
+                  data(MINT, self.basket_id, 10**12, self.alice, pack_amounts_hex([MAX, MAX])),
                   error="BasketNotActive(uint256,uint8)")
         self.send("basket-exit-redeem", self.diamond,
-                  data("redeem(uint256,uint256,address,uint256[])", self.basket_id, 10**12, self.alice, [0, 0]))
+                  data(REDEEM, self.basket_id, 10**12, self.alice, pack_amounts_hex([0, 0])))
         recorded_close = False
         for index, key in enumerate(self.basket_keys):
             pool = self.pool_id(key)
@@ -822,7 +825,7 @@ class PhaseTwo(Rehearsal):
         continuation = data(CONTINUE, basket_id, pools, maximums, deadline, 1)
         self.send("staged-unauthorized", self.diamond, continuation, error="OnlyBasketLaunchCreator()")
         self.send("staged-mint-blocked", self.diamond,
-                  data("mint(uint256,uint256,address,uint256[])", basket_id, 1, self.alice, maximums),
+                  data(MINT, basket_id, 1, self.alice, pack_amounts_hex(maximums)),
                   error="BasketNotActive(uint256,uint8)")
         changed = data(CONTINUE, basket_id, pools, [maximums[0] + 1, maximums[1]], deadline, 1)
         self.safe("staged-terms-changed", [self.diamond], [changed], error="PreparationIntentMismatch()",
@@ -873,7 +876,7 @@ class PhaseTwo(Rehearsal):
         for asset in assets:
             self.approve(asset, self.diamond, sender=self.owner)
         quote = self.scalar(self.diamond, "quoteMint(uint256,uint256)(uint256[])", basket_id, 10**18)
-        mint = data("mint(uint256,uint256,address,uint256[])", basket_id, 10**18, self.alice, quote)
+        mint = data(MINT, basket_id, 10**18, self.alice, pack_amounts_hex(map(int, quote)))
         self.safe("unseeded-mint", [self.diamond], [mint], case_target=self.diamond, case_data=mint)
         paired = key[1] if key[0].lower() == token.lower() else key[0]
         self.safe(None, [paired], [data("transfer(address,uint256)", self.alice, 10**15)])
@@ -935,7 +938,7 @@ class PhaseTwo(Rehearsal):
         self.impairment_context = dict(basket=basket, asset=bad, token=token)
         approvals = [data("approve(address,uint256)", self.diamond, MAX)] * 2
         self.safe(None, assets, approvals)
-        mint = data("mint(uint256,uint256,address,uint256[])", basket, 10**18, self.alice, [10**16, 10**18])
+        mint = data(MINT, basket, 10**18, self.alice, pack_amounts_hex([10**16, 10**18]))
         self.safe("impaired-mint", [self.diamond], [mint], case_target=self.diamond, case_data=mint)
         receipt = self.send("impaired-borrow", self.diamond,
                   data("borrow(uint256,uint256,address)", basket, 2*10**17, self.alice))
@@ -975,8 +978,8 @@ class PhaseTwo(Rehearsal):
         reserved = self.scalar(self.diamond, "globalReservedByToken(address)(uint256)", bad)
         self.send("impaired-freeze", bad, data("freeze()"))
         self.send("impaired-reward-opt-out", self.diamond, data("setBasketHolderThirdPartyClaimsAllowed(bool)", False))
-        healthy_claim = data("claimBasketHolderReward(uint256,address)", basket, token)
-        frozen_claim = data("claimBasketHolderReward(uint256,address)", basket, bad)
+        healthy_claim = data(CLAIM_HOLDER_REWARDS, basket, 1)
+        frozen_claim = data(CLAIM_HOLDER_REWARDS, basket, 1 << (assets.index(bad) + 1))
         self.send("impaired-reward-unauthorized", self.diamond,
                   data("claimBasketHolderRewardFor(uint256,address,address)", basket, self.alice, token),
                   sender=self.bob, error=data("BasketHolderThirdPartyClaimsDisabled(address)", self.alice))
@@ -986,18 +989,18 @@ class PhaseTwo(Rehearsal):
                 "failed asset claim changed funded entitlement")
 
         self.send("impaired-mint-blocked", self.diamond,
-                  data("mint(uint256,uint256,address,uint256[])", basket, 1, self.alice, [MAX, MAX]),
+                  data(MINT, basket, 1, self.alice, pack_amounts_hex([MAX, MAX])),
                   error=data("BasketNotActive(uint256,uint8)", basket, 2))
         self.send("impaired-ordinary-blocked", self.diamond,
-                  data("redeem(uint256,uint256,address,uint256[])", basket, 10**17, self.alice, [0, 0]),
+                  data(REDEEM, basket, 10**17, self.alice, pack_amounts_hex([0, 0])),
                   error=data("ImpairedRedemptionRequired(uint256)", basket))
         self.send("impaired-minimum", self.diamond,
-                  data("redeemImpaired(uint256,uint256,address,uint256[])", basket, 10**17, self.alice, [0, 1]),
+                  data(REDEEM_IMPAIRED, basket, 10**17, self.alice, pack_amounts_hex([0, 1])),
                   error=data("MinimumOutputNotMet(address,uint256,uint256)", bad, 0, 1))
         spendable = int(self.scalar(token, "spendableBalanceOf(address)(uint256)", self.alice))
         require(int(self.scalar(token, "lockedBalanceOf(address)(uint256)", self.alice)) > 0, "wallet credit missing")
         self.send("impaired-locked", self.diamond,
-                  data("redeemImpaired(uint256,uint256,address,uint256[])", basket, spendable + 1, self.alice, [0, 0]),
+                  data(REDEEM_IMPAIRED, basket, spendable + 1, self.alice, pack_amounts_hex([0, 0])),
                   error=data("InsufficientSpendableBalance(address,uint256,uint256)", self.alice, spendable + 1, spendable))
         self.approve(self.weth, self.diamond)
         self.send("impaired-repay", self.diamond, data("repay(uint256)", loan))
@@ -1013,7 +1016,7 @@ class PhaseTwo(Rehearsal):
                 self.diamond, "quoteRedeemImpaired(uint256,uint256)(uint256[])", basket, amount)))
             require(quote[0] > 0 and quote[1] == 0, "healthy-only quote drift")
             self.send(label, self.diamond,
-                      data("redeemImpaired(uint256,uint256,address,uint256[])", basket, amount, self.alice, quote))
+                      data(REDEEM_IMPAIRED, basket, amount, self.alice, pack_amounts_hex(quote)))
             require(int(self.scalar(self.weth, "balanceOf(address)(uint256)", self.alice)) - before == quote[0],
                     "healthy redemption payout drift")
         require(int(self.scalar(token, "balanceOf(address)(uint256)", self.alice)) == 0,
@@ -1108,7 +1111,7 @@ class PhaseTwo(Rehearsal):
                 "canonicalPool(uint256,address)((bytes32,address,address,address,address,address,uint24,int24,int24))", staged_id, asset)
             require(canonical[5].lower() == self.candidate["basketHook"].lower(), "maximum staged hook drift")
         quote = self.scalar(self.diamond, "quoteMint(uint256,uint256)(uint256[])", basket_id, 10**18)
-        mint = data("mint(uint256,uint256,address,uint256[])", basket_id, 10**18, self.alice, quote)
+        mint = data(MINT, basket_id, 10**18, self.alice, pack_amounts_hex(map(int, quote)))
         receipt = self.safe(
             "max-basket-mint", [self.diamond], [mint], case_target=self.diamond, case_data=mint, gas_limit=2**24
         )
@@ -1121,7 +1124,7 @@ class PhaseTwo(Rehearsal):
         self.swap("max-basket-swap", key, key[0].lower() == token.lower(), -10**12)
         self.govern("max-basket-exit-only", "decommissionBasket(uint256)", basket_id)
         receipt = self.send("max-basket-redeem", self.diamond,
-                  data("redeem(uint256,uint256,address,uint256[])", basket_id, 10**17, self.alice, [0] * len(assets)),
+                  data(REDEEM, basket_id, 10**17, self.alice, pack_amounts_hex([0] * len(assets))),
                   gas_limit=2**24)
         self.record_gas("max-basket-redeem", receipt)
         closes = []
@@ -1208,12 +1211,12 @@ class PhaseTwo(Rehearsal):
                         backing=[int(self.scalar(self.diamond, "vaultBalance(uint256,address)(uint256)", basket_id, asset))
                                  for asset in assets])
         before = state()
-        buy = self.send("conversion-buy", zap, data("buy(bytes32,uint256,address," + CONVERSION_REQUEST + ")",
-                        market, shares, self.alice, (deadline, maximum, [maximum] * 2, False, paths)))
+        buy = self.send("conversion-buy", zap, data("buy" + CONVERSION_ZAP_ARGS,
+                        market, shares, self.alice, (deadline, maximum, pack_amounts_hex([maximum] * 2), "0x" + "00" * 32, paths)))
         bought = state()
         self.approve(token, zap, amount=shares)
-        sell = self.send("conversion-sell", zap, data("sell(bytes32,uint256,address," + CONVERSION_REQUEST + ")",
-                         market, shares, self.alice, (deadline, minimum, [1, 1], False, paths)))
+        sell = self.send("conversion-sell", zap, data("sell" + CONVERSION_ZAP_ARGS,
+                         market, shares, self.alice, (deadline, minimum, pack_amounts_hex([1, 1]), "0x" + "00" * 32, paths)))
         sold = state()
         require(before["supply"] == before["shares"] == sold["supply"] == sold["shares"] == 0
                 and bought["supply"] == bought["shares"] == shares, "conversion share supply drift")

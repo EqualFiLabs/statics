@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
 import {StaticsTestBase} from "../helpers/StaticsTestBase.sol";
@@ -12,7 +13,7 @@ contract BasketRewardEligibilityTest is StaticsTestBase {
         uint256[] memory inputs = baskets.quoteMint(basketId, 10 ether);
         _fundAndApprove(alice, inputs[0], inputs[1]);
         vm.prank(alice);
-        baskets.mint(basketId, 10 ether, alice, inputs);
+        baskets.mint(basketId, 10 ether, alice, LibPackedAmounts.pack(inputs));
 
         vm.warp(block.timestamp + 25 hours);
 
@@ -29,7 +30,7 @@ contract BasketRewardEligibilityTest is StaticsTestBase {
         uint256[] memory inputs = baskets.quoteMint(basketId, 10 ether);
         _fundAndApprove(alice, inputs[0], inputs[1]);
         vm.prank(alice);
-        baskets.mint(basketId, 10 ether, alice, inputs);
+        baskets.mint(basketId, 10 ether, alice, LibPackedAmounts.pack(inputs));
         vm.warp(block.timestamp + 25 hours);
         vm.prank(alice);
         (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 5 ether, alice);
@@ -49,7 +50,7 @@ contract BasketRewardEligibilityTest is StaticsTestBase {
         uint256[] memory inputs = baskets.quoteMint(basketId, 10 ether);
         _fundAndApprove(alice, inputs[0], inputs[1]);
         vm.prank(alice);
-        baskets.mint(basketId, 10 ether, alice, inputs);
+        baskets.mint(basketId, 10 ether, alice, LibPackedAmounts.pack(inputs));
         vm.warp(block.timestamp + 25 hours);
         vm.prank(alice);
         (uint256 loanId,) = lending.borrow(basketId, 10 ether, alice);
@@ -57,7 +58,7 @@ contract BasketRewardEligibilityTest is StaticsTestBase {
         uint256[] memory bobInputs = baskets.quoteMint(basketId, 1 ether);
         _fundAndApprove(bob, bobInputs[0], bobInputs[1]);
         vm.prank(bob);
-        baskets.mint(basketId, 1 ether, bob, bobInputs);
+        baskets.mint(basketId, 1 ether, bob, LibPackedAmounts.pack(bobInputs));
         uint256 earnedBefore = StaticsBasketToken(token).rewardLedger().earned(alice, address(assetA));
         assertGt(earnedBefore, 0);
 

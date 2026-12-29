@@ -7,7 +7,7 @@ from pathlib import Path
 
 from chain_gas_policy import transaction_limit
 from execution_evidence import require, save
-from phase_two_runtime import BASKET, KEY, LAUNCH, Q96, ZERO, abi, command, data, event_words
+from phase_two_runtime import BASKET, KEY, LAUNCH, Q96, ZERO, abi, command, data, event_words, pack_amounts_hex
 
 from .local import mined_evidence
 
@@ -32,7 +32,7 @@ PREPARE = "prepareBasketToken(" + BASKET + "," + LAUNCH + ",uint256[],uint256,ui
 FINALIZE = "createBasketPrepared(" + BASKET + "," + LAUNCH + ",uint256[],uint256,bytes32)"
 RUN = "run(" + KEY + ",uint256,int256,bool,uint160)"
 MARKET = "(address,address,uint24,int24,uint160,uint256,uint256,bool)"
-REQUEST = "(uint256,uint256,uint256[],bool,(address[]," + KEY + "[],bytes[])[])"
+REQUEST = "(uint256,uint256,bytes,bytes32,(address[]," + KEY + "[],bytes[])[])"
 STEP = "(" + KEY + ",(bool,int256,uint160),bytes)"
 EXECUTE = "execute(bytes32," + STEP + "[],uint256,(uint256,uint256,uint256,uint256))"
 
@@ -172,7 +172,7 @@ def conversion(run, basket_id, token):
 
 def request(routes, deadline, buy):
     limit = 1_000_000 * QUOTE if buy else 0
-    return (deadline, limit, [limit] * len(routes), False, routes)
+    return (deadline, limit, pack_amounts_hex([limit] * len(routes)), "0x" + "00" * 32, routes)
 
 
 def zap_data(pool, shares, receiver, params, buy):

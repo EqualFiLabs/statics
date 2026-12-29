@@ -24,6 +24,7 @@ import {IStaticsFlashBorrower} from "../interfaces/IStaticsFlashBorrower.sol";
 import {IStaticsFlashLoan} from "../interfaces/IStaticsFlashLoan.sol";
 import {IStaticsBasketArbitrage} from "../interfaces/IStaticsBasketArbitrage.sol";
 import {IStaticsBasketSettlement} from "../interfaces/IStaticsBasketSettlement.sol";
+import {LibPackedAmounts} from "../libraries/LibPackedAmounts.sol";
 
 /// @notice Permissionless typed receiver for canonical-pool basket arbitrage in either price direction.
 /// @dev The caller supplies only canonical pool keys, bounded exact-input amounts, and per-asset net profit floors.
@@ -346,7 +347,7 @@ contract StaticsFlashArbitrageReceiver is IStaticsFlashBorrower, IUnlockCallback
             totalBasketAmountIn += route.basketAmountsIn[i];
         }
         if (totalBasketAmountIn != route.shares) revert InvalidRoute();
-        basket.mint(basketId, route.shares, address(this), maximums);
+        basket.mint(basketId, route.shares, address(this), LibPackedAmounts.pack(maximums));
         for (uint256 i; i < length; ++i) {
             IERC20(assets[i]).forceApprove(staticsDiamond, 0);
         }
@@ -390,7 +391,7 @@ contract StaticsFlashArbitrageReceiver is IStaticsFlashBorrower, IUnlockCallback
         redeemedShares = basketBalanceAfterPurchases - basketBalanceBefore;
         if (redeemedShares == 0) revert InvalidRoute();
         uint256[] memory minimums = basket.quoteRedeem(basketId, redeemedShares);
-        basket.redeem(basketId, redeemedShares, address(this), minimums);
+        basket.redeem(basketId, redeemedShares, address(this), LibPackedAmounts.pack(minimums));
         uint256 basketBalanceAfterRedemption = IERC20(basketToken).balanceOf(address(this));
         if (basketBalanceAfterRedemption != basketBalanceBefore) {
             revert BasketBalanceNotRestored(basketToken, basketBalanceBefore, basketBalanceAfterRedemption);
