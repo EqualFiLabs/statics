@@ -306,7 +306,7 @@ def main():
     print("Passed", args.only or "all required checks", flush=True)
 
 
-REACH_QUERY_MODELS = {"accrual", "claims", "isolation", "settlement", "conversion"}
+REACH_QUERY_MODELS = {"accrual", "claims", "isolation", "settlement", "conversion", "quote_credit"}
 MODEL_RULES = {
     "history": {
         "empty", "claimsCovered", "indexToAggregate", "fund", "checkpoint", "claim", "takeDust",
@@ -337,6 +337,13 @@ MODEL_RULES = {
         "backingRedeem", "backingImpair", "backingImpairedRepay", "backingImpairedRecover", "backingImpairedRedeem",
         "custodyFund", "custodyClaim", "custodyRouteDust", "custodyWithdrawFee", "custodyDonate",
         "custodySharedReservation",
+    },
+    "quote_credit": {
+        "quoteCreditBorrowBooks", "quoteCreditRepayBooks", "quoteCreditBorrowRepayMixed",
+        "quoteCreditExtendBooks", "quoteCreditRepayImpairedWriteOff", "quoteCreditBorrowerReceivesAndLocks",
+        "quoteCreditThirdPartyRepayFrame", "quoteCreditExtendMaturity", "quoteCreditZeroHopIdentity",
+        "quoteCreditBuyBound", "quoteCreditSellBound",
+        "quoteCreditBuyInventoryFrame", "quoteCreditSellInventoryFrame",
     },
     "accrual": {
         "accrualProductOrder", "accrualProductAdditivity", "accrualWideComparison", "accrualWideBounds",
@@ -426,9 +433,10 @@ def check_model(query, expected, *, independent_reach=False):
     return rules
 
 
-def model(out, env):
+def model(out, env, selection=MODEL_RULES):
     results = {}
-    for label, expected in MODEL_RULES.items():
+    for label in selection:
+        expected = MODEL_RULES[label]
         d = out / "model" / label
         d.mkdir(parents=True)
         query = d / "queries"
