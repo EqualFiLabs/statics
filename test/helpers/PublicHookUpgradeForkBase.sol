@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
+import {BasketCreditConversionFacet} from "../../src/facets/BasketCreditConversionFacet.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
@@ -172,6 +173,7 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
             address(new StaticsLiquidityManager(DIAMOND, old.positionManager(), address(poolManager), old.permit2()));
         parts = new PublicHookCandidateDeployer().deployParts();
         parts.basketConversion = conversionFacet;
+        if (conversionFacet != address(0)) parts.basketCreditConversion = address(new BasketCreditConversionFacet());
         PrepareStaticsPublicHookUpgrade.Configuration memory config = PrepareStaticsPublicHookUpgrade.Configuration({
             diamond: DIAMOND,
             initializer: address(new StaticsPublicHookReleaseInit()),

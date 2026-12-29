@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
+import {IStaticsBasketCreditConversion} from "../../src/interfaces/IStaticsBasketCreditConversion.sol";
 import {IDiamondLoupe} from "../../src/interfaces/IDiamondLoupe.sol";
 import {IStaticsBasketConversion} from "../../src/interfaces/IStaticsBasketConversion.sol";
 import {IStaticsLiquidityManager} from "../../src/interfaces/IStaticsLiquidityManager.sol";
@@ -80,7 +82,7 @@ abstract contract CombinedPhaseTwoForkBase is PublicHookUpgradeForkBase, ForkSaf
         _executeSafe(owner, targets, new uint256[](targets.length), payloads, "combined-phase-two-cut");
         assertEq(IForkSafe(owner).nonce(), nonce + 1);
         _assertUpgrade(parts, manager);
-        _assertConversionBindings();
+        _assertConversionBindings(parts.basketCreditConversion);
     }
 
     function _deployConversionStack() private {
@@ -92,7 +94,11 @@ abstract contract CombinedPhaseTwoForkBase is PublicHookUpgradeForkBase, ForkSaf
         safeBatch = new PhaseTwoRehearsalBatch();
     }
 
-    function _assertConversionBindings() private view {
+    function _assertConversionBindings(address creditFacet) private view {
+        assertEq(
+            IDiamondLoupe(DIAMOND).facetAddress(IStaticsBasketCreditConversion.borrowToQuote.selector), creditFacet
+        );
+        assertTrue(IERC165(DIAMOND).supportsInterface(type(IStaticsBasketCreditConversion).interfaceId));
         assertEq(
             IDiamondLoupe(DIAMOND).facetAddress(IStaticsBasketConversion.basketConversionConfiguration.selector),
             conversionFacet
@@ -105,11 +111,11 @@ abstract contract CombinedPhaseTwoForkBase is PublicHookUpgradeForkBase, ForkSaf
         assertEq(config.poolManager, address(poolManager));
 
         IDiamondLoupe.Facet[] memory facets = IDiamondLoupe(DIAMOND).facets();
-        assertEq(facets.length, 51);
+        assertEq(facets.length, 52);
         uint256 selectors;
         for (uint256 i; i < facets.length; ++i) {
             selectors += facets[i].functionSelectors.length;
         }
-        assertEq(selectors, 359);
+        assertEq(selectors, 362);
     }
 }

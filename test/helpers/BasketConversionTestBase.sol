@@ -19,6 +19,7 @@ import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.sol";
 import {IStaticsBasketConversion} from "../../src/interfaces/IStaticsBasketConversion.sol";
 import {BasketConversionRoute, BasketConversionRequest} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
+import {BasketCreditConversionFacet} from "../../src/facets/BasketCreditConversionFacet.sol";
 import {BasketConversionFacet} from "../../src/facets/BasketConversionFacet.sol";
 import {StaticsBasketConversionHook} from "../../src/liquidity/StaticsBasketConversionHook.sol";
 import {StaticsBasketConversionZap} from "../../src/liquidity/StaticsBasketConversionZap.sol";
@@ -75,9 +76,14 @@ abstract contract BasketConversionTestBase is StaticsTestBase {
         conversionRouter = new StaticsBasketConversionRouter(pm, baskets, address(conversionHook));
         BasketConversionFacet facet =
             new BasketConversionFacet(address(conversionHook), address(conversionZap), address(conversionRouter), pm);
-        IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](1);
+        IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](2);
         cut[0] =
             IDiamondCut.FacetCut(address(facet), IDiamondCut.FacetCutAction.Add, StaticsSelectors.basketConversion());
+        cut[1] = IDiamondCut.FacetCut(
+            address(new BasketCreditConversionFacet()),
+            IDiamondCut.FacetCutAction.Add,
+            StaticsSelectors.basketCreditConversion()
+        );
         IDiamondCut(address(diamond)).diamondCut(cut, address(0), "");
         conversion = IStaticsBasketConversion(address(diamond));
         IStaticsProtocolPools(address(diamond)).setPoolCreationFee(1);

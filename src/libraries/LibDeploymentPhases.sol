@@ -32,6 +32,7 @@ import {IStaticsBasketMarkets} from "../interfaces/IStaticsBasketMarkets.sol";
 import {IStaticsHookAdministration} from "../interfaces/IStaticsHookAdministration.sol";
 import {IStaticsPublicHookPolicy} from "../interfaces/IStaticsPublicHookPolicy.sol";
 import {IStaticsBasketConversion} from "../interfaces/IStaticsBasketConversion.sol";
+import {IStaticsBasketCreditConversion} from "../interfaces/IStaticsBasketCreditConversion.sol";
 import {IStaticsBasketAdmin} from "../interfaces/IStaticsBasketAdmin.sol";
 import {IStaticsBasketLiquidity} from "../interfaces/IStaticsBasketLiquidity.sol";
 import {IStaticsBasketHolderRewards} from "../interfaces/IStaticsBasketHolderRewards.sol";
@@ -126,6 +127,12 @@ library LibDeploymentPhases {
                 != address(0)
         ) {
             ds.supportedInterfaces[type(IStaticsBasketConversion).interfaceId] = true;
+        }
+        if (
+            ds.selectorToFacetAndPosition[IStaticsBasketCreditConversion.borrowToQuote.selector].facetAddress
+                != address(0)
+        ) {
+            ds.supportedInterfaces[type(IStaticsBasketCreditConversion).interfaceId] = true;
         }
         ds.supportedInterfaces[type(IStaticsBasketHolderRewards).interfaceId] = true;
         ds.supportedInterfaces[type(IStaticsGenesisIntegration).interfaceId] = true;
