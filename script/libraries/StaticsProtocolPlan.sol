@@ -70,6 +70,7 @@ struct StaticsProtocolParts {
     address morphoSettlement;
     address morphoAdmin;
     address morphoView;
+    address basketCreditConversion;
 }
 
 /// @notice Canonical selector-to-phase assignment for both fresh and staged deployments.
@@ -80,6 +81,7 @@ library StaticsProtocolPlan {
     uint8 internal constant PHASE_FOUR = 4;
 
     error InvalidPhase(uint256 phase);
+    error CreditConversionRequiresConversion();
 
     function phaseOne(StaticsProtocolParts memory parts) internal pure returns (IDiamondCut.FacetCut[] memory cut) {
         cut = new IDiamondCut.FacetCut[](35);
@@ -121,7 +123,10 @@ library StaticsProtocolPlan {
     }
 
     function phaseTwo(StaticsProtocolParts memory parts) internal pure returns (IDiamondCut.FacetCut[] memory cut) {
-        cut = new IDiamondCut.FacetCut[](parts.basketConversion == address(0) ? 22 : 23);
+        bool conversion = parts.basketConversion != address(0);
+        bool creditConversion = parts.basketCreditConversion != address(0);
+        if (creditConversion && !conversion) revert CreditConversionRequiresConversion();
+        cut = new IDiamondCut.FacetCut[](22 + (conversion ? 1 : 0) + (creditConversion ? 1 : 0));
         cut[0] = _add(parts.governance, StaticsSelectors.phaseTwoGovernance());
         cut[1] = _add(parts.custody, StaticsSelectors.phaseTwoCustody());
         cut[2] = _add(parts.basketAdmin, StaticsSelectors.phaseTwoBasketAdmin());
@@ -144,9 +149,8 @@ library StaticsProtocolPlan {
         cut[19] = _add(parts.basketSettlement, StaticsSelectors.basketSettlement());
         cut[20] = _add(parts.basketMarkets, StaticsSelectors.basketMarkets());
         cut[21] = _add(parts.basketArbitrageDeployment, StaticsSelectors.basketArbitrageDeployment());
-        if (parts.basketConversion != address(0)) {
-            cut[22] = _add(parts.basketConversion, StaticsSelectors.basketConversion());
-        }
+        if (conversion) cut[22] = _add(parts.basketConversion, StaticsSelectors.basketConversion());
+        if (creditConversion) cut[23] = _add(parts.basketCreditConversion, StaticsSelectors.basketCreditConversion());
     }
 
     function phaseThree(StaticsProtocolParts memory parts) internal pure returns (IDiamondCut.FacetCut[] memory cut) {

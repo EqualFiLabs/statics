@@ -8,15 +8,20 @@ from rehearsal_rpc import upstream_url
 
 ROOT = Path(__file__).resolve().parents[3]
 CHAIN_ID = 4663
+USDG_ALLOWANCE_ERROR = "InsufficientAllowance()"
 BLOCK_ENV = "STATICS_REHEARSAL_FORK_BLOCK"
 HASH_ENV = "STATICS_REHEARSAL_FORK_HASH"
-FACET_COUNT = 51
-SELECTOR_COUNT = 359
-CONVERSION_ROLES = {
+FACET_COUNT = 52
+SELECTOR_COUNT = 362
+MINT_REDEEM_CONVERSION_ROLES = {
     "conversionHook": "StaticsBasketConversionHook",
     "conversionZap": "StaticsBasketConversionZap",
     "conversionRouter": "StaticsBasketConversionRouter",
     "conversionFacet": "BasketConversionFacet",
+}
+CONVERSION_ROLES = {
+    **MINT_REDEEM_CONVERSION_ROLES,
+    "basketCreditConversionFacet": "BasketCreditConversionFacet",
 }
 CANDIDATE_ROLES = {
     "generalHookV2": "StaticsSwapFeeHookV2",
@@ -26,7 +31,10 @@ CANDIDATE_ROLES = {
     "initializer": "StaticsPublicHookReleaseInit",
     **CONVERSION_ROLES,
 }
-CONVERSION_REQUEST = "(uint256,uint256,bytes,bytes32,(address[],(address,address,uint24,int24,address)[],bytes[])[])"
+CONVERSION_ROUTE = "(address[],(address,address,uint24,int24,address)[],bytes[])"
+CONVERSION_REQUEST = "(uint256,uint256,bytes,bytes32," + CONVERSION_ROUTE + "[])"
+CREDIT_ARGS = "(bytes32,uint256," + CONVERSION_REQUEST + ")"
+CREDIT_SIGNATURES = tuple(name + CREDIT_ARGS for name in ("borrowToQuote", "repayWithQuote", "extendWithQuote"))
 CONVERSION_ZAP_ARGS = "(bytes32,uint256,address," + CONVERSION_REQUEST + ")"
 CONVERSION_SIGNATURES = (
     "basketConversionConfiguration()",
@@ -36,6 +44,14 @@ CONVERSION_SIGNATURES = (
     "mintBasketConversion(bytes32,uint256,address,uint256[])",
     "prefundBasketConversion(bytes32,address,uint256)",
 )
+
+
+def conversion_route_bytes(routes):
+    """Convert the JSON and Cast route representation into decoded ABI tuples."""
+    return tuple(
+        (tuple(currencies), tuple(tuple(key) for key in pools), tuple(bytes.fromhex(data[2:]) for data in hooks))
+        for currencies, pools, hooks in routes
+    )
 
 
 def historical_pin():

@@ -120,18 +120,19 @@ use the timelock.
 
 ## Phase 2: baskets, conversion, credit, flash composition, and Genesis integration
 
-The production release installs 359 selectors across 51 facets, including
-the conversion facet's six selectors. The basket foundation and conversion
-configuration enter the live Diamond through one governed cut.
-It installs:
+The production release installs 362 selectors across 52 facets, including
+six basket conversion selectors and three quote-asset credit selectors.
+The basket foundation and both conversion facets enter the Diamond through one
+governed cut. The cut enables the following operations.
 
-- basket creation, mint, redemption, views, wallet holder rewards, quarantine, and decommissioning;
-- [conversion markets](./basket-conversion.md) for USDG-funded buys and sells of supported unseeded baskets;
-- self-secured borrowing, repayment, extension, recovery, and borrow-to-liquidity;
-- basket and single-asset flash loans and their dedicated callbacks;
+- basket creation, mint, redemption, views, wallet holder rewards, quarantine, and decommissioning
+- [conversion markets](./basket-conversion.md) for USDG-funded buys and sells of supported unseeded baskets
+- self-secured borrowing, repayment, extension, recovery, and borrow-to-liquidity, with USDG settlement
+  available for borrowing, repayment, and extension
+- basket and single-asset flash loans and their dedicated callbacks
 - canonical basket pools, basket launch liquidity, liquidity unwind, and basket fee allocation
-  through the Phase 1 liquidity manager; and
-- the Diamond-side Genesis Operator linkage, reward, transition, and recovery surface.
+  through the Phase 1 liquidity manager
+- the Diamond-side Genesis Operator linkage, reward, transition, and recovery surface
 
 For a newly staged Diamond, `DeployStaticsPhases.runPhaseTwo` builds the timelock batch from
 the canonical selector plan and deploys the basket hook, token factory, and conversion

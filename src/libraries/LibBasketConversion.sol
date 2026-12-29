@@ -68,10 +68,20 @@ library LibBasketConversion {
         view
         returns (Context memory c)
     {
+        return creditContext(pm, core, hook, id, false);
+    }
+
+    function creditContext(IPoolManager pm, IStaticsBasket core, address hook, PoolId id, bool repayment)
+        internal
+        view
+        returns (Context memory c)
+    {
         IStaticsBasketConversion.Market memory m = IStaticsBasketConversion(address(core)).basketConversionMarket(id);
         IStaticsBasket.BasketView memory b = core.basket(m.basketId);
+        bool permitted = b.status == IStaticsBasket.BasketStatus.Active || repayment
+            && (b.status == IStaticsBasket.BasketStatus.Quarantined || b.status == IStaticsBasket.BasketStatus.ExitOnly);
         if (
-            !m.active || address(m.key.hooks) != hook || b.status != IStaticsBasket.BasketStatus.Active
+            !m.active || address(m.key.hooks) != hook || !permitted
                 || IStaticsGovernance(address(core)).protocolPoolSwapsBlocked(id)
         ) revert ConversionUnavailable();
         c = Context(pm, core, id, m, hook, b.assets);
@@ -91,6 +101,14 @@ library LibBasketConversion {
         view
         returns (BasketConversionRoute[] memory paths, uint256[] memory limits)
     {
+        return resolveCredit(c, request, buying, 0);
+    }
+
+    function resolveCredit(Context memory c, BasketConversionRequest memory request, bool buying, uint256 impairedMask)
+        internal
+        view
+        returns (BasketConversionRoute[] memory paths, uint256[] memory limits)
+    {
         _enforceDeadline(request.deadline);
         limits = LibPackedAmounts.decodeMemory(request.routeLimits, c.assets.length);
         paths = request.routes;
@@ -101,12 +119,22 @@ library LibBasketConversion {
                 revert InvalidConversionPreset();
             }
         }
-        validate(c, paths);
+        _validate(c, paths, impairedMask);
+        if (impairedMask != 0) {
+            for (uint256 i; i < limits.length; ++i) {
+                if (impairedMask & (uint256(1) << i) != 0 && limits[i] != 0) revert InvalidConversionRoute();
+            }
+        }
     }
 
     function validate(Context memory c, BasketConversionRoute[] memory paths) internal view {
+        _validate(c, paths, 0);
+    }
+
+    function _validate(Context memory c, BasketConversionRoute[] memory paths, uint256 impairedMask) private view {
         if (paths.length != c.assets.length) revert InvalidConversionRoute();
         for (uint256 i; i < paths.length; ++i) {
+            if (impairedMask & (uint256(1) << i) != 0) continue;
             BasketConversionRoute memory r = paths[i];
             uint256 n = r.pools.length;
             if (
@@ -118,6 +146,7 @@ library LibBasketConversion {
                 if (a == address(0) || IStaticsBasketSettlement(address(c.core)).isBasketToken(a)) {
                     revert InvalidConversionRoute();
                 }
+                if (impairedMask != 0) _enforceHealthyCurrency(c.assets, impairedMask, a);
                 for (uint256 p; p < j; ++p) {
                     if (r.currencies[p] == a) revert InvalidConversionRoute();
                 }
@@ -132,6 +161,12 @@ library LibBasketConversion {
         }
     }
 
+    function _enforceHealthyCurrency(address[] memory assets, uint256 impairedMask, address currency) private pure {
+        for (uint256 i; i < assets.length; ++i) {
+            if (impairedMask & (uint256(1) << i) != 0 && assets[i] == currency) revert InvalidConversionRoute();
+        }
+    }
+
     function buy(
         Context memory c,
         uint256 shares,
@@ -141,8 +176,23 @@ library LibBasketConversion {
     ) internal returns (uint256 cost) {
         signed(shares);
         uint256[] memory required = c.core.quoteMint(c.market.basketId, shares);
+        cost = buyConstituents(c, required, paths, limits);
+        DELIVERY_SLOT.asBytes32().tstore(keccak256(abi.encode(c.poolId, c.market.basketId, shares, receiver, required)));
+        if (receiver == address(c.manager)) c.manager.sync(Currency.wrap(c.market.basketToken));
+        IStaticsBasketConversion(address(c.core)).mintBasketConversion(c.poolId, shares, receiver, required);
+        if (DELIVERY_SLOT.asBytes32().tload() != bytes32(0)) revert UnauthorizedConversionCallback();
+        if (receiver == address(c.manager) && c.manager.settle() != shares) revert InexactConversionTransfer();
+    }
+
+    function buyConstituents(
+        Context memory c,
+        uint256[] memory required,
+        BasketConversionRoute[] memory paths,
+        uint256[] memory limits
+    ) internal returns (uint256 cost) {
         for (uint256 i; i < c.assets.length; ++i) {
             uint256 input = required[i];
+            if (input == 0) continue;
             BasketConversionRoute memory r = paths[i];
             for (uint256 j = r.pools.length; j != 0; --j) {
                 input = swap(c.manager, r.pools[j - 1], r.currencies[j - 1], input, false, r.hookData[j - 1]);
@@ -150,11 +200,6 @@ library LibBasketConversion {
             if (input > limits[i]) revert ConversionBound();
             cost += input;
         }
-        DELIVERY_SLOT.asBytes32().tstore(keccak256(abi.encode(c.poolId, c.market.basketId, shares, receiver, required)));
-        if (receiver == address(c.manager)) c.manager.sync(Currency.wrap(c.market.basketToken));
-        IStaticsBasketConversion(address(c.core)).mintBasketConversion(c.poolId, shares, receiver, required);
-        if (DELIVERY_SLOT.asBytes32().tload() != bytes32(0)) revert UnauthorizedConversionCallback();
-        if (receiver == address(c.manager) && c.manager.settle() != shares) revert InexactConversionTransfer();
     }
 
     function deliver(
@@ -189,21 +234,40 @@ library LibBasketConversion {
         }
         uint256[] memory amounts =
             c.core.redeem(c.market.basketId, shares, address(this), LibPackedAmounts.zeros(c.assets.length));
+        (proceeds,) = sellConstituents(c, amounts, floors, paths, limits, false);
+    }
+
+    function sellConstituents(
+        Context memory c,
+        uint256[] memory amounts,
+        uint256[] memory floors,
+        BasketConversionRoute[] memory paths,
+        uint256[] memory limits,
+        bool retainQuote
+    ) internal returns (uint256 proceeds, uint256 retainedQuote) {
         for (uint256 i; i < c.assets.length; ++i) {
-            address asset = c.assets[i];
+            IERC20 asset = IERC20(c.assets[i]);
             uint256 output = amounts[i];
-            if (IERC20(asset).balanceOf(address(this)) != floors[i] + output) revert InexactConversionTransfer();
-            c.manager.sync(Currency.wrap(asset));
-            IERC20(asset).safeTransfer(address(c.manager), output);
-            if (c.manager.settle() != output) revert InexactConversionTransfer();
-            BasketConversionRoute memory r = paths[i];
-            for (uint256 j = r.pools.length; j != 0; --j) {
-                output = swap(c.manager, r.pools[j - 1], r.currencies[j], output, true, r.hookData[j - 1]);
+            if (asset.balanceOf(address(this)) != floors[i] + output) revert InexactConversionTransfer();
+            if (retainQuote && address(asset) == c.market.quote) {
+                retainedQuote = output;
+            } else {
+                if (output != 0 || !retainQuote) _settleSaleInput(c.manager, asset, output);
+                BasketConversionRoute memory r = paths[i];
+                for (uint256 j = r.pools.length; j != 0; --j) {
+                    output = swap(c.manager, r.pools[j - 1], r.currencies[j], output, true, r.hookData[j - 1]);
+                }
+                if (asset.balanceOf(address(this)) != floors[i]) revert InexactConversionTransfer();
             }
             if (output < limits[i]) revert ConversionBound();
             proceeds += output;
-            if (IERC20(asset).balanceOf(address(this)) != floors[i]) revert InexactConversionTransfer();
         }
+    }
+
+    function _settleSaleInput(IPoolManager pm, IERC20 asset, uint256 amount) private {
+        pm.sync(Currency.wrap(address(asset)));
+        asset.safeTransfer(address(pm), amount);
+        if (pm.settle() != amount) revert InexactConversionTransfer();
     }
 
     function swap(IPoolManager pm, PoolKey memory k, address input, uint256 amount, bool exactInput, bytes memory data)

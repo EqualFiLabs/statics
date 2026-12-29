@@ -3,10 +3,11 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, call, patch
 
-from wallet_cases import local
+from wallet_cases import credit, local
 from wallet_cases.local import ViewRecorder, impersonated, mined_evidence
 from wallet_cases.model import WalletModel
 from wallet_cases.suite import isolated, run_cases
@@ -51,6 +52,46 @@ class WalletIsolationTest(TestCase):
             run_cases(run, Path("unused"))
         run.rpc.assert_not_called()
 
+
+    def test_credit_runner_creates_isolated_setup_and_case_directories(self):
+        baseline = {"number": "0x10", "hash": "0x10"}
+        opened = {"number": "0x20", "hash": "0x20"}
+        closed = {"number": "0x21", "hash": "0x21"}
+        steps = [baseline, "0x2", opened, None, None, closed, None, None, True, baseline, baseline]
+        rpc = Mock(side_effect=["0x1237", *steps, *steps])
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            policy = root / "chain-gas-policy.json"
+            policy.write_text('{"source": "test"}')
+            output = root / "credit-cases"
+            run = SimpleNamespace(url="http://127.0.0.1:1", rpc=rpc, diamond="0xabc",
+                                  required={"upgrade-cut": True}, root=root)
+            model = Mock(loans={}, seq=1, errors={}, effects={}, peaks={}, checks=1)
+            fixture = {"holder": "first", "buyer": "second"}
+            with (
+                patch.object(credit, "SIZES", (1, 2)),
+                patch.object(credit.execution, "read", return_value=0),
+                patch.object(credit, "fixture_for", return_value=fixture) as prepare,
+                patch.object(credit, "CreditScenarios", return_value=model) as scenarios,
+            ):
+                credit.run_cases(run, output)
+
+            for index, size in enumerate((1, 2)):
+                directory = output / f"credit-{size}"
+                setup = directory / "setup"
+                staged, recorded_size = prepare.call_args_list[index].args
+                self.assertEqual(recorded_size, size)
+                self.assertEqual(staged.root, setup)
+                self.assertEqual(staged.required, {})
+                self.assertEqual(scenarios.call_args_list[index].args[:3], (staged, fixture, directory))
+                self.assertEqual((setup / policy.name).read_bytes(), policy.read_bytes())
+                summary = json.loads((directory / "summary.json").read_text())
+                self.assertEqual(summary["startBlock"], baseline)
+                self.assertEqual(summary["openedBlock"], opened)
+                self.assertEqual(summary["endBlock"], closed)
+            self.assertEqual(run.required, {"upgrade-cut": True})
+            self.assertEqual(model.lifecycle.call_args_list, [call(1), call(2)])
+            self.assertEqual(rpc.call_args_list.count(call("evm_revert", ["0x2"])), 2)
 
     def test_stops_impersonation_if_setting_up_another_actor_fails(self):
         run = Mock()

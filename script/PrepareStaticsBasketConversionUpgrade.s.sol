@@ -5,6 +5,8 @@ import {Script} from "forge-std/Script.sol";
 import {IDiamondCut} from "../src/interfaces/IDiamondCut.sol";
 import {IDiamondLoupe} from "../src/interfaces/IDiamondLoupe.sol";
 import {IERC173} from "../src/interfaces/IERC173.sol";
+import {BasketCreditConversionFacet} from "../src/facets/BasketCreditConversionFacet.sol";
+import {IStaticsBasketCreditConversion} from "../src/interfaces/IStaticsBasketCreditConversion.sol";
 import {IStaticsBasketConversion} from "../src/interfaces/IStaticsBasketConversion.sol";
 import {StaticsInterfaceInit} from "../src/diamond/StaticsInterfaceInit.sol";
 import {StaticsSelectors} from "../src/libraries/StaticsSelectors.sol";
@@ -13,16 +15,24 @@ import {StaticsProtocolPlan, StaticsProtocolParts} from "./libraries/StaticsProt
 /// @notice Read-only Safe preparation for an installed Phase 2 Diamond.
 /// @dev Supply the reviewed candidate's complete Phase 2 parts. Library users must be rebuilt too.
 contract PrepareStaticsBasketConversionUpgrade is Script {
+    error InvalidConversionFacet(address facet);
+
     function buildBatch(address diamond, address facet, address initializer, StaticsProtocolParts memory parts)
         public
         view
         returns (address[] memory targets, uint256[] memory values, bytes[] memory payloads)
     {
+        if (facet.code.length == 0) revert InvalidConversionFacet(facet);
+        if (parts.basketCreditConversion.codehash != keccak256(type(BasketCreditConversionFacet).runtimeCode)) {
+            revert InvalidConversionFacet(parts.basketCreditConversion);
+        }
         IDiamondCut.FacetCut[] memory cut = _cut(diamond, facet, parts);
-        bytes4[] memory interfaces = new bytes4[](1);
+        bytes4[] memory interfaces = new bytes4[](2);
         interfaces[0] = type(IStaticsBasketConversion).interfaceId;
-        bool[] memory supported = new bool[](1);
+        interfaces[1] = type(IStaticsBasketCreditConversion).interfaceId;
+        bool[] memory supported = new bool[](2);
         supported[0] = true;
+        supported[1] = true;
         targets = new address[](1);
         values = new uint256[](1);
         payloads = new bytes[](1);
@@ -38,8 +48,12 @@ contract PrepareStaticsBasketConversionUpgrade is Script {
         view
         returns (IDiamondCut.FacetCut[] memory cut)
     {
+        // Existing Phase 2 selectors are replaced in place. Conversion enters in the same cut.
+        address creditFacet = parts.basketCreditConversion;
+        parts.basketConversion = address(0);
+        parts.basketCreditConversion = address(0);
         IDiamondCut.FacetCut[] memory desired = StaticsProtocolPlan.cumulative(parts, 2);
-        cut = new IDiamondCut.FacetCut[](desired.length + 1);
+        cut = new IDiamondCut.FacetCut[](desired.length + 2);
         uint256 count;
         for (uint256 i; i < desired.length; ++i) {
             bytes4[] memory selectors = new bytes4[](desired[i].functionSelectors.length);
@@ -56,6 +70,9 @@ contract PrepareStaticsBasketConversionUpgrade is Script {
             }
         }
         cut[count++] = IDiamondCut.FacetCut(facet, IDiamondCut.FacetCutAction.Add, StaticsSelectors.basketConversion());
+        cut[count++] = IDiamondCut.FacetCut(
+            creditFacet, IDiamondCut.FacetCutAction.Add, StaticsSelectors.basketCreditConversion()
+        );
         assembly ("memory-safe") { mstore(cut, count) }
         return cut;
     }

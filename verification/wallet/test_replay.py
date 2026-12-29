@@ -216,7 +216,7 @@ class Acceptance(unittest.TestCase):
     def test_symbolic_results_require_exact_successful_paths(self):
         retained = {contract: expected for contract, expected in replay.SYMBOLIC.items()
                     if contract != "ProductionAccountingFV"}
-        self.assertEqual(sum(map(len, retained.values())), 55)
+        self.assertEqual(sum(map(len, retained.values())), 58)
         for contract, expected in retained.items():
             suite = f".tooling/proof/{contract}.t.sol:{contract}"
             cases = [dict(name=name, exitcode=0, num_models=0, num_bounded_loops=0, num_paths=[count, count, 0])
@@ -661,11 +661,12 @@ class Acceptance(unittest.TestCase):
     def test_required_inventories_keep_all_groups(self):
         self.assertEqual({key: len(rules) for key, rules in replay.MODEL_RULES.items()},
                          {"history": 41, "encoding": 113, "masks": 7, "credit": 28, "accrual": 33, "claims": 14,
-                          "isolation": 30, "settlement": 26, "conversion": 30})
-        self.assertEqual(replay.REACH_QUERY_MODELS, {"accrual", "claims", "isolation", "settlement", "conversion"})
+                          "isolation": 30, "settlement": 26, "conversion": 30, "quote_credit": 16})
+        self.assertEqual(replay.REACH_QUERY_MODELS,
+                         {"accrual", "claims", "isolation", "settlement", "conversion", "quote_credit"})
         self.assertLessEqual({"creditBackingRepayThenRecover", "creditBackingRecoverThenRepay"},
                              replay.MODEL_RULES["credit"])
-        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 58)
+        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 61)
         self.assertEqual(sum(map(len, replay.REWARD_FLOWS.values())), 8)
         self.assertEqual(sum(map(len, replay.REWARD_WITNESSES.values())), 14)
         self.assertEqual(sum(map(len, replay.SETTLEMENT_FLOWS.values())), 8)
@@ -1118,6 +1119,46 @@ class Acceptance(unittest.TestCase):
                 result = self.refinement_results()
                 with self.subTest(replacement=replacement), self.assertRaises(RuntimeError):
                     replay.check_production_refinements(result)
+
+    def test_quote_credit_requires_exact_models_paths_witnesses_and_artifacts(self):
+        model_rules = [
+            dict(rule=name, reach="sat", negated="unsat") for name in sorted(replay.MODEL_RULES["quote_credit"])
+        ]
+        symbolic = {"QuoteCreditFV": sorted(replay.QUOTE_CREDIT_SYMBOLIC["QuoteCreditFV"])}
+        proof_artifacts = {f"{name}.{kind}": "ab" * 32
+                           for name in ("QuoteCreditFV", "QuoteCreditHostFV")
+                           for kind in ("bytecode", "deployedBytecode")}
+        flow_artifacts = {f"{name}.{kind}": "cd" * 32
+                          for name in ("QuoteCreditFlowFV", "LendingFacet", "BasketCreditConversionFacet",
+                                       "StaticsBasketConversionZap", "PoolManager")
+                          for kind in ("bytecode", "deployedBytecode")}
+        flow_artifacts.update({"BasketCreditConversionFacet.abi": "ef" * 32,
+                               "StaticsBasketConversionZap.abi": "ef" * 32})
+        result = {
+            "model": {"quote_credit": model_rules},
+            "evm": {
+                "halmos": symbolic,
+                "foundryInventories": replay.quote_credit_inventories(),
+                "bytecodes": proof_artifacts,
+                "quoteCreditFlowBytecodes": flow_artifacts,
+            },
+        }
+        accepted = replay.check_quote_credit_refinement(result)
+        self.assertEqual(len(accepted["evidence"]), 29)
+        for values, index, forged in (
+            (model_rules, 0, dict(rule="unrelatedRule", reach="sat", negated="unsat")),
+            (model_rules, 1, dict(model_rules[1], reach="unknown")),
+            (symbolic["QuoteCreditFV"], 0, "check_Unrelated(bool)"),
+            (next(iter(result["evm"]["foundryInventories"]["quoteCreditFlows"].values())), 0, "test_Unrelated()"),
+            (next(iter(result["evm"]["foundryInventories"]["quoteCreditWitnesses"].values())), 0, "test_Unrelated()"),
+            (flow_artifacts, "BasketCreditConversionFacet.abi", "unverified"),
+            (proof_artifacts, "QuoteCreditHostFV.deployedBytecode", None),
+        ):
+            original = values[index]
+            with self.subTest(original=original), self.assertRaises(RuntimeError):
+                values[index] = forged
+                replay.check_quote_credit_refinement(result)
+            values[index] = original
 
     def test_production_refinements_require_all_five_property_links(self):
         result = self.refinement_results()

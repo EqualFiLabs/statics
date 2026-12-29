@@ -9,6 +9,7 @@ import {IERC173} from "../src/interfaces/IERC173.sol";
 import {StaticsPublicHookReleaseInit} from "../src/diamond/StaticsPublicHookReleaseInit.sol";
 import {StaticsProtocolPlan, StaticsProtocolParts} from "./libraries/StaticsProtocolPlan.sol";
 
+import {BasketCreditConversionFacet} from "../src/facets/BasketCreditConversionFacet.sol";
 import {IStaticsBasketConversion} from "../src/interfaces/IStaticsBasketConversion.sol";
 import {StaticsBasketConversionHook} from "../src/liquidity/StaticsBasketConversionHook.sol";
 import {StaticsBasketConversionZap} from "../src/liquidity/StaticsBasketConversionZap.sol";
@@ -65,6 +66,9 @@ contract PrepareStaticsPublicHookUpgrade is Script {
     {
         if (config.basketFee != 0) revert NonzeroBasketCreationFee();
         if (parts.basketConversion.code.length == 0) revert InvalidUpgradeContract(parts.basketConversion);
+        if (parts.basketCreditConversion.codehash != keccak256(type(BasketCreditConversionFacet).runtimeCode)) {
+            revert InvalidUpgradeContract(parts.basketCreditConversion);
+        }
         IStaticsBasketConversion.Configuration memory conversion =
             IStaticsBasketConversion(parts.basketConversion).basketConversionConfiguration();
         StaticsBasketConversionHook hook = StaticsBasketConversionHook(conversion.hook);

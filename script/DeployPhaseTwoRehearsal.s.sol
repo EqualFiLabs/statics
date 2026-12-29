@@ -20,6 +20,7 @@ import {
     PhaseTwoRehearsalRouter
 } from "../scripts/phase-one-rehearsal/helpers/PhaseTwoRehearsalActors.sol";
 
+import {BasketCreditConversionFacet} from "../src/facets/BasketCreditConversionFacet.sol";
 import {IStaticsBasketConversion} from "../src/interfaces/IStaticsBasketConversion.sol";
 import {DeployBasketConversion} from "./libraries/DeployBasketConversion.sol";
 import {DeployGeneralHookV2} from "./libraries/DeployGeneralHookV2.sol";
@@ -66,7 +67,10 @@ contract DeployPhaseTwoRehearsal is Script, DeployStaticsProtocol {
         IPoolManager pool = IPoolManager(old.poolManager());
         vm.startBroadcast(vm.envUint("PRIVATE_KEY"));
         StaticsProtocolParts memory parts = _deployPhaseTwoProtocolParts(_deployPhaseOneProtocolParts());
-        if (withConversion) parts.basketConversion = _deployConversion(c, pool);
+        if (withConversion) {
+            parts.basketConversion = _deployConversion(c, pool);
+            parts.basketCreditConversion = address(new BasketCreditConversionFacet());
+        }
         c.generalHook = legacyHook;
         c.generalHookV2 = DeployGeneralHookV2.deployStaged(c.diamond, pool, legacyHook, FOUNDRY_CREATE2_DEPLOYER);
         (c.basketHook, c.basketTokenFactory) = DeployBasketConversion.deployBasketLiquidity(
@@ -114,6 +118,7 @@ contract DeployPhaseTwoRehearsal is Script, DeployStaticsProtocol {
         vm.serializeAddress(key, "basketHook", c.basketHook);
         if (parts.basketConversion != address(0)) {
             vm.serializeAddress(key, "conversionFacet", parts.basketConversion);
+            vm.serializeAddress(key, "basketCreditConversionFacet", parts.basketCreditConversion);
             vm.serializeAddress(key, "conversionHook", c.conversionHook);
             vm.serializeAddress(key, "conversionZap", c.conversionZap);
             vm.serializeAddress(key, "conversionRouter", c.conversionRouter);

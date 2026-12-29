@@ -1,0 +1,133 @@
+"""Credit release evidence must bind the operation, payer and rollback."""
+
+from copy import deepcopy
+from pathlib import Path
+import sys
+import unittest
+
+from eth_abi import encode
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+sys.path[:0] = [str(SCRIPTS), str(SCRIPTS / "phase-one-rehearsal/helpers")]
+from credit_evidence import (
+    CONVERSION_REQUEST, CREDIT_SIGNATURES, FAILURES, GAS_CAP, SIZES, USDG, _execution, _matrix, _sig,
+    validate_credit_summary,
+)
+from packed_amounts import pack_amounts
+
+
+class CreditEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        self.core = "0x" + "01" * 20
+        self.payer = "0x" + "02" * 20
+        self.borrower = "0x" + "03" * 20
+        self.pool = bytes.fromhex("04" * 32)
+        self.tx = "0x" + "05" * 32
+        self.zap = "0x" + "06" * 20
+        self.market = dict(core=self.core, holder=self.payer, buyer=self.borrower, zap=self.zap,
+                           conversionPool="0x" + self.pool.hex(), assets=[USDG])
+        self.request = (100, 200, pack_amounts([200]), bytes(32), [([USDG], [], [])])
+        calldata = _sig(CREDIT_SIGNATURES[1])[:10] + encode(
+            ["bytes32", "uint256", CONVERSION_REQUEST], [self.pool, 7, self.request]).hex()
+        word = lambda value: "0x" + f"{value:064x}"
+        event = dict(address=self.core, topics=[
+            _sig("LoanRepaidWithQuote(uint256,bytes32,address,address,uint256)"), word(7),
+            self.market["conversionPool"], word(int(self.payer, 16))],
+            data="0x" + encode(["address", "uint256"], [USDG, 170]).hex())
+        self.row = dict(
+            receipt=dict(to=self.core, transactionHash=self.tx, status="0x1", **{"from": self.payer},
+                         gasUsed=hex(200_000), logs=[event]),
+            transaction=dict(input=calldata),
+            trace=dict(output=word(170)),
+            expected=None, block=dict(timestamp=hex(99)),
+        )
+        self.effect = dict(transactionHash=self.tx, actor=self.payer, operation=1, poolSwaps=[],
+                           amount=170, borrower=self.borrower, collateral=3, quoteBefore=1_000, quoteAfter=830,
+                           lockedBefore=4, lockedAfter=1, loanId=7, preset=False,
+                           allowanceBefore=230, allowanceAfter=60)
+
+    def test_zero_hop_requires_the_measured_payment_and_collateral(self):
+        self.assertEqual(_execution(self.row, self.effect, self.market, 1, None), 200_000)
+        for change in ({"quoteAfter": 829}, {"actor": self.borrower}, {"loanId": 8}, {"operation": 2},
+                       {"lockedAfter": 0}, {"poolSwaps": [self.market["conversionPool"]]},
+                       {"allowanceAfter": 59}, {"preset": True}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                _execution(self.row, self.effect | change, self.market, 1, None)
+        bad = deepcopy(self.row)
+        bad["receipt"]["logs"].clear()
+        with self.assertRaises(ValueError):
+            _execution(bad, self.effect, self.market, 1, None)
+
+    def test_inline_paths_and_directional_commitment_match_the_request(self):
+        self.assertEqual(_execution(self.row, self.effect, self.market, 1, None,
+                                    inline=[([USDG], [], [])]), 200_000)
+        with self.assertRaisesRegex(ValueError, "inline route"):
+            _execution(self.row, self.effect, self.market, 1, None, inline=[([self.zap], [], [])])
+
+        commitment = bytes.fromhex("07" * 32)
+        preset_call = deepcopy(self.row)
+        preset_call["transaction"]["input"] = _sig(CREDIT_SIGNATURES[1])[:10] + encode(
+            ["bytes32", "uint256", CONVERSION_REQUEST], [self.pool, 7, (*self.request[:3], commitment, [])]).hex()
+        effect = self.effect | {"preset": True}
+        self.assertEqual(_execution(preset_call, effect, self.market, 1, None,
+                                    commitment=commitment), 200_000)
+        with self.assertRaisesRegex(ValueError, "mined directional preset"):
+            _execution(preset_call, effect, self.market, 1, None, commitment=bytes.fromhex("08" * 32))
+
+    def test_reverted_payment_requires_raw_error_and_unchanged_books(self):
+        error = "ConversionBound()"
+        row = deepcopy(self.row)
+        row["expected"] = error
+        row["actual"] = _sig(error)[:10]
+        row["trace"] = dict(error="execution reverted", output=row["actual"])
+        row["receipt"].update(status="0x0", logs=[])
+        effect = self.effect | dict(error=error, bookBefore=[[["balance"], [1]]], bookAfter=[[["balance"], [1]]],
+                                    financialBefore="a" * 64, financialAfter="a" * 64)
+        self.assertEqual(_execution(row, effect, self.market, 1, error), 200_000)
+        for change in ({"bookAfter": []}, {"financialAfter": "b" * 64}, {"error": "ConversionExpired()"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                _execution(row, effect | change, self.market, 1, error)
+
+    def test_allowance_failure_binds_usdg_revert_in_root_and_nested_transfer(self):
+        operation, error = FAILURES["quote-allowance"]
+        self.assertEqual((operation, error), (1, "InsufficientAllowance()"))
+        selector = "0x13be252b"
+        transfer = dict(to=USDG, input="0x23b872dd", error="execution reverted", output=selector,
+                        **{"from": self.zap})
+        row = deepcopy(self.row)
+        row["expected"] = error
+        row["actual"] = selector
+        row["trace"] = dict(error="execution reverted", output=selector, calls=[transfer])
+        row["receipt"].update(status="0x0", logs=[])
+        effect = self.effect | dict(error=error, bookBefore=[[["allowance"], [0]]],
+                                    bookAfter=[[["allowance"], [0]]], financialBefore="a" * 64,
+                                    financialAfter="a" * 64)
+        self.assertEqual(_execution(row, effect, self.market, operation, error), 200_000)
+        row["trace"]["calls"] = []
+        with self.assertRaisesRegex(ValueError, "real USDG payment"):
+            _execution(row, effect, self.market, operation, error)
+        row["trace"]["calls"] = [transfer | {"output": "0x08c379a0"}]
+        with self.assertRaisesRegex(ValueError, "real USDG payment"):
+            _execution(row, effect, self.market, operation, error)
+        self.assertEqual(FAILURES["insufficient-liquidity"], (1, "ConversionBound()"))
+
+    def test_summary_requires_same_checkpoint_and_gas_for_every_size_and_selector(self):
+        anchor = dict(number="0x2", hash="0x" + "ab" * 32)
+        summary = dict(core=self.core, postUpgradeBlock=anchor, sha256="cd" * 32,
+                       cases={f"credit-{size}": dict(receipts=100, reverted=len(_matrix(size)[1]),
+                                                    maxGas=dict.fromkeys(CREDIT_SIGNATURES, 200_000))
+                              for size in SIZES})
+        validate_credit_summary(summary, self.core, anchor)
+        with self.assertRaises(ValueError):
+            validate_credit_summary(summary, self.core, anchor | {"number": "0x3"})
+        missing = deepcopy(summary)
+        del missing["cases"]["credit-16"]
+        with self.assertRaises(ValueError):
+            validate_credit_summary(missing, self.core, anchor)
+        summary["cases"]["credit-16"]["maxGas"][CREDIT_SIGNATURES[0]] = GAS_CAP
+        with self.assertRaises(ValueError):
+            validate_credit_summary(summary, self.core, anchor)
+
+
+if __name__ == "__main__":
+    unittest.main()

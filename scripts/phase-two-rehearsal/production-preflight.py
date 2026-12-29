@@ -14,7 +14,7 @@ HELPERS = ROOT / "scripts/phase-one-rehearsal/helpers"
 sys.path.insert(0, str(HELPERS))
 from chain_gas_policy import transaction_limit
 from execution_evidence import append, capture, local_rpc, require, save  # noqa: E402
-from phase_two_pin import (CANDIDATE_ROLES as ROLES, CONVERSION_SIGNATURES, CONVERSION_ZAP_ARGS,
+from phase_two_pin import (CANDIDATE_ROLES as ROLES, CONVERSION_SIGNATURES, CONVERSION_ZAP_ARGS, CREDIT_SIGNATURES,
                            FACET_COUNT, SELECTOR_COUNT, BLOCK_ENV, HASH_ENV, CHAIN_ID, fork_pin)
 from wallet_evidence import validate_wallet_summary
 from selector_evidence import totals as selector_totals
@@ -268,6 +268,9 @@ def selector_inventory(simulated):
     require({selected for selected, name in result.items() if name == "BasketConversionFacet"} ==
             {selector(signature) for signature in CONVERSION_SIGNATURES},
             "frozen conversion selector routing differs")
+    require({selected for selected, name in result.items() if name == "BasketCreditConversionFacet"} ==
+            {selector(signature) for signature in CREDIT_SIGNATURES},
+            "frozen credit conversion selector routing differs")
     return result
 
 
@@ -288,6 +291,8 @@ def validate_release_manifest(release, simulated, coverage):
     original = json.loads((ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
     validate_wallet_summary(evidence.get("walletCases", {}), original["diamond"])
     anchor = evidence["walletCases"]["postUpgradeBlock"]
+    from credit_evidence import validate_credit_summary
+    validate_credit_summary(evidence.get("creditCases", {}), original["diamond"], anchor)
     require(conversion.get("postUpgradeBlock") == anchor and int(anchor["number"], 16) > pin[0],
             "conversion and wallets must use the same post-upgrade fork")
     for artifact in ROLES.values():
@@ -760,11 +765,12 @@ class Preflight:
                     "conversion periphery binding drift")
         for contract in (zap, router):
             require(self.scalar(contract, "hook()(address)").lower() == hook, "conversion hook binding drift")
-        interface = 0
-        for signature in CONVERSION_SIGNATURES:
-            interface ^= int(selector(signature), 16)
-        require(self.scalar(core, "supportsInterface(bytes4)(bool)", f"0x{interface:08x}"),
-                "missing conversion interface")
+        for signatures in (CONVERSION_SIGNATURES, CREDIT_SIGNATURES):
+            interface = 0
+            for signature in signatures:
+                interface ^= int(selector(signature), 16)
+            require(self.scalar(core, "supportsInterface(bytes4)(bool)", f"0x{interface:08x}"),
+                    "missing conversion interface")
 
     def _conversion_round_trip(self):
         smoke = self.conversion_smoke

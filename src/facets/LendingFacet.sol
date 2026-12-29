@@ -15,9 +15,9 @@ import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 import {LibBasket} from "../libraries/LibBasket.sol";
 import {LibGlobalRewards} from "../libraries/LibGlobalRewards.sol";
 import {LibCustody} from "../libraries/LibCustody.sol";
-import {LibGovernance} from "../libraries/LibGovernance.sol";
 import {LibLending} from "../libraries/LibLending.sol";
 import {LibLoanOrigination} from "../libraries/LibLoanOrigination.sol";
+import {LibLoanSettlement} from "../libraries/LibLoanSettlement.sol";
 import {LibPackedAmounts} from "../libraries/LibPackedAmounts.sol";
 
 contract LendingFacet is IStaticsLending, ReentrancyGuard {
@@ -52,32 +52,7 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
     }
 
     function repay(uint256 loanId) external nonReentrant {
-        LibLending.LendingStorage storage ls = LibLending.lendingStorage();
-        LibLending.Loan memory current = _getLoan(ls, loanId);
-        LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
-        LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
-        bytes32 custodyAccount = LibCustody.basketAccount(current.basketId);
-
-        uint256 length = configured.assets.length;
-        uint256 impairedMask = bs.impairedAssets[current.basketId];
-        for (uint256 i; i < length; ++i) {
-            address asset = configured.assets[i];
-            if (impairedMask & (uint256(1) << i) != 0) {
-                _writeOffPrincipal(ls, loanId, current.basketId, asset);
-                continue;
-            }
-            uint256 principal = ls.principals[loanId][asset];
-            uint256 received =
-                principal == 0 ? 0 : LibCustody.pullAndReserve(custodyAccount, asset, msg.sender, principal);
-            if (received < principal) revert InsufficientTransferReceived(asset, principal, received);
-            bs.vaultBalances[current.basketId][asset] += principal;
-            LibGlobalRewards.accrueNonSwapFee(custodyAccount, asset, received - principal);
-            ls.outstandingPrincipal[current.basketId][asset] -= principal;
-            delete ls.principals[loanId][asset];
-        }
-        delete ls.loans[loanId];
-        StaticsBasketToken(configured.token).closeCredit(current.borrower, current.collateralShares, 0);
-        emit LoanRepaid(loanId, current.borrower, msg.sender);
+        LibLoanSettlement.repay(loanId, msg.sender, new uint256[](0), false);
     }
 
     function extend(uint256 loanId, bytes calldata packedGrossAmountsIn)
@@ -85,43 +60,15 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         nonReentrant
         returns (uint256[] memory receivedAmounts)
     {
-        _enforceNotPaused(LibGovernance.PAUSE_EXTEND);
-        LibLending.LendingStorage storage ls = LibLending.lendingStorage();
-        LibLending.Loan storage current = _getLoanStorage(ls, loanId);
-        if (msg.sender != current.borrower) revert UnauthorizedBorrower(loanId, msg.sender);
-        if (block.timestamp > current.maturity) revert LoanExpired(loanId, current.maturity);
-
-        LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
-        LibBasket.enforceActive(configured, current.basketId);
-        uint256 length = configured.assets.length;
-        uint256[] memory grossAmountsIn = LibPackedAmounts.decode(packedGrossAmountsIn, length);
-
-        receivedAmounts = new uint256[](length);
-        bytes32 custodyAccount = LibCustody.basketAccount(current.basketId);
-        for (uint256 i; i < length; ++i) {
-            address asset = configured.assets[i];
-            uint256 requiredFee = Math.mulDiv(
-                ls.principals[loanId][asset], configured.extensionFeeBps, LibBasket.BPS, Math.Rounding.Ceil
-            );
-            uint256 grossAmount = grossAmountsIn[i];
-            uint256 received =
-                grossAmount == 0 ? 0 : LibCustody.pullAndReserve(custodyAccount, asset, msg.sender, grossAmount);
-            if (received < requiredFee) revert InsufficientTransferReceived(asset, requiredFee, received);
-            receivedAmounts[i] = received;
-            LibGlobalRewards.accrueNonSwapFee(custodyAccount, asset, received);
-            emit LoanExtensionFeePaid(loanId, asset, requiredFee, received);
-        }
-
-        uint256 maturityValue = uint256(current.maturity) + configured.loanDuration;
-        if (maturityValue > type(uint40).max) revert MaturityOverflow();
-        // forge-lint: disable-next-line(unsafe-typecast)
-        current.maturity = uint40(maturityValue);
-        emit LoanExtended(loanId, current.maturity);
+        LibLending.Loan storage current = LibLoanSettlement.requireExtension(loanId, msg.sender);
+        uint256 length = LibBasket.basketStorage().baskets[current.basketId].assets.length;
+        uint256[] memory gross = LibPackedAmounts.decode(packedGrossAmountsIn, length);
+        return LibLoanSettlement.extend(loanId, msg.sender, current, gross, false);
     }
 
     function recover(uint256 loanId) external nonReentrant {
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
-        LibLending.Loan memory current = _getLoan(ls, loanId);
+        LibLending.Loan memory current = LibLoanSettlement.requireLoan(ls, loanId);
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
         LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
         RecoveryQuote memory quoted = _quoteRecovery(ls, loanId, current, configured);
@@ -150,7 +97,7 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
     ) private {
         address asset = configured.assets[index];
         if (bs.impairedAssets[context.basketId] & (uint256(1) << index) != 0) {
-            _writeOffPrincipal(ls, context.loanId, context.basketId, asset);
+            LibLoanSettlement.writeOffPrincipal(ls, context.loanId, context.basketId, asset);
             return;
         }
         uint256 principal = ls.principals[context.loanId][asset];
@@ -171,15 +118,6 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         emit RecoveryPenaltyDistributed(context.loanId, asset, callerAmount, callerReceived, protocolAmount);
     }
 
-    function _writeOffPrincipal(LibLending.LendingStorage storage ls, uint256 loanId, uint256 basketId, address asset)
-        private
-    {
-        uint256 principal = ls.principals[loanId][asset];
-        ls.outstandingPrincipal[basketId][asset] -= principal;
-        delete ls.principals[loanId][asset];
-        emit LoanImpairedPrincipalWrittenOff(loanId, basketId, asset, principal);
-    }
-
     function quoteBorrow(uint256 basketId, uint256 sharesIn) external view returns (BorrowQuote memory result) {
         LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         return LibLoanOrigination.quote(configured, sharesIn);
@@ -187,7 +125,7 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
 
     function quoteRecovery(uint256 loanId) external view returns (RecoveryQuote memory result) {
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
-        LibLending.Loan memory current = _getLoan(ls, loanId);
+        LibLending.Loan memory current = LibLoanSettlement.requireLoan(ls, loanId);
         LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
         return _quoteRecovery(ls, loanId, current, configured);
     }
@@ -198,21 +136,15 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         returns (address[] memory assets, uint256[] memory requiredFees)
     {
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
-        LibLending.Loan storage current = _getLoanStorage(ls, loanId);
+        LibLending.Loan storage current = LibLoanSettlement.requireLoan(ls, loanId);
         LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
         assets = configured.assets;
-        uint256 length = assets.length;
-        requiredFees = new uint256[](length);
-        for (uint256 i; i < length; ++i) {
-            requiredFees[i] = Math.mulDiv(
-                ls.principals[loanId][assets[i]], configured.extensionFeeBps, LibBasket.BPS, Math.Rounding.Ceil
-            );
-        }
+        requiredFees = LibLoanSettlement.extensionAmounts(loanId, configured);
     }
 
     function loan(uint256 loanId) external view returns (LoanView memory result) {
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
-        LibLending.Loan storage current = _getLoanStorage(ls, loanId);
+        LibLending.Loan storage current = LibLoanSettlement.requireLoan(ls, loanId);
         LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
         uint256 length = configured.assets.length;
         uint256[] memory principals = new uint256[](length);
@@ -240,24 +172,6 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         return LibLending.RECOVERY_GRACE_PERIOD;
     }
 
-    function _getLoan(LibLending.LendingStorage storage ls, uint256 loanId)
-        private
-        view
-        returns (LibLending.Loan memory current)
-    {
-        LibLending.Loan storage stored = _getLoanStorage(ls, loanId);
-        current = stored;
-    }
-
-    function _getLoanStorage(LibLending.LendingStorage storage ls, uint256 loanId)
-        private
-        view
-        returns (LibLending.Loan storage current)
-    {
-        current = ls.loans[loanId];
-        if (current.borrower == address(0)) revert LoanNotFound(loanId);
-    }
-
     function _quoteRecovery(
         LibLending.LendingStorage storage ls,
         uint256 loanId,
@@ -282,9 +196,5 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
             result.callerAmounts[i] = callerAmount;
             result.protocolAmounts[i] = penaltyAmount - callerAmount;
         }
-    }
-
-    function _enforceNotPaused(uint256 action) private view {
-        if (LibGovernance.governanceStorage().pausedActions & action != 0) revert ActionPaused(action);
     }
 }

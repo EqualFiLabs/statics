@@ -270,7 +270,7 @@ def environment(out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new directory outside the checkout")
-    parser.add_argument("--only", choices=["cvl", "model", "evm", *EXTRA, "math", "custody", "capacity"])
+    parser.add_argument("--only", choices=["cvl", "model", "evm", *EXTRA, "math", "custody", "capacity", "usd-credit"])
     parser.add_argument("--verification-machine", required=True, action="store_true",
                         help="confirm execution on a dedicated verification machine")
     args = parser.parse_args()
@@ -294,6 +294,10 @@ def main():
         results["certora"] = certora(out, env, selection)
     elif args.only == "model":
         results["model"] = model(out, env)
+    elif args.only == "usd-credit":
+        results["model"] = model(out, env, ("quote_credit",))
+        results["evm"] = quote_credit_evm(out, env)
+        results["refinements"] = {"quoteCredit": check_quote_credit_refinement(results)}
     else:
         results["evm"] = evm(out, env, args.only)
     if not args.only:
@@ -301,12 +305,13 @@ def main():
         (out / "diagnostics.json").write_text(json.dumps(dispositions, indent=2))
         results["diagnostics"] = dispositions
         results["refinements"] = check_production_refinements(results)
+        results["refinements"]["quoteCredit"] = check_quote_credit_refinement(results)
         (out / "refinements.json").write_text(json.dumps(results["refinements"], indent=2))
     (out / "passed.json").write_text(json.dumps(results, indent=2))
     print("Passed", args.only or "all required checks", flush=True)
 
 
-REACH_QUERY_MODELS = {"accrual", "claims", "isolation", "settlement", "conversion"}
+REACH_QUERY_MODELS = {"accrual", "claims", "isolation", "settlement", "conversion", "quote_credit"}
 MODEL_RULES = {
     "history": {
         "empty", "claimsCovered", "indexToAggregate", "fund", "checkpoint", "claim", "takeDust",
@@ -337,6 +342,14 @@ MODEL_RULES = {
         "backingRedeem", "backingImpair", "backingImpairedRepay", "backingImpairedRecover", "backingImpairedRedeem",
         "custodyFund", "custodyClaim", "custodyRouteDust", "custodyWithdrawFee", "custodyDonate",
         "custodySharedReservation",
+    },
+    "quote_credit": {
+        "quoteCreditBorrowBooks", "quoteCreditRepayBooks", "quoteCreditBorrowRepayMixed",
+        "quoteCreditExtendBooks", "quoteCreditRepayImpairedWriteOff", "quoteCreditBorrowerReceivesAndLocks",
+        "quoteCreditThirdPartyRepayFrame", "quoteCreditExtendMaturity", "quoteCreditZeroHopIdentity",
+        "quoteCreditZeroRepayPayment", "quoteCreditZeroExtendPayment", "quoteCreditBoundFoldBase",
+        "quoteCreditBuyBound", "quoteCreditSellBound",
+        "quoteCreditBuyInventoryFrame", "quoteCreditSellInventoryFrame",
     },
     "accrual": {
         "accrualProductOrder", "accrualProductAdditivity", "accrualWideComparison", "accrualWideBounds",
@@ -426,9 +439,10 @@ def check_model(query, expected, *, independent_reach=False):
     return rules
 
 
-def model(out, env):
+def model(out, env, selection=None):
+    rules = MODEL_RULES if selection is None else {label: MODEL_RULES[label] for label in selection}
     results = {}
-    for label, expected in MODEL_RULES.items():
+    for label, expected in rules.items():
         d = out / "model" / label
         d.mkdir(parents=True)
         query = d / "queries"
@@ -912,13 +926,31 @@ def forge_named(directory, label, expected, args, env):
     return log, suites
 
 
-def flows(out, env):
+def flow_environment(out, env):
     d = isolate(out, "flows", complete=True)
     shutil.copytree(KIT / "flows", d / "test/liquidity", dirs_exist_ok=True)
     default = dict(env, HOME=str(out), FOUNDRY_PROFILE="default")
     del default["FOUNDRY_SOLC"]
     foundry_config(d, default)
     forge = ["forge", "test", "--offline", "--threads", "3", "--fuzz-seed", "0x876abc", "-vv"]
+    return d, default, forge
+
+
+def quote_credit_flows(d, forge, env):
+    forge_named(d, "quote-credit-flows", QUOTE_CREDIT_FLOWS, forge, env)
+    rows = {}
+    for name in ("QuoteCreditFlowFV", "LendingFacet", "BasketCreditConversionFacet",
+                 "StaticsBasketConversionZap", "PoolManager"):
+        obj = artifact(d / "out", name, rows)
+        if name in QUOTE_CREDIT_ABI:
+            check_abi(obj["abi"], QUOTE_CREDIT_ABI[name], name)
+            rows[name + ".abi"] = digest(json.dumps(obj["abi"], sort_keys=True).encode())
+    (d / "quote-credit-bytecodes.json").write_text(json.dumps(rows, indent=2))
+    return rows
+
+
+def flows(out, env):
+    d, default, forge = flow_environment(out, env)
     _, baseline = forge_named(d, "baseline", BASELINE_REGRESSIONS, forge + ["--fuzz-runs", "64"], default)
     check_invariant_runs(baseline[BASELINE_INVARIANT_SUITE], BASELINE_INVARIANT, 256, 12800, 0)
     wallet, _ = forge_named(d, "wallet", WALLET_FLOWS, forge + ["--fuzz-runs", "1024"], default)
@@ -935,6 +967,7 @@ def flows(out, env):
     forge_named(d, "reward-flows", REWARD_FLOWS, forge, default)
     forge_named(d, "settlement-flows", SETTLEMENT_FLOWS, forge, default)
     forge_named(d, "production-flows", PRODUCTION_FLOWS, forge, default)
+    quote_credit_flows(d, forge, default)
     router_tests = sorted(signature.split("(")[0] for tests in ROUTER_REGRESSIONS.values() for signature in tests)
     router_pattern = r"^(?:" + "|".join(map(re.escape, router_tests)) + r")(?:\(\))?$"
     forge_named(d, "router-regressions", ROUTER_REGRESSIONS, forge + ["--match-test", router_pattern], default)
@@ -991,6 +1024,40 @@ SETTLEMENT_SYMBOLIC = {
         "check_CompactRoundTrip(bool)": 2,
         "check_CompactLateFailureAndRetry(bool)": 2,
     },
+}
+
+
+QUOTE_CREDIT_ABI = {
+    "BasketCreditConversionFacet": {
+        f"borrowToQuote(bytes32,uint256,{CONVERSION_REQUEST})": ("uint256", "uint256"),
+        f"repayWithQuote(bytes32,uint256,{CONVERSION_REQUEST})": ("uint256",),
+        f"extendWithQuote(bytes32,uint256,{CONVERSION_REQUEST})": ("uint256",),
+    },
+    "StaticsBasketConversionZap": {
+        f"sellPrincipal((bytes32,uint256,address,uint256[],uint256[]),{CONVERSION_REQUEST})": ("uint256",),
+        f"buyCredit((bytes32,uint256,address,uint256[],uint256,bool),{CONVERSION_REQUEST})": ("uint256",),
+    },
+}
+
+QUOTE_CREDIT_FLOWS = {
+    "test/liquidity/QuoteCreditFlowFV.t.sol:QuoteCreditFlowFV": cases("""
+        test_BorrowToQuoteMatchesDirectAndRollsBackLateLimit
+        test_ThirdPartyQuoteRepayMatchesDirectAndChargesExactCost
+        test_QuoteExtensionMatchesDirectAtMaturityAndKeepsCollateral
+        test_ImpairedQuoteRepayAndRetiredMarketDirectRepay
+    """),
+}
+
+QUOTE_CREDIT_TRANSITIONS = {
+    "check_QuoteCreditRoundTrip(bool)": cases("test_SmallRoundTrip test_LargeRoundTrip"),
+    "check_QuoteCreditExtension(bool)": cases("test_ExtensionWithFee test_ExtensionWithoutFee"),
+    "check_QuoteCreditRepayment(bool)": cases(
+        "test_HealthyRepaymentPreservesSibling test_ImpairedRepaymentPreservesSibling"
+    ),
+}
+QUOTE_CREDIT_SYMBOLIC = {"QuoteCreditFV": dict.fromkeys(QUOTE_CREDIT_TRANSITIONS, 2)}
+QUOTE_CREDIT_WITNESSES = {
+    ".tooling/proof/QuoteCreditFV.t.sol:QuoteCreditFV": set().union(*QUOTE_CREDIT_TRANSITIONS.values()),
 }
 
 
@@ -1213,6 +1280,7 @@ SYMBOLIC = {
     "CreditBackingFV": {name: len(witnesses) for name, witnesses in CREDIT_TRANSITIONS.items()},
     **REWARD_SYMBOLIC,
     **SETTLEMENT_SYMBOLIC,
+    **QUOTE_CREDIT_SYMBOLIC,
     **PRODUCTION_SYMBOLIC,
 }
 
@@ -1359,6 +1427,80 @@ def require_passed_evidence(results, reference, identity):
         suite, name = parts[2:]
         actual = results.get("evm", {}).get("foundryInventories", {}).get(group, {}).get(suite, [])
         require(actual.count(name) == 1, (identity, "Missing executable evidence", reference))
+
+
+def check_quote_credit_refinement(results):
+    identity = "quoteCredit"
+    evidence = []
+    model_rules = results.get("model", {}).get("quote_credit", [])
+    check_inventory([rule["rule"] for rule in model_rules], MODEL_RULES["quote_credit"], "Quote credit model")
+    for name in sorted(MODEL_RULES["quote_credit"]):
+        evidence.append(f"model|quote_credit|{name}")
+
+    evm_results = results.get("evm", {})
+    checks = evm_results.get("halmos", {}).get("QuoteCreditFV", [])
+    expected_checks = {
+        "check_QuoteCreditRoundTrip(bool)",
+        "check_QuoteCreditExtension(bool)",
+        "check_QuoteCreditRepayment(bool)",
+    }
+    check_inventory(checks, expected_checks, "Quote credit symbolic checks")
+    check_inventory(list(QUOTE_CREDIT_TRANSITIONS), expected_checks, "Quote credit witness transitions")
+    require(QUOTE_CREDIT_SYMBOLIC == {"QuoteCreditFV": dict.fromkeys(expected_checks, 2)},
+            "Quote credit Boolean coverage")
+    for name in sorted(expected_checks):
+        evidence.append(f"halmos|QuoteCreditFV|{name}")
+
+    expected_inventories = {
+        "quoteCreditFlows": {
+            "test/liquidity/QuoteCreditFlowFV.t.sol:QuoteCreditFlowFV": cases("""
+                test_BorrowToQuoteMatchesDirectAndRollsBackLateLimit
+                test_ThirdPartyQuoteRepayMatchesDirectAndChargesExactCost
+                test_QuoteExtensionMatchesDirectAtMaturityAndKeepsCollateral
+                test_ImpairedQuoteRepayAndRetiredMarketDirectRepay
+            """),
+        },
+        "quoteCreditWitnesses": {
+            ".tooling/proof/QuoteCreditFV.t.sol:QuoteCreditFV": cases("""
+                test_SmallRoundTrip test_LargeRoundTrip
+                test_ExtensionWithFee test_ExtensionWithoutFee
+                test_HealthyRepaymentPreservesSibling test_ImpairedRepaymentPreservesSibling
+            """),
+        },
+    }
+    for group, expected in expected_inventories.items():
+        observed = evm_results.get("foundryInventories", {}).get(group, {})
+        check_inventory(list(observed), expected, "Quote credit executable suites")
+        for suite, names in expected.items():
+            check_inventory(observed[suite], names, suite)
+            evidence.extend(f"foundry|{group}|{suite}|{name}" for name in sorted(names))
+    witnesses = [name for names in QUOTE_CREDIT_TRANSITIONS.values() for name in names]
+    check_inventory(witnesses, next(iter(expected_inventories["quoteCreditWitnesses"].values())),
+                    "Quote credit paired witnesses")
+    require(all(len(names) == 2 for names in QUOTE_CREDIT_TRANSITIONS.values()), "Quote credit endpoint pairs")
+
+    artifacts = evm_results.get("quoteCreditFlowBytecodes", {})
+    expected_artifacts = {
+        f"{name}.{kind}" for name in ("QuoteCreditFlowFV", "LendingFacet", "BasketCreditConversionFacet",
+                                      "StaticsBasketConversionZap", "PoolManager")
+        for kind in ("bytecode", "deployedBytecode")
+    } | {"BasketCreditConversionFacet.abi", "StaticsBasketConversionZap.abi"}
+    check_inventory(list(artifacts), expected_artifacts, "Quote credit flow artifacts")
+    bounded = evm_results.get("bytecodes", {})
+    bounded_artifacts = {
+        f"{name}.{kind}" for name in ("QuoteCreditFV", "QuoteCreditHostFV")
+        for kind in ("bytecode", "deployedBytecode")
+    }
+    for key, value in {**artifacts, **{key: bounded.get(key) for key in bounded_artifacts}}.items():
+        require(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value), (identity, key))
+    for reference in evidence:
+        require_passed_evidence(results, reference, identity)
+    return dict(
+        evidence=evidence,
+        status="passed within documented bounds",
+        flowArtifacts=artifacts,
+        boundedArtifacts={key: bounded[key] for key in sorted(bounded_artifacts)},
+    )
 
 
 def check_diagnostic_dispositions(results, rows=None):
@@ -1742,6 +1884,39 @@ def run_funding_arithmetic_matrix(directory, tests, env):
     return log, coverage
 
 
+def quote_credit_evm(out, env):
+    flow, default, forge = flow_environment(out, env)
+    flow_artifacts = quote_credit_flows(flow, forge, default)
+    d = isolate(out, "symbolic")
+    src = ".tooling/proof"
+    shutil.copytree(KIT / "proof", d / src)
+    env = dict(env, FOUNDRY_TEST=src, FOUNDRY_SRC=src, FOUNDRY_LIBS="[]", FOUNDRY_OUT="out",
+               FOUNDRY_CACHE_PATH="cache")
+    foundry_config(d, env)
+    concrete = dict(env, FOUNDRY_CODE_SIZE_LIMIT="250000")
+    forge_named(d, "quote-credit-witnesses", QUOTE_CREDIT_WITNESSES, ["forge", "test", "--threads", "2", "-vv"], concrete)
+    expected = QUOTE_CREDIT_SYMBOLIC["QuoteCreditFV"]
+    data, _ = run_symbolic_contract(d, "QuoteCreditFV", expected, env)
+    checks = check_symbolic("QuoteCreditFV", data, expected)
+    rows = {}
+    artifact(d / "out", "QuoteCreditFV", rows)
+    artifact(d / "out", "QuoteCreditHostFV", rows, source="QuoteCreditFV.t.sol")
+    return {
+        "halmos": {"QuoteCreditFV": checks},
+        "bytecodes": rows,
+        "quoteCreditFlowBytecodes": flow_artifacts,
+        "foundryInventories": quote_credit_inventories(),
+    }
+
+
+def quote_credit_inventories():
+    return {
+        group: {suite: sorted(names) for suite, names in expected.items()}
+        for group, expected in (("quoteCreditFlows", QUOTE_CREDIT_FLOWS),
+                                ("quoteCreditWitnesses", QUOTE_CREDIT_WITNESSES))
+    }
+
+
 def evm(out, env, only):
     check_reward_transition_witnesses(REWARD_TRANSITIONS | SETTLEMENT_TRANSITIONS,
                                       REWARD_SYMBOLIC | SETTLEMENT_SYMBOLIC)
@@ -1759,7 +1934,8 @@ def evm(out, env, only):
     concrete = dict(env, FOUNDRY_CODE_SIZE_LIMIT="250000")
     tests = ["forge", "test", "--threads", "2", "-vv"]
     specialized_suites = (COMPACT_WITNESSES | CREDIT_WITNESSES | REWARD_WITNESSES
-                          | SETTLEMENT_WITNESSES | PRODUCTION_WITNESSES | CUSTODY_MATRIX | CAPACITY_MATRIX
+                          | SETTLEMENT_WITNESSES | QUOTE_CREDIT_WITNESSES | PRODUCTION_WITNESSES
+                          | CUSTODY_MATRIX | CAPACITY_MATRIX
                           | FUNDING_ARITHMETIC_WITNESSES | FUNDING_ARITHMETIC_MATRIX)
     excluded = "^(?:" + "|".join(sorted(suite.rsplit(":", 1)[1] for suite in specialized_suites)) + ")$"
     witnesses = run(d, "witness", tests + ["--no-match-contract", excluded], concrete)
@@ -1770,6 +1946,7 @@ def evm(out, env, only):
     forge_named(d, "credit-witnesses", CREDIT_WITNESSES, tests, concrete)
     forge_named(d, "reward-witnesses", REWARD_WITNESSES, tests, concrete)
     forge_named(d, "settlement-witnesses", SETTLEMENT_WITNESSES, tests, concrete)
+    forge_named(d, "quote-credit-witnesses", QUOTE_CREDIT_WITNESSES, tests, concrete)
     forge_named(d, "funding-arithmetic-witnesses", FUNDING_ARITHMETIC_WITNESSES, tests, concrete)
     _, production_witnesses = forge_named(d, "production-witnesses", PRODUCTION_WITNESSES, tests, concrete)
     claim_partition_coverage = check_claim_partition_coverage(production_witnesses)
@@ -1806,6 +1983,8 @@ def evm(out, env, only):
             artifact(d / "out", name, rows, source="ZapFV.t.sol")
         for name in ("BasketConversionFacet", "BasketRedemptionFacet", "StaticsBasketConversionZap"):
             artifact(d / "out", name, rows)
+    if "QuoteCreditFV" in selection:
+        artifact(d / "out", "QuoteCreditHostFV", rows, source="QuoteCreditFV.t.sol")
     if "RouterSettlementFV" in selection:
         for name in ("RouterSettlementManagerFV", "RouterSettlementHostFV", "RouterSettlementHookFV"):
             artifact(d / "out", name, rows, source="RouterSettlementFV.t.sol")
@@ -1830,6 +2009,8 @@ def evm(out, env, only):
         "compactWitnesses": COMPACT_WITNESSES,
         "creditFlows": CREDIT_FLOWS,
         "creditWitnesses": CREDIT_WITNESSES,
+        "quoteCreditFlows": QUOTE_CREDIT_FLOWS,
+        "quoteCreditWitnesses": QUOTE_CREDIT_WITNESSES,
         "rewardFlows": REWARD_FLOWS,
         "rewardWitnesses": REWARD_WITNESSES,
         "settlementFlows": SETTLEMENT_FLOWS,
@@ -1845,6 +2026,7 @@ def evm(out, env, only):
         "capacityEvidence": capacity_evidence(),
         "fundingArithmeticEvidence": funding_evidence,
         "bytecodes": rows,
+        "quoteCreditFlowBytecodes": json.loads((out / "flows/quote-credit-bytecodes.json").read_text()),
         "diagnosticSweeps": diagnostic_sweeps,
         "rewardTransitionWitnesses": {
             contract: {check: sorted(witnesses) for check, witnesses in checks.items()}

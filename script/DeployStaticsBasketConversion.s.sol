@@ -6,16 +6,20 @@ import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 import {IStaticsBasket} from "../src/interfaces/IStaticsBasket.sol";
+import {BasketCreditConversionFacet} from "../src/facets/BasketCreditConversionFacet.sol";
 import {BasketConversionFacet} from "../src/facets/BasketConversionFacet.sol";
 import {StaticsBasketConversionHook} from "../src/liquidity/StaticsBasketConversionHook.sol";
 import {StaticsBasketConversionZap} from "../src/liquidity/StaticsBasketConversionZap.sol";
 import {StaticsBasketConversionRouter} from "../src/liquidity/StaticsBasketConversionRouter.sol";
 
-/// @notice Deploy only periphery and its bound facet. Does not cut the Diamond or configure distributors.
+/// @notice Deploy only conversion periphery and facets. Does not cut the Diamond or configure distributors.
 contract DeployStaticsBasketConversion is Script {
     address private constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
 
-    function run() external returns (address hook, address zap, address router, address facet) {
+    function run()
+        external
+        returns (address hook, address zap, address router, address facet, address basketCreditConversionFacet)
+    {
         IPoolManager pm = IPoolManager(vm.envAddress("STATICS_POOL_MANAGER"));
         IStaticsBasket core = IStaticsBasket(vm.envAddress("STATICS_DIAMOND"));
         uint160 flags = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
@@ -28,6 +32,7 @@ contract DeployStaticsBasketConversion is Script {
         zap = address(new StaticsBasketConversionZap(pm, core, hook));
         router = address(new StaticsBasketConversionRouter(pm, core, hook));
         facet = address(new BasketConversionFacet(hook, zap, router, pm));
+        basketCreditConversionFacet = address(new BasketCreditConversionFacet());
         vm.stopBroadcast();
         string memory object = "basketConversionDeployment";
         vm.serializeAddress(object, "diamond", address(core));
@@ -36,7 +41,8 @@ contract DeployStaticsBasketConversion is Script {
         vm.serializeAddress(object, "zap", zap);
         vm.serializeAddress(object, "router", router);
         vm.serializeBytes32(object, "hookSalt", salt);
-        string memory result = vm.serializeAddress(object, "facet", facet);
+        vm.serializeAddress(object, "facet", facet);
+        string memory result = vm.serializeAddress(object, "basketCreditConversionFacet", basketCreditConversionFacet);
         vm.writeJson(
             result, vm.envOr("STATICS_CONVERSION_DEPLOYMENT_OUT", string("artifacts/basket-conversion/deployment.json"))
         );

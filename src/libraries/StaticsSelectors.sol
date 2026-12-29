@@ -23,6 +23,7 @@ import {IStaticsBasketPreparation} from "../interfaces/IStaticsBasketPreparation
 import {IStaticsBasketSettlement} from "../interfaces/IStaticsBasketSettlement.sol";
 import {IStaticsBasketMarkets} from "../interfaces/IStaticsBasketMarkets.sol";
 import {IStaticsBasketConversion} from "../interfaces/IStaticsBasketConversion.sol";
+import {IStaticsBasketCreditConversion} from "../interfaces/IStaticsBasketCreditConversion.sol";
 import {IStaticsBasketArbitrage} from "../interfaces/IStaticsBasketArbitrage.sol";
 import {IStaticsBasketAdmin} from "../interfaces/IStaticsBasketAdmin.sol";
 import {IStaticsBasketHolderRewards} from "../interfaces/IStaticsBasketHolderRewards.sol";
@@ -74,6 +75,13 @@ library StaticsSelectors {
         selectors[3] = IStaticsBasketConversion.decommissionBasketConversionMarket.selector;
         selectors[4] = IStaticsBasketConversion.mintBasketConversion.selector;
         selectors[5] = IStaticsBasketConversion.prefundBasketConversion.selector;
+    }
+
+    function basketCreditConversion() internal pure returns (bytes4[] memory selectors) {
+        selectors = new bytes4[](3);
+        selectors[0] = IStaticsBasketCreditConversion.borrowToQuote.selector;
+        selectors[1] = IStaticsBasketCreditConversion.repayWithQuote.selector;
+        selectors[2] = IStaticsBasketCreditConversion.extendWithQuote.selector;
     }
 
     function publicHookPolicy() internal pure returns (bytes4[] memory selectors) {

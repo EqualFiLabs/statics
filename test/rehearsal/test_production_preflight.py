@@ -464,11 +464,14 @@ class ProductionPreflightInputTest(unittest.TestCase):
     def test_release_manifest_and_artifact_digests_are_recomputed(self):
         selectors = {f"0x{index:08x}": "Facet" for index in range(353)}
         conversion = {p.selector(signature): "BasketConversionFacet" for signature in p.CONVERSION_SIGNATURES}
+        credit = {p.selector(signature): "BasketCreditConversionFacet" for signature in p.CREDIT_SIGNATURES}
         block, block_hash = 150_000_000, "0x" + "c" * 64
-        simulated = dict(facetCount=51, selectorCount=359, sourceCommit="candidate", forkBlock=block,
+        simulated = dict(facetCount=52, selectorCount=362, sourceCommit="candidate", forkBlock=block,
                          forkBlockHash=block_hash, contracts={
                              **{f"facet-{index}": {"artifact": "Facet", "selectors": []} for index in range(50)},
                              "facet-BasketConversionFacet": {"artifact": "BasketConversionFacet", "selectors": list(conversion)},
+                             "facet-BasketCreditConversionFacet": {"artifact": "BasketCreditConversionFacet",
+                                                                    "selectors": list(credit)},
                              **{name: {"artifact": name} for name in p.ROLES.values()},
                          })
         for index, selected in enumerate(selectors):
@@ -480,10 +483,16 @@ class ProductionPreflightInputTest(unittest.TestCase):
                               for case, count, errors in (("assets", 40, 2), ("payouts", 72, 7),
                                                           ("edges", 62, 18), ("rounding", 85, 24),
                                                           ("walk-11480", 806, 85), ("walk-27738", 806, 85))})
+        from credit_evidence import SIZES, _matrix
+
+        credits = dict(core=wallets["core"], postUpgradeBlock=wallets["postUpgradeBlock"], sha256="e" * 64,
+                       cases={f"credit-{size}": dict(receipts=100, reverted=len(_matrix(size)[1]),
+                                                    maxGas=dict.fromkeys(p.CREDIT_SIGNATURES, 100_000))
+                              for size in SIZES})
         evidence = dict(chainId=4663, checkedSha256=p.digest(simulated), sourceCommit="candidate",
-                        walletCases=wallets, forkBlock=block, forkBlockHash=block_hash)
+                        walletCases=wallets, creditCases=credits, forkBlock=block, forkBlockHash=block_hash)
         rows = {key: dict(facet=role, mutability="view", origin="new", evidence={})
-                for key, role in (selectors | conversion).items()}
+                for key, role in (selectors | conversion | credit).items()}
         coverage = dict(forkBlock=block, forkBlockHash=block_hash, diamond=original["diamond"].lower(),
                         cutTransactionHash="0x" + "4" * 64, sourceCommit="candidate", selectors=rows,
                         postUpgradeBlock=wallets["postUpgradeBlock"], counts=p.selector_totals(rows))
@@ -494,7 +503,7 @@ class ProductionPreflightInputTest(unittest.TestCase):
                                        postUpgradeBlock=wallets["postUpgradeBlock"]),
                        contracts={name: {} for name in p.ROLES.values()})
         release["releaseId"] = p.digest(release)
-        self.assertEqual(p.validate_release_manifest(release, simulated, coverage), selectors | conversion)
+        self.assertEqual(p.validate_release_manifest(release, simulated, coverage), selectors | conversion | credit)
         with self.assertRaisesRegex(ValueError, "coverage digest"):
             p.validate_release_manifest(release, simulated, {})
         for field, value in [("counts", {}), ("selectors", {}), ("postUpgradeBlock", {}),

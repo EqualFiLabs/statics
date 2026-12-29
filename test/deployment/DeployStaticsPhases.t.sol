@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {IStaticsBasketCreditConversion} from "../../src/interfaces/IStaticsBasketCreditConversion.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {Test} from "forge-std/Test.sol";
 
@@ -170,7 +171,7 @@ contract DeployStaticsPhasesTest is Test {
         assertEq(targets.length, 1);
         _executeThroughTimelock(fixture.timelock, targets, values, payloads, keccak256("combined phase two"));
 
-        _assertManifest(diamond, 51, PHASE_TWO_SELECTORS + 6);
+        _assertManifest(diamond, 52, PHASE_TWO_SELECTORS + 9);
         _assertBasketMovementSelectorRouting(IDiamondLoupe(diamond), phaseTwo.parts);
         _assertPackedBasketAbi(IDiamondLoupe(diamond), phaseTwo.parts);
         _assertGlobalRewardSelection(diamond, stakedPosition, address(fixture.weth));
@@ -178,6 +179,7 @@ contract DeployStaticsPhasesTest is Test {
         assertEq(IStaticsBasketAdmin(diamond).creationFee(), 0);
         assertEq(IStaticsProtocolPools(diamond).poolCreationFee(), 0);
         assertTrue(IERC165(diamond).supportsInterface(type(IStaticsBasketConversion).interfaceId));
+        assertTrue(IERC165(diamond).supportsInterface(type(IStaticsBasketCreditConversion).interfaceId));
         assertTrue(IERC165(diamond).supportsInterface(type(IStaticsBasketHolderRewards).interfaceId));
         IStaticsBasketConversion.Configuration memory installed =
             IStaticsBasketConversion(diamond).basketConversionConfiguration();
@@ -223,6 +225,15 @@ contract DeployStaticsPhasesTest is Test {
     function _assertBasketMovementSelectorRouting(IDiamondLoupe loupe, StaticsProtocolParts memory parts) private view {
         assertEq(loupe.facetAddress(IStaticsBasket.mint.selector), parts.basketMint);
         assertEq(loupe.facetAddress(IStaticsBasketConversion.mintBasketConversion.selector), parts.basketConversion);
+        assertEq(
+            loupe.facetAddress(IStaticsBasketCreditConversion.borrowToQuote.selector), parts.basketCreditConversion
+        );
+        assertEq(
+            loupe.facetAddress(IStaticsBasketCreditConversion.repayWithQuote.selector), parts.basketCreditConversion
+        );
+        assertEq(
+            loupe.facetAddress(IStaticsBasketCreditConversion.extendWithQuote.selector), parts.basketCreditConversion
+        );
         assertEq(loupe.facetAddress(IStaticsBasket.redeem.selector), parts.basketRedemption);
         assertEq(loupe.facetAddress(IStaticsBasketImpairment.redeemImpaired.selector), parts.basketRedemption);
         assertEq(loupe.facetAddress(IStaticsLending.recover.selector), parts.lending);

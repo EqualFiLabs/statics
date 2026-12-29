@@ -31,6 +31,7 @@ import {StaticsPhaseThreeInit} from "../src/diamond/StaticsPhaseThreeInit.sol";
 import {StaticsPhaseTwoInit} from "../src/diamond/StaticsPhaseTwoInit.sol";
 import {StaticsPublicHookReleaseInit} from "../src/diamond/StaticsPublicHookReleaseInit.sol";
 import {BasketAdminFacet} from "../src/facets/BasketAdminFacet.sol";
+import {BasketCreditConversionFacet} from "../src/facets/BasketCreditConversionFacet.sol";
 import {BasketCreationFacet} from "../src/facets/BasketCreationFacet.sol";
 import {BasketPreparationFacet} from "../src/facets/BasketPreparationFacet.sol";
 import {BasketSettlementFacet} from "../src/facets/BasketSettlementFacet.sol";
@@ -80,6 +81,7 @@ import {IDiamondLoupe} from "../src/interfaces/IDiamondLoupe.sol";
 import {IERC173} from "../src/interfaces/IERC173.sol";
 import {IStaticsBasketAdmin} from "../src/interfaces/IStaticsBasketAdmin.sol";
 import {IStaticsBasketConversion} from "../src/interfaces/IStaticsBasketConversion.sol";
+import {IStaticsBasketCreditConversion} from "../src/interfaces/IStaticsBasketCreditConversion.sol";
 import {IStaticsBasketLiquidity} from "../src/interfaces/IStaticsBasketLiquidity.sol";
 import {IStaticsCustody} from "../src/interfaces/IStaticsCustody.sol";
 import {IStaticsGlobalRewards} from "../src/interfaces/IStaticsGlobalRewards.sol";
@@ -321,6 +323,7 @@ contract DeployStaticsPhases is DeployCoreBootstrap, RobinhoodDeploymentConfig {
         IPoolManager manager = IPoolManager(config.poolManager);
         (deployment.parts.basketConversion, deployment.conversion) =
             DeployBasketConversion.deploy(config.diamond, manager, create2Deployer);
+        deployment.parts.basketCreditConversion = address(new BasketCreditConversionFacet());
         deployment.generalHookV2 =
             DeployGeneralHookV2.deployStaged(config.diamond, manager, config.swapFeeHook, create2Deployer);
         (deployment.basketHook, deployment.basketTokenFactory) = DeployBasketConversion.deployBasketLiquidity(
@@ -678,6 +681,8 @@ contract DeployStaticsPhases is DeployCoreBootstrap, RobinhoodDeploymentConfig {
         if (expectedPhase >= 2) {
             empty.basketConversion =
                 IDiamondLoupe(diamond).facetAddress(IStaticsBasketConversion.basketConversionConfiguration.selector);
+            empty.basketCreditConversion =
+                IDiamondLoupe(diamond).facetAddress(IStaticsBasketCreditConversion.borrowToQuote.selector);
         }
         bytes4[] memory expected = _cutSelectors(StaticsProtocolPlan.cumulative(empty, expectedPhase));
         _sort(actual);
@@ -775,6 +780,13 @@ contract DeployStaticsPhases is DeployCoreBootstrap, RobinhoodDeploymentConfig {
             keccak256(type(BasketLiquidityLifecycleFacet).runtimeCode)
         );
         _validateFacetSet(diamond, StaticsSelectors.lending(), keccak256(type(LendingFacet).runtimeCode));
+        if (IDiamondLoupe(diamond).facetAddress(IStaticsBasketCreditConversion.borrowToQuote.selector) != address(0)) {
+            _validateFacetSet(
+                diamond,
+                StaticsSelectors.basketCreditConversion(),
+                keccak256(type(BasketCreditConversionFacet).runtimeCode)
+            );
+        }
         _validateFacetSet(diamond, StaticsSelectors.flashLoan(), keccak256(type(FlashLoanFacet).runtimeCode));
         _validateFacetSet(diamond, StaticsSelectors.genesisNFT(), keccak256(type(GenesisNFTFacet).runtimeCode));
         _validateFacetSet(

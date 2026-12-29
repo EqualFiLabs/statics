@@ -15,7 +15,7 @@ HELPERS = ROOT / "scripts/phase-one-rehearsal/helpers"
 sys.path.insert(0, str(HELPERS))
 sys.path.append(str(Path(__file__).resolve().parent))
 from phase_two_pin import (BLOCK_ENV, HASH_ENV, CANDIDATE_ROLES, CONVERSION_ROLES, CONVERSION_SIGNATURES,
-                           CONVERSION_ZAP_ARGS, FACET_COUNT, SELECTOR_COUNT, CHAIN_ID, capture_pin, fork_pin)
+                           CONVERSION_ZAP_ARGS, CREDIT_SIGNATURES, FACET_COUNT, SELECTOR_COUNT, CHAIN_ID, capture_pin, fork_pin)
 from rehearsal_rpc import loopback_port, redact, rpc_identities, upstream_url
 
 IPFS_NAMES = (
@@ -316,6 +316,8 @@ def check_conversion_immutables(artifact, values, candidate, pool_manager, role)
                         **{key: candidate[key] for key in ("conversionHook", "conversionZap", "conversionRouter")})
     elif role in ("conversionZap", "conversionRouter"):
         expected["hook"] = candidate["conversionHook"]
+    elif role == "basketCreditConversionFacet":
+        expected = {}
     check_named_immutables(artifact, values, expected)
 
 
@@ -368,6 +370,10 @@ def check_combined_inventory(run, destination, code_at, candidate, commit, pin):
     if (conversion["address"] != candidate["conversionFacet"].lower()
             or set(conversion["selectors"]) != {selector(signature) for signature in CONVERSION_SIGNATURES}):
         raise ValueError("combined rehearsal conversion facet or selectors drift")
+    credit = facets["BasketCreditConversionFacet"]
+    if (credit["address"] != candidate["basketCreditConversionFacet"].lower()
+            or set(credit["selectors"]) != {selector(signature) for signature in CREDIT_SIGNATURES}):
+        raise ValueError("combined rehearsal credit conversion facet or selectors drift")
     for name, entry in facets.items():
         code = code_at(entry["address"])
         values = check_runtime(frozen(name), code)
@@ -397,6 +403,9 @@ def check_upgrade_evidence(run, cases, candidate, fixture):
     require(set(before["pools"]) == set(after["pools"]) == pools and before["pools"] == after["pools"],
             "legacy registrations missing from upgrade evidence")
     require(before["conversionFacet"] == ZERO and after["conversionFacet"].lower() == candidate["conversionFacet"].lower()
+            and before["creditFacets"] == [ZERO] * len(CREDIT_SIGNATURES)
+            and [address.lower() for address in after["creditFacets"]]
+                == [candidate["basketCreditConversionFacet"].lower()] * len(CREDIT_SIGNATURES)
             and int(before["phaseWord"], 16) & 0xff == 1 and int(after["phaseWord"], 16) & 0xff == 2
             and int(before["safeNonce"]) + 1 == int(after["safeNonce"])
             and before["poolCreationFee"] == int(state["before"]["topology"]["fee"])
@@ -495,8 +504,11 @@ def check_rehearsal_run(destination, commit, pin, env, artifact_root):
         require(len(legacy_weth) == 66, "legacy WETH binding missing")
         candidate["weth"] = "0x" + legacy_weth[-40:]
         from wallet_evidence import check_wallet_cases
+        from credit_evidence import check_credit_cases
         wallets = check_wallet_cases(run, candidate, fixture)
         require(wallets == summary["walletCases"], "wallet evidence changed after execution")
+        credits = check_credit_cases(run, candidate, fixture, wallets["postUpgradeBlock"])
+        require(credits == summary["creditCases"], "credit evidence changed after execution")
         module.check_lifecycle(cases, wallets["postUpgradeBlock"])
         upgrade = check_upgrade_evidence(run, cases, candidate, fixture)
         conversion = check_conversion_round_trip(run, cases, candidate)
@@ -514,7 +526,7 @@ def check_rehearsal_run(destination, commit, pin, env, artifact_root):
                     facetCount=FACET_COUNT, selectorCount=SELECTOR_COUNT, checkedSha256=sha(canonical(checked)),
                     phaseTwoCases=summary["mandatoryCases"], laterMorphoCases=morpho["mandatoryCases"],
                     maximumBasketGas=gas, upgradeStateSha256=upgrade, conversionRoundTripSha256=conversion,
-                    rewardFunding=funding, walletCases=wallets, forkBlock=pin[0], forkBlockHash=pin[1],
+                    rewardFunding=funding, walletCases=wallets, creditCases=credits, forkBlock=pin[0], forkBlockHash=pin[1],
                     phaseTwoSummarySha256=sha(canonical(summary)), laterMorphoSummarySha256=sha(canonical(morpho)))
     finally:
         if current.is_file():

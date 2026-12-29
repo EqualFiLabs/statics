@@ -11,6 +11,47 @@ Run from a clean Statics checkout. The suite uses a local Certora prover and
 offline Solidity compilation. No RPC, signing key, hosted prover account or
 archived build output is required.
 
+## Verify quote-funded credit
+
+The full replay requires the quote-credit model, bounded checks, endpoint
+witnesses and production histories. The focused replay runs the same new
+checks and records the same quote-credit correspondence, using a fresh
+output directory. Use the pinned environment below and run the command on
+the dedicated verification machine under its verification job launcher.
+
+```bash
+python -B verification/wallet/replay.py --verification-machine --only usd-credit "../quote-credit-$(git rev-parse --short HEAD)"
+```
+
+- The model proves per-constituent backing and reservation conservation under
+  exact delivery, the origination backing reduction and EVM atomicity. It
+  tracks a selected loan against an existing loan and unrelated reservations.
+  The fold uses a basket length from 1 through 16, with zero-hop quote
+  constituents and zero payments. Positive premises and negated assertions
+  replay independently through both solvers.
+- The bounded fixture executes the production credit and lending facets,
+  the actual zap, BasketToken and their shared libraries. Its single
+  constituent is also the quote token. The fixture assumes exact transfers
+  and uses a local manager that models authenticated unlock and token
+  settlement. Each of the three checks requires both Boolean paths. Six
+  executable witnesses exercise the two borrow sizes, paid and zero-fee
+  extensions, and healthy and impaired repayment with a surviving sibling.
+- The production histories install the Diamond facets and real v4 PoolManager
+  with three exact-transfer ERC-20s. Snapshots compare constituent accounting
+  across direct and USDG settlement from identical opening state. Histories
+  cover third-party repayment, borrower-only extension at maturity, quote
+  spending and receipt, direct fallback after market retirement, zero-hop and
+  two-hop routes, directional preset commitments, inventory conservation and
+  position preservation after late slippage failure. These are concrete
+  histories with local tokens and liquidity.
+- The replay records IPFS/CBOR artifact hashes for the facets, zap, PoolManager
+  and harnesses. It checks the quote credit and zap ABI entries and records the
+  ABI hashes. The result binds each passing rule, symbolic check, witness
+  and production history in the `quoteCredit` correspondence record.
+
+The bounded fixture does not model general pool pricing or token behavior.
+Live liquidity and deployment-specific behavior belong to the fork rehearsal.
+
 ## Prepare a clean checkout
 
 Check out the commit under review. Initialize the required dependencies from
@@ -117,11 +158,11 @@ tests before either stage to check that replay rejects missing evidence.
 | Stage | Required evidence |
 | --- | --- |
 | Local Certora | 25 rules across eleven specifications. The ledger spec checks dust separation, funding accounting and isolation of earned amounts on claim. A separate bounded claim rule checks isolation of stored unpaid credit. Three partition witnesses require positive payouts, other-wallet and other-asset entitlement, and dust in zero-mature, current-checkpoint and accruing-checkpoint states. Assertions, positive witnesses and basic non-vacuity checks must all resolve. |
-| Mathematical models | 41 reward history, 113 packed-format, 7 bitmap, 28 credit, backing and custody, 33 accrual, 14 claim composition, 30 cross-basket isolation, 26 fee settlement and 30 conversion custody obligations. Each requires a satisfiable witness and an unsatisfiable negation in Z3, followed by independent cvc5 validation of the negation. Accrual, claim composition, cross-basket isolation, fee settlement and conversion custody also replay each positive premise in cvc5 with the named scalar assignments from the Z3 witness. The bitmap model also enumerates the 131,071 valid masks at 17 reward positions. |
-| Halmos | 58 bounded checks, including 10 compact checks, three credit and backing checks, four accrual checks, two claim composition checks, two cross-basket isolation checks, three fee settlement checks, two conversion custody checks and seven production refinement checks. The collection harness also executes the pinned PoolManager bytecode. Its runtime may differ from the compiler artifact only at the declared immutable slot. |
+| Mathematical models | 41 reward history, 113 packed-format, 7 bitmap, 28 credit, backing and custody, 33 accrual, 14 claim composition, 30 cross-basket isolation, 26 fee settlement, 30 conversion custody and 16 quote-credit obligations. Each requires a satisfiable witness and an unsatisfiable negation in Z3, followed by independent cvc5 validation of the negation. Accrual, claim composition, cross-basket isolation, fee settlement, conversion custody and quote credit also replay each positive premise in cvc5 with the named scalar assignments from the Z3 witness. The bitmap model also enumerates the 131,071 valid masks at 17 reward positions. |
+| Halmos | 61 bounded checks, including three quote-credit checks, 10 compact checks, three credit and backing checks, four accrual checks, two claim composition checks, two cross-basket isolation checks, three fee settlement checks, two conversion custody checks and seven production refinement checks. The collection harness also executes the pinned PoolManager bytecode. Its runtime may differ from the compiler artifact only at the declared immutable slot. |
 | Foundry wallet suite | 28 existing integration tests, 20 wallet flow tests, 45 concrete witnesses and 64 custody matrix tests covering 65,536 ordered deposit pairs. The flow suite includes 16 bilateral matrix sections covering 128 fixed seed cases. It also runs two 1,024-case fuzz campaigns and a 256-run invariant campaign at depth 50 with zero reverts. |
 | Foundry compact suite | 46 existing regression tests, including unrestricted and restricted production arbitrage, six new composed flows and 16 additional concrete witnesses. The production codec suite checks two independent-reference vectors for each of the 512 supported count and width combinations, all 16 zero-vector counts, 1,520 malformed payloads across the shape matrix and separate header and count boundaries. The compact regressions use 64 cases per fuzz test. The batch history uses 1,024. |
-| Foundry credit and backing suite | Five concrete witnesses for the bounded credit checks and two Diamond flows for the close orders with healthy and impaired redemption. |
+| Foundry credit and backing suite | Five concrete witnesses for the bounded direct-credit checks and two Diamond flows for the close orders with healthy and impaired redemption. Quote-funded credit adds six bounded endpoint witnesses and four production Diamond and PoolManager histories. |
 | Foundry reward history suite | Fourteen concrete witnesses for the bounded accrual, claim and isolation checks and eight composed Diamond flow tests. |
 | Foundry fee settlement and conversion custody suite | Nine named witnesses for the bounded checks, eight composed Diamond and PoolManager flows and six named router regressions. |
 | Foundry production refinement suite | Thirteen accounting endpoint witnesses, including a 25-case census of both actual claim wrappers and complete histories, and a four-case denominator-wrapper census, six arithmetic endpoint witnesses, four router transition witnesses, two router rejection tests and two composed Diamond histories. It also requires 128 capacity matrix sections covering 131,072 complete production-ledger histories, and 64 arithmetic sections covering all 196,608 funding quotient/residue pairs and 786,432 mixed payout cases in the two arithmetic domains. |
@@ -326,7 +367,7 @@ tests before either stage to check that replay rejects missing evidence.
 - The replay pins each required Foundry suite and test signature, the CVL
   identities and positive expressions, the model witness names, the identity
   of each independently replayed reach query, and the required path acceptance
-  policy for each Halmos check. The 55 earlier and router checks retain exact
+  policy for each Halmos check. The 58 other checks, including the quote-credit and router checks, retain exact
   successful-path counts. The three named accounting checks require complete
   execution with positive successful paths and the independent witness censuses
   described below. Each reach query retains the full positive premise and
@@ -526,7 +567,7 @@ rather than fixed semantic coverage counts. Only the three explicitly named
 accounting checks use a literal-pinned minimum of one successful path; each must
 still finish with exit code zero and no models, blocked paths or bounded-loop
 violations. Missing properties, malformed counters and incomplete solver runs
-remain failures. The other 55 required symbolic checks, including all four
+remain failures. The other 58 required symbolic checks, including all four
 router checks, retain their exact successful-path counts.
 The named property inventory, stated input domains, actual-wrapper positive
 witness censuses and complete finite arithmetic domains establish the required

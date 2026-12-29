@@ -126,10 +126,10 @@ def provision_historical_qqq(run, route):
                 transactionHash=receipt["transactionHash"], **funds)
 
 
-def create_basket(run, assets):
+def create_basket(run, assets, bundles=None):
     before = int(run.scalar(run.diamond, "basketCount()(uint256)"))
     require(before == 0, "wallet market must be prepared before any release baskets")
-    params = ("Wallet Rehearsal Basket", "rWALLET", assets, [BUNDLE] * len(assets),
+    params = ("Wallet Rehearsal Basket", "rWALLET", assets, bundles or [BUNDLE] * len(assets),
               [(0, MINT_REDEEM_FEE)], [(0, MINT_REDEEM_FEE)], 5, 100, 25, 9500, 500, 30 * 86400)
     launch = [(3000, 10, Q96, 0, False)] * len(assets)
     maximums = [0] * len(assets)

@@ -86,13 +86,14 @@ that require their own pre-upgrade setup stay opt-in.
 One local fork uses real Safe approvals and `execTransaction` to upgrade
 the deployed Diamond. Before retrying a late-reverting batch, it checks that the Diamond, all six legacy registrations, and V1, V2 and
 Basket fee policies, PoolManager claim balances and unfunded liabilities match
-their pre-cut state. The clean retry must install 51 facets and 359 selectors and
+their pre-cut state. The clean retry must install 52 facets and 362 selectors and
 preserve the V1 registrations and accounting. The release compares deployed
 runtimes, immutable bindings and selector destinations with the frozen build.
 Deployment transactions and the mined basket preparation trace bind hook,
-factory, token and ledger constructors to the installed contracts. The conversion
-matrix and all six wallet cases share the same post-upgrade block. Production
-preflight checks one selector inventory against the final release manifest.
+factory, token and ledger constructors to the installed contracts. The
+conversion matrix, credit cases and all six wallet cases share the same
+post-upgrade block. Production preflight checks one selector inventory against
+the final release manifest.
 
 The rehearsal opens a stake and LP leg before the cut, then creates a V2
 market with a V1 market's currencies, LP fee and tick spacing and checks that the
@@ -225,7 +226,7 @@ V2 inherits the General rates and allocation, and the Basket hook inherits
 the default rates and Basket allocation. The new General smoke pool must bind V2.
 It then requires a real General pool creation and swap plus prepared-token deployment,
 finalization, mint and swap using the supplied production calldata. Post-cut state
-must contain 51 facets and 359 selectors and point to the reviewed General and Basket hooks,
+must contain 52 facets and 362 selectors and point to the reviewed General and Basket hooks,
 token factory and liquidity manager while retaining the same owner, zero General and basket creation
 fees, Phase 2 state, flash fee, every Phase 1 and Phase 2 interface, and no Phase 3
 or Morpho interface. Mandatory smoke actions must succeed. The smoke file freezes

@@ -460,7 +460,7 @@ Core.periphery == Core.positionNFT == StaticsDiamond
 Core owner == Diamond owner == StaticsTimelock
 ```
 
-The combined Phase 2 conversion cut has 51 facets and 359 selectors.
+The combined Phase 2 conversion cut has 52 facets and 362 selectors.
 
 For the Phase 1 launcher, `Core.*` does not exist and the Diamond alone is owned
 by `StaticsTimelock`.
