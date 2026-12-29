@@ -14,6 +14,7 @@ rule afterClaim(env e,address w,address a){
  require currentContract.wallets[w].pending==0;
  require currentContract.wallets[w].rewards[a].fraction < 1000000000000000000000000000;
  uint256 amount=takeReward(e,w,a);
+ assert currentContract.wallets[w].pending==0;
  assert currentContract.wallets[w].rewards[a].unpaid==0;
  assert currentContract.wallets[w].rewards[a].fraction < 1000000000000000000000000000;
  assert currentContract.wallets[w].mature==0 || currentContract.wallets[w].rewards[a].checkpoint==currentContract.books[a].indexRay;

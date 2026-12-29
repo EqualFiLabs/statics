@@ -100,7 +100,9 @@ python -B verification/wallet/replay.py --verification-machine "../wallet-$(git 
 Choose a new external output directory for each run. Keep it private. The
 runner records the commit, submodule pins, input hashes, configuration,
 bytecode hashes, individual reports and logs. A full run must exit zero and
-write `passed.json` with **certora**, **model** and **evm** sections. A partial
+write `passed.json` with **certora**, **model**, **evm** and **diagnostics** sections.
+The full run also writes `diagnostics.json` with the accepted disposition of
+each retained optional query. A partial replay cannot issue that disposition. A partial
 run with `--only cvl`, `--only model` or `--only evm` covers only that section.
 A failed run can leave useful logs but never qualifies as a complete pass.
 Use the model stage to replay the signed conversion deltas, directional
@@ -112,7 +114,7 @@ tests before either stage to check that replay rejects missing evidence.
 
 | Stage | Required evidence |
 | --- | --- |
-| Local Certora | 22 rules across ten specifications. The ledger spec checks dust separation, funding accounting and isolation of earned amounts on claim. A separate bounded claim rule checks isolation of stored unpaid credit. Assertions, positive witnesses and basic non-vacuity checks must all resolve. |
+| Local Certora | 25 rules across eleven specifications. The ledger spec checks dust separation, funding accounting and isolation of earned amounts on claim. A separate bounded claim rule checks isolation of stored unpaid credit. Three partition witnesses require positive payouts, other-wallet and other-asset entitlement, and dust in zero-mature, current-checkpoint and accruing-checkpoint states. Assertions, positive witnesses and basic non-vacuity checks must all resolve. |
 | Mathematical models | 41 reward history, 113 packed-format, 7 bitmap, 28 credit, backing and custody, 33 accrual, 14 claim composition, 30 cross-basket isolation, 26 fee settlement and 30 conversion custody obligations. Each requires a satisfiable witness and an unsatisfiable negation in Z3, followed by independent cvc5 validation of the negation. Accrual, claim composition, cross-basket isolation, fee settlement and conversion custody also replay each positive premise in cvc5 with the named scalar assignments from the Z3 witness. The bitmap model also enumerates the 131,071 valid masks at 17 reward positions. |
 | Halmos | 51 bounded checks, including 10 compact checks, three credit and backing checks, four accrual checks, two claim composition checks, two cross-basket isolation checks, three fee settlement checks and two conversion custody checks. The collection harness also executes the pinned PoolManager bytecode. Its runtime may differ from the compiler artifact only at the declared immutable slot. |
 | Foundry wallet suite | 28 existing integration tests, 20 wallet flow tests, 45 concrete witnesses and 64 custody matrix tests covering 65,536 ordered deposit pairs. The flow suite includes 16 bilateral matrix sections covering 128 fixed seed cases. It also runs two 1,024-case fuzz campaigns and a 256-run invariant campaign at depth 50 with zero reverts. |
@@ -327,18 +329,44 @@ tests before either stage to check that replay rejects missing evidence.
   validates the compiled facet and adapter ABIs, and records metadata-bearing
   bytecode hashes.
 
-### Optional diagnostics
+### Reconciliation of retained diagnostics
 
-These 15 broader queries are outside the required gate. Invoke each group
-with `--only`. A timeout, unknown result, missing witness or incomplete path
-leaves the diagnostic incomplete.
+The fifteen optional solver queries remain available with `--only`. They are
+excluded from the required solver count. Each original property has a required
+disposition in [diagnostic-dispositions.json](diagnostic-dispositions.json),
+including the exact input domain, premises, supporting source hashes and named
+passing evidence. The full replay checks the specification against an
+independent inventory of all fifteen identities before writing `passed.json`.
+Every optional query is recorded as `originalQuery: uncredited`. A timeout,
+unknown result or missing witness from an optional run remains incomplete.
 
-| Mode | Queries | Scope |
+| Original queries | Count | Required disposition |
 | --- | ---: | --- |
-| `claim` | 1 | Simultaneous claim and isolation over wider wallet state. Required claim rules check a positional projection and selected EVM histories. |
-| `partitions` | 3 | Zero, current and accruing claim partitions. Required histories check deferred and recorded maturity for fixed inputs. |
-| `math` | 3 | Backing round trip, fee remainder and split funding over wider operands. The required split-funding checks stay within one constant-eligibility period. |
-| `custody` | 8 | Wider-amount exit, shared-asset payout, opt-out, duplicate payouts, share-token rewards and primary/v4 fee settlement. The required histories add selected funding and payout reconciliation and batch rollback at fixed amounts. |
+| `claim.claimOnce` and the three `partitions` rules | 4 | Compose production CVL `atomic.exactSingle`, `atomic.afterClaim`, `atomic.nonInterference` and `view.clearedView`. The `afterClaim` rule preserves `pending==0`, supplies a normalized fraction and cleared unpaid credit, and establishes zero mature weight or a current checkpoint. These are the premises of `clearedView`. The assertion composition uses the original broad guard, including arbitrary stale sentinel storage. A separate positive witness is required in each partition. |
+| `MathFV` backing round trip, fee remainder and split funding | 3 | Stronger production-wrapper CVL rules cover the original parameter widths and constants. `terms.backingInverse` accepts uint96 bundle/supply/increment, `terms.allocation` accepts uint128 gross and all valid basis points, and `terms.twoDeposits` accepts uint96 deposits with a uint64 denominator and carry. `terms.euclideanCarry` proves that the split calls and their sum fit successful input ranges and produce admissible remainders. |
+| `CustodyFV` shared-asset payment after exit | 1 | Execute the original check function for every ordered pair in 1 through 256. The existing 64 custody matrix sections must cover all 65,536 pairs with exact partition masks. |
+| The seven single-amount `CustodyFV` queries | 7 | Execute the original check functions for every admissible amount, starting at 1 or at 2 for primary fees and ending at 256. Each required sweep checks uniqueness and emits its exact 256-bit coverage mask. Replay rejects missing, duplicated, shortened or malformed masks. |
+
+The arithmetic specializations are a bundle of 1e15 with share scale 1e18,
+7500 basis points, and split supply 65536 with uint16 carry. The custody
+fixture uses 256 raw shares, a 5000-basis-point primary allocation and exact
+transfers. Fee receipt starts after pricing. These are the original query
+domains. Concrete enumeration covers the complete finite input domain of that
+fixture, without extending the claim to arbitrary production histories.
+
+The claim partition witnesses run `takeReward` from normalized sentinel states
+that are subsets of the original guards. Each requires a positive payout,
+positive neighboring and other-wallet earnings, and positive dust. The
+composed assertion proof applies under the broader original guards. A
+satisfiable witness does not prove every arbitrary storage state reachable
+from deployment.
+
+FV10 rejects a missing disposition, a replacement at the same count, an
+unsupported proof status, changed diagnostic or supporting source, omitted
+premises or limitations, and missing or replaced passing results. Partial
+replays cannot replace the full required evidence. Generated dispositions are
+private run artifacts. The versioned specification contains reusable
+properties and reproduction requirements.
 
 The evidence applies to the listed model assumptions, executable scenarios
 and symbolic bounds. Deployment and live-network behavior are outside this

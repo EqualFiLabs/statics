@@ -1,4 +1,5 @@
 """Check replay acceptance criteria with synthetic results and pinned inventories."""
+import copy
 import json
 from pathlib import Path
 import tempfile
@@ -81,7 +82,7 @@ class Acceptance(unittest.TestCase):
             for label in options:
                 source = (replay.KIT / folder / f"{label}.spec").read_text()
                 replay.check_cvl_source(source, inventory[label])
-        self.assertEqual(sum(len(inventory[label]) for label in replay.CV), 22)
+        self.assertEqual(sum(len(inventory[label]) for label in replay.CV), 25)
         self.assertEqual(set(inventory["ledger"]), {"claimOnce", "dustSeparate", "fundingBook"})
         self.assertEqual(set(inventory["bounded"]), {"claimOnce"})
 
@@ -364,6 +365,104 @@ class Acceptance(unittest.TestCase):
                 self.assertTrue(names.isdisjoint(replay.SYMBOLIC[contract]))
                 optional += len(names)
         self.assertEqual(optional + sum(len(replay.CVL_WITNESSES[label]) for label in replay.EXTRA), 15)
+
+
+    def diagnostic_results(self):
+        return {
+            "certora": {group: list(replay.CVL_WITNESSES[group]) for group in replay.CV},
+            "model": {group: [dict(rule=name, reach="sat", negated="unsat") for name in names]
+                      for group, names in replay.MODEL_RULES.items()},
+            "evm": {
+                "halmos": {group: list(names) for group, names in replay.SYMBOLIC.items()},
+                "diagnosticSweeps": {name: f"0x{mask:064x}" for name, mask in replay.SWEEP_DOMAINS.items()},
+                "foundryInventories": {
+                    "witness": {suite: sorted(names) for suite, names in replay.WALLET_WITNESSES.items()},
+                    "matrix": {suite: sorted(names) for suite, names in replay.CUSTODY_MATRIX.items()},
+                },
+            },
+        }
+
+    def test_dispositions_cover_all_original_queries_without_crediting_them(self):
+        rows = replay.check_diagnostic_dispositions(self.diagnostic_results())
+        self.assertEqual(len(rows), 15)
+        self.assertEqual({row["identity"] for row in rows}, replay.diagnostic_identities())
+        self.assertEqual({mode: sum(row["disposition"] == mode for row in rows)
+                          for mode in ("composed", "subsumed", "enumerated")},
+                         {"composed": 4, "subsumed": 3, "enumerated": 8})
+        self.assertTrue(all(row["originalQuery"] == "uncredited" for row in rows))
+        self.assertIn("certora|terms|euclideanCarry",
+                      replay.DIAGNOSTIC_REQUIREMENTS["halmos|MathFV|check_splitFunding(uint96,uint96,uint16)"][1])
+
+    def test_dispositions_reject_missing_duplicate_replaced_or_overstated_queries(self):
+        rows = json.loads((replay.KIT / "diagnostic-dispositions.json").read_text())
+        for replacement in (rows[1:], rows + [rows[0]], rows[1:] + [rows[0] | {"identity": "different"}]):
+            with self.subTest(replacement=replacement), self.assertRaises(RuntimeError):
+                replay.check_diagnostic_dispositions(self.diagnostic_results(), replacement)
+        for field, value in (("disposition", "proved"), ("domain", ""), ("property", ""),
+                             ("assumptions", []), ("limitations", []), ("sourceSha256", "0" * 64),
+                             ("source", "cv/atomic.spec"), ("supportingSources", {}),
+                             ("evidence", ["certora|terms|allocation"])):
+            altered = copy.deepcopy(rows)
+            altered[0][field] = value
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                replay.check_diagnostic_dispositions(self.diagnostic_results(), altered)
+        altered = copy.deepcopy(rows)
+        altered[0]["evidence"][0] = "certora|terms|allocation"
+        with self.assertRaises(RuntimeError):
+            replay.check_diagnostic_dispositions(self.diagnostic_results(), altered)
+        altered = copy.deepcopy(rows)
+        altered[0]["supportingSources"]["cv/atomic.spec"] = "0" * 64
+        with self.assertRaises(RuntimeError):
+            replay.check_diagnostic_dispositions(self.diagnostic_results(), altered)
+        with patch.object(replay, "DIAGNOSTIC_SYMBOLIC", {**replay.DIAGNOSTIC_SYMBOLIC, "new": {"New": {"check_new()"}}}):
+            with self.assertRaises(RuntimeError):
+                replay.check_diagnostic_dispositions(self.diagnostic_results(), rows)
+
+    def test_dispositions_require_every_referenced_passing_result(self):
+        references = {reference for _, required in replay.DIAGNOSTIC_REQUIREMENTS.values() for reference in required}
+        for reference in sorted(references):
+            parts = reference.split("|")
+            family, group, name = parts[:3]
+            result = self.diagnostic_results()
+            if family == "certora":
+                result["certora"][group].remove(name)
+            elif family == "model":
+                result["model"][group] = [row for row in result["model"][group] if row["rule"] != name]
+            elif family == "halmos":
+                result["evm"]["halmos"][group].remove(name)
+            else:
+                result["evm"]["foundryInventories"][group][name].remove(parts[3])
+            with self.subTest(reference=reference), self.assertRaises(RuntimeError):
+                replay.check_diagnostic_dispositions(result)
+        result = self.diagnostic_results()
+        selected = next(row for row in result["model"]["claims"] if row["rule"] == "claimBatchOptOutKeepsCredit")
+        selected["negated"] = "unknown"
+        with self.assertRaises(RuntimeError):
+            replay.check_diagnostic_dispositions(result)
+        with self.assertRaises(RuntimeError):
+            replay.check_diagnostic_dispositions({"certora": result["certora"]})
+
+    def test_sweeps_require_the_full_original_finite_domain_in_each_named_test(self):
+        def log_for(masks):
+            suite = ".tooling/proof/CustodyFV.t.sol:CustodyFV"
+            return f"Ran {len(masks)} tests for {suite}\n" + "\n".join(
+                f"[PASS] {name} (gas: 100)\nLogs:\n  diagnostic sweep coverage: 0x{mask:064x}"
+                for name, mask in masks.items())
+        masks = replay.SWEEP_DOMAINS
+        log = log_for(masks)
+        self.assertEqual(replay.check_diagnostic_sweeps(log), {name: f"0x{mask:064x}" for name, mask in masks.items()})
+        for name, expected in masks.items():
+            for modified in (expected >> 1, expected ^ 2, 0):
+                with self.subTest(name=name, modified=modified), self.assertRaises(RuntimeError):
+                    replay.check_diagnostic_sweeps(log_for(masks | {name: modified}))
+            line = f"  diagnostic sweep coverage: 0x{expected:064x}"
+            for change in ("", line + "\n" + line, line.replace("0x", "0y")):
+                with self.subTest(name=name, change=change), self.assertRaises(RuntimeError):
+                    replay.check_diagnostic_sweeps(log.replace(line, change, 1))
+        result = self.diagnostic_results()
+        result["evm"]["diagnosticSweeps"] = {}
+        with self.assertRaises(RuntimeError):
+            replay.check_diagnostic_dispositions(result)
 
     def test_rejects_missing_duplicate_or_partial_packed_case_counts(self):
         count = "  packed canonical vectors: 1024\n"

@@ -455,10 +455,16 @@ contract CustodyFV is Test {
 
     function test_sweep_optOutRejectsSingleAndSkipsDuplicateBatch() public {
         uint256 id = vm.snapshotState();
+        uint256 covered;
         for (uint256 i = 1; i <= 256; i++) {
             check_optOutRejectsSingleAndSkipsDuplicateBatch(i);
             assert(vm.revertToState(id));
+            uint256 bit = uint256(1) << (i - 1);
+            assert(bit != 0 && (covered & bit) == 0);
+            covered |= bit;
         }
+        assert(covered == type(uint256).max);
+        emit log_named_bytes32("diagnostic sweep coverage", bytes32(covered));
     }
 
     function edge_duplicateBatchPaysOnlyOnce(bool b) public {
@@ -467,10 +473,16 @@ contract CustodyFV is Test {
 
     function test_sweep_duplicateBatchPaysOnlyOnce() public {
         uint256 id = vm.snapshotState();
+        uint256 covered;
         for (uint256 i = 1; i <= 256; i++) {
             check_duplicateBatchPaysOnlyOnce(i);
             assert(vm.revertToState(id));
+            uint256 bit = uint256(1) << (i - 1);
+            assert(bit != 0 && (covered & bit) == 0);
+            covered |= bit;
         }
+        assert(covered == type(uint256).max);
+        emit log_named_bytes32("diagnostic sweep coverage", bytes32(covered));
     }
 
     function edge_basketTokenFundingAndPayout(bool b) public {
@@ -479,10 +491,16 @@ contract CustodyFV is Test {
 
     function test_sweep_basketTokenFundingAndPayout() public {
         uint256 id = vm.snapshotState();
+        uint256 covered;
         for (uint256 i = 1; i <= 256; i++) {
             check_basketTokenFundingAndPayout(i);
             assert(vm.revertToState(id));
+            uint256 bit = uint256(1) << (i - 1);
+            assert(bit != 0 && (covered & bit) == 0);
+            covered |= bit;
         }
+        assert(covered == type(uint256).max);
+        emit log_named_bytes32("diagnostic sweep coverage", bytes32(covered));
     }
 
     function edge_primaryFeeWalletSplit(bool b) public {
@@ -491,10 +509,16 @@ contract CustodyFV is Test {
 
     function test_sweep_primaryFeeWalletSplit() public {
         uint256 id = vm.snapshotState();
+        uint256 covered;
         for (uint256 i = 2; i <= 256; i++) {
             check_primaryFeeWalletSplit(i);
             assert(vm.revertToState(id));
+            uint256 bit = uint256(1) << (i - 1);
+            assert(bit != 0 && (covered & bit) == 0);
+            covered |= bit;
         }
+        assert(covered == type(uint256).max - 1);
+        emit log_named_bytes32("diagnostic sweep coverage", bytes32(covered));
     }
 
     function edge_primaryFeeTreasuryFallback(bool b) public {
@@ -503,10 +527,16 @@ contract CustodyFV is Test {
 
     function test_sweep_primaryFeeTreasuryFallback() public {
         uint256 id = vm.snapshotState();
+        uint256 covered;
         for (uint256 i = 2; i <= 256; i++) {
             check_primaryFeeTreasuryFallback(i);
             assert(vm.revertToState(id));
+            uint256 bit = uint256(1) << (i - 1);
+            assert(bit != 0 && (covered & bit) == 0);
+            covered |= bit;
         }
+        assert(covered == type(uint256).max - 1);
+        emit log_named_bytes32("diagnostic sweep coverage", bytes32(covered));
     }
 
     function edge_v4FeeReceiptWalletSplit(bool b) public {
@@ -515,10 +545,16 @@ contract CustodyFV is Test {
 
     function test_sweep_v4FeeReceiptWalletSplit() public {
         uint256 id = vm.snapshotState();
+        uint256 covered;
         for (uint256 i = 1; i <= 256; i++) {
             check_v4FeeReceiptWalletSplit(i);
             assert(vm.revertToState(id));
+            uint256 bit = uint256(1) << (i - 1);
+            assert(bit != 0 && (covered & bit) == 0);
+            covered |= bit;
         }
+        assert(covered == type(uint256).max);
+        emit log_named_bytes32("diagnostic sweep coverage", bytes32(covered));
     }
 
     function edge_v4FeeReceiptTreasuryFallback(bool b) public {
@@ -527,9 +563,15 @@ contract CustodyFV is Test {
 
     function test_sweep_v4FeeReceiptTreasuryFallback() public {
         uint256 id = vm.snapshotState();
+        uint256 covered;
         for (uint256 i = 1; i <= 256; i++) {
             check_v4FeeReceiptTreasuryFallback(i);
             assert(vm.revertToState(id));
+            uint256 bit = uint256(1) << (i - 1);
+            assert(bit != 0 && (covered & bit) == 0);
+            covered |= bit;
         }
+        assert(covered == type(uint256).max);
+        emit log_named_bytes32("diagnostic sweep coverage", bytes32(covered));
     }
 }
