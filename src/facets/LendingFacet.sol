@@ -13,8 +13,9 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 import {LibBasket} from "../libraries/LibBasket.sol";
-import {LibGlobalRewards} from "../libraries/LibGlobalRewards.sol";
+import {LibBasketCreditRevenue} from "../libraries/LibBasketCreditRevenue.sol";
 import {LibCustody} from "../libraries/LibCustody.sol";
+import {LibDiamond} from "../libraries/LibDiamond.sol";
 import {LibLending} from "../libraries/LibLending.sol";
 import {LibLoanOrigination} from "../libraries/LibLoanOrigination.sol";
 import {LibLoanSettlement} from "../libraries/LibLoanSettlement.sol";
@@ -34,6 +35,19 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         uint256 loanId;
         uint256 basketId;
         bytes32 custodyAccount;
+    }
+
+    function setBasketCreditFeeAllocation(uint16 basketHolderShareBps, uint16 staticsStakerShareBps) external {
+        LibDiamond.enforceIsContractOwner();
+        LibBasketCreditRevenue.setAllocation(basketHolderShareBps, staticsStakerShareBps);
+    }
+
+    function basketCreditFeeAllocation()
+        external
+        view
+        returns (uint16 basketHolderShareBps, uint16 staticsStakerShareBps)
+    {
+        return LibBasketCreditRevenue.allocation();
     }
 
     function borrow(uint256 basketId, uint256 sharesIn, address receiver)
@@ -114,7 +128,9 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
             (, callerReceived) =
                 LibCustody.pushReserved(context.custodyAccount, asset, msg.sender, callerAmount, callerAmount);
         }
-        LibGlobalRewards.accrueNonSwapFee(context.custodyAccount, asset, protocolAmount);
+        LibBasketCreditRevenue.accrue(
+            context.loanId, context.basketId, asset, BasketCreditFeeKind.Recovery, protocolAmount
+        );
         emit RecoveryPenaltyDistributed(context.loanId, asset, callerAmount, callerReceived, protocolAmount);
     }
 

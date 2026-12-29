@@ -836,7 +836,7 @@ library StaticsSelectors {
     }
 
     function lending() internal pure returns (bytes4[] memory selectors) {
-        selectors = new bytes4[](10);
+        selectors = new bytes4[](12);
         selectors[0] = IStaticsLending.borrow.selector;
         selectors[1] = IStaticsLending.repay.selector;
         selectors[2] = IStaticsLending.extend.selector;
@@ -847,6 +847,8 @@ library StaticsSelectors {
         selectors[7] = IStaticsLending.loan.selector;
         selectors[8] = IStaticsLending.outstandingPrincipal.selector;
         selectors[9] = IStaticsLending.recoveryGracePeriod.selector;
+        selectors[10] = IStaticsLending.setBasketCreditFeeAllocation.selector;
+        selectors[11] = IStaticsLending.basketCreditFeeAllocation.selector;
     }
 
     function borrowLiquidity() internal pure returns (bytes4[] memory selectors) {
