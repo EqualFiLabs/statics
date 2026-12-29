@@ -140,8 +140,8 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
 
     function _revenueBook(Fixture memory f, address asset) private view returns (Revenue memory book) {
         book.holders = holderRewards.basketHolderRewardReserve(f.basketId, asset);
-        book.stakers = globalRewards.fundedGlobalRewards(asset);
         book.treasury = globalRewards.treasuryAccrued(asset);
+        book.stakers = globalRewards.fundedGlobalRewards(asset) - book.treasury;
         book.fees = custody.reservedByAccount(custody.feeCustodyAccount(), asset);
     }
 
