@@ -4,8 +4,14 @@ import json
 import os
 import sys
 from pathlib import Path
-from phase_two_runtime import BASKET, GENERAL, KEY, LAUNCH, MAX, POOL, Q96, ZERO, Rehearsal, abi, command, data, decoded, event_words, keccak, selector, validate_reward_funding
-from execution_evidence import require, save
+from phase_two_runtime import (
+    BASKET, GENERAL, KEY, LAUNCH, LP_LEG, MAX, POOL, Q96, Rehearsal, STAKE_POSITION, ZERO, abi, command,
+    data, decoded, event_words, keccak, selector, validate_reward_funding,
+)
+from execution_evidence import isolated, require, save
+import composed_lifecycle
+import configuration_lifecycle
+import position_lifecycle
 from phase_two_pin import FACET_COUNT, SELECTOR_COUNT
 
 PREPARE = "prepareBasketToken(" + BASKET + "," + LAUNCH + ",uint256[],uint256,uint256)"
@@ -21,10 +27,14 @@ RUN = "run(" + KEY + ",uint256,int256,bool,uint160)"
 BASKET_PENDING_DISTRIBUTION = "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256,uint256))"
 MARKET = "(address,address,uint24,int24,uint160,uint256,uint256,bool)"
 CONVERSION_REQUEST = "(uint256,uint256,uint256[],bool,(address[]," + KEY + "[],bytes[])[])"
-QUOTE = "quotePool(" + GENERAL + ")(((address,address,uint24,int24,address),bytes32,uint160,uint256,uint256,uint256,bytes32))"
 
 # The runner cannot silently complete after deleting or skipping a scenario.
+LIFECYCLE = (
+    "lifecycle-pool-creation-fee", *composed_lifecycle.OPEN, *position_lifecycle.HANDOVER,
+    *configuration_lifecycle.CONTROLS, *composed_lifecycle.SETTLE, *configuration_lifecycle.CONFIGURE,
+)
 MANDATORY = {
+    *LIFECYCLE,
     "legacy-stake", "legacy-managed-ingress", "upgrade-late-rollback", "upgrade-cut",
     "general-cross-version-create", "general-zero-fee", "general-hook-attacker", "general-create", "general-second-create", "general-rebind",
     "general-liquidity", "general-swap-in", "general-swap-out", "general-second-liquidity", "general-second-swap",
@@ -71,6 +81,42 @@ MANDATORY = {
 }
 
 
+def check_lifecycle(cases, anchor):
+    """Check qualified receipt order against the post-upgrade wallet checkpoint."""
+    setup = cases["pol-zero-activation-fee"]
+    require(setup["status"] == "0x1" and setup["blockHash"] == anchor["hash"]
+            and setup["blockNumber"] == anchor["number"], "post-upgrade checkpoint drift")
+    height = int(anchor["number"], 16)
+    require(int(cases["upgrade-cut"]["blockNumber"], 16) < height, "lifecycle checkpoint precedes cut")
+    for name in LIFECYCLE:
+        row = cases.get(name)
+        require(row and row["status"] == "0x1" and int(row["blockNumber"], 16) > height,
+                "missing or out-of-order successful post-upgrade lifecycle receipt: " + name)
+        height = int(row["blockNumber"], 16)
+
+
+def retained_lifecycle(run):
+    """Use the same PositionNFT and pool across trading, transfer, controls and settlement."""
+    require("upgrade-cut" in run.required and run.required["upgrade-cut"]["status"] == "0x1",
+            "retained lifecycle requires the mined upgrade")
+    prior = set(run.required)
+
+    def transfer_and_exercise_controls(active, position_id, pool_id, key):
+        position_lifecycle.handover(active, position_id, pool_id, key)
+        configuration_lifecycle.controls(active, pool_id)
+
+    with isolated(run) as start:
+        # Zero fees restrict creation to the Safe. Exercise the paid public creator path.
+        run.govern("lifecycle-pool-creation-fee", "setPoolCreationFee(uint256)", 1)
+        composed_lifecycle.exercise(run, transfer_and_exercise_controls)
+        configuration_lifecycle.configure(run)
+        observed = tuple(name for name in run.required if name not in prior)
+        require(observed == LIFECYCLE, "incomplete or out-of-order lifecycle evidence")
+        for name in observed:
+            require(run.required[name]["status"] == "0x1", "unsuccessful lifecycle case: " + name)
+    return start
+
+
 class PhaseTwo(Rehearsal):
     def approve(self, token, spender, sender=None, amount=MAX):
         self.send(None, token, data("approve(address,uint256)", spender, amount), sender=sender)
@@ -108,9 +154,7 @@ class PhaseTwo(Rehearsal):
         self.send("legacy-managed-ingress", self.diamond, data(
             "provideLiquidity(uint256,(bytes32,int24,int24,uint128,uint256,uint256,uint256))",
             self.legacy_position, (self.legacy_pool, lower, upper, 10**8, 10**17, 10**22, self.deadline())), value=10**17)
-        self.old_leg = self.scalar(self.diamond,
-            "lpLeg(uint256,bytes32)((address,uint256,int24,int24,uint128,uint256[5],uint256[5],uint256[5]))",
-            self.legacy_position, self.legacy_pool)
+        self.old_leg = self.scalar(self.diamond, LP_LEG, self.legacy_position, self.legacy_pool)
 
     def reward_source_state(self, hook, currency):
         return dict(
@@ -202,9 +246,7 @@ class PhaseTwo(Rehearsal):
         require(self.scalar(self.diamond, "owner()(address)").lower() == self.owner.lower(), "owner changed")
         require(self.scalar(self.diamond, "liquidityManager()(address,bool)").lower() == self.candidate["manager"].lower(),
                 "replacement manager disconnected")
-        require(self.scalar(self.diamond,
-            "lpLeg(uint256,bytes32)((address,uint256,int24,int24,uint128,uint256[5],uint256[5],uint256[5]))",
-            self.legacy_position, self.legacy_pool) == self.old_leg, "legacy LP manager/state changed")
+        require(self.scalar(self.diamond, LP_LEG, self.legacy_position, self.legacy_pool) == self.old_leg, "legacy LP manager/state changed")
         for signature in ("morpho()", "weth()"):
             require(self.scalar(self.diamond, "facetAddress(bytes4)(address)", selector(signature)) == ZERO,
                     "deferred module activated")
@@ -636,7 +678,7 @@ class PhaseTwo(Rehearsal):
             "provideLiquidity(uint256,(bytes32,int24,int24,uint128,uint256,uint256,uint256))",
             position, (pool, -887220, 887220, 10**10, 10**18, 10**18, self.deadline())))
         leg = self.scalar(self.diamond,
-            "lpLeg(uint256,bytes32)((address,uint256,int24,int24,uint128,uint256[5],uint256[5],uint256[5]))", position, pool)
+            LP_LEG, position, pool)
         require(leg[0].lower() == self.candidate["manager"].lower(), "new restricted LP uses old manager")
         self.send("basket-managed-exit", self.diamond,
                   data("exitLiquidity(uint256,bytes32,uint256,uint256,uint256)", position, pool, 0, 0, self.deadline()))
@@ -671,7 +713,7 @@ class PhaseTwo(Rehearsal):
         for asset in self.assets:
             require(int(self.scalar(self.diamond, "globalReservedByToken(address)(uint256)", asset))
                     <= int(self.scalar(asset, "balanceOf(address)(uint256)", self.diamond)), "custody shortfall")
-        require(int(self.scalar(self.diamond, "stakePosition(uint256)((uint256,uint16,uint256,uint256))", self.legacy_position)[0])
+        require(int(self.scalar(self.diamond, STAKE_POSITION, self.legacy_position)[0])
                 == 10**18, "legacy principal changed")
 
     def funding_state(self):
@@ -1183,6 +1225,7 @@ if __name__ == "__main__":
     run = PhaseTwo()
     run.legacy()
     run.upgrade()
+    lifecycle_start = retained_lifecycle(run)
     sys.path.insert(0, str(run.repo / "scripts/basket-conversion"))
     from wallet_cases.suite import run_cases
     from wallet_evidence import check_wallet_cases
@@ -1190,6 +1233,8 @@ if __name__ == "__main__":
     run_matrix(run, Path(os.environ["STATICS_REHEARSAL_RELEASE_DIR"]))
     run_cases(run, run.root / "wallet-cases")
     run.wallet_evidence = check_wallet_cases(run.root, run.candidate, run.fixture)
+    require(run.wallet_evidence["postUpgradeBlock"] == lifecycle_start,
+            "wallet and retained lifecycle started at different blocks")
     run.general()
     run.prepared_basket()
     run.distributors()

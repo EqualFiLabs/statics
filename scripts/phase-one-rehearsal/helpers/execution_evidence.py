@@ -3,6 +3,7 @@
 Artifacts are observations of a disposable fork, not cryptographic execution proofs.
 Never infer execution from shell source, process exit status, or selector routes.
 """
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import time
@@ -26,6 +27,23 @@ def local_rpc(url, method, params):
         response = json.load(stream)
     require("error" not in response and "result" in response, "local RPC failed: " + method)
     return response["result"]
+
+
+def block(run):
+    header = run.rpc("eth_getBlockByNumber", ["latest", False])
+    return {key: header[key] for key in ("number", "hash")}
+
+
+@contextmanager
+def isolated(run):
+    """Retain mined evidence, but restore the exact parent header even on failure."""
+    baseline = block(run)
+    snapshot = run.rpc("evm_snapshot", [])
+    try:
+        yield baseline
+    finally:
+        if run.rpc("evm_revert", [snapshot]) is not True or block(run) != baseline:
+            raise RuntimeError("Rehearsal case failed to restore the Phase Two fork snapshot")
 
 
 def save(path, value):
