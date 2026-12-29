@@ -10,6 +10,8 @@ import execution as e
 from eth_abi import decode, encode
 from eth_utils import keccak
 
+from .local import ViewRecorder, mined_evidence
+
 U = 10**18
 DAY = 86400
 RAY = 10**27
@@ -71,7 +73,7 @@ class WalletModel:
         return e.rpc(self.url, m, list(params))
 
     def call(self, t, sig, *args):
-        return self.rpc("eth_call", {"to": t, "data": cd(sig, *args)}, "latest")
+        return self.views.call(t, cd(sig, *args))
 
     def num(self, t, sig, *args):
         return int(self.call(t, sig, *args), 16)
@@ -81,24 +83,22 @@ class WalletModel:
         out = {}
         for start in range(0, len(rows), 125):
             group = rows[start : start + 125]
-            a = self.http.post(
+            params, block = self.views.prepare(call for _, call in group)
+            responses = self.http.post(
                 self.url,
                 json=[
-                    {
-                        "id": i,
-                        "jsonrpc": "2.0",
-                        "method": "eth_call",
-                        "params": [{"to": t, "data": v}, "latest"],
-                    }
-                    for i, (_, (t, v)) in enumerate(group)
+                    {"id": i, "jsonrpc": "2.0", "method": "eth_call", "params": request}
+                    for i, request in enumerate(params)
                 ],
                 timeout=120,
             ).json()
-            assert len(a) == len(group)
-            for r in a:
-                k = group[r["id"]][0]
-                assert "result" in r and r["result"] != "0x", (k, r.get("error"))
-                out[k] = words(r["result"])
+            assert len(responses) == len(group)
+            by_id = {response["id"]: response for response in responses}
+            for i, (key, _) in enumerate(group):
+                response = by_id[i]
+                assert "result" in response and response["result"] != "0x", (key, response.get("error"))
+                self.views.record(params[i], block, response["result"])
+                out[key] = words(response["result"])
         assert len(out) == len(rows)
         return out
 
@@ -124,6 +124,7 @@ class WalletModel:
         self.pool_id = keccak(encode([B], [self.pool_key]))
         assert "0x" + self.pool_id.hex() == self.fixture["gaugePool"]
         self.market_router = self.fixture["marketRouter"].lower()
+        self.views = ViewRecorder(self.output, self.core, lambda method, params: self.rpc(method, *params))
         self.initialize()
 
     def snapshot(self):
@@ -359,18 +360,19 @@ class WalletModel:
         tx = {"from": u, "to": t, "data": data, "gas": hex(e.CAP)}
         h = self.rpc("eth_sendTransaction", tx)
         r = wait_local(self.url, h)
-        self.stamp = int(self.rpc("eth_getBlockByNumber", r["blockNumber"], False)["timestamp"], 16)
+        block = self.rpc("eth_getBlockByNumber", r["blockNumber"], False)
+        self.stamp = int(block["timestamp"], 16)
+        mined = mined_evidence(lambda method, params: self.rpc(method, *params), h, tx, r, block)
         assert target == self.stamp
         assert r["from"].lower() == u and r["to"].lower() == t.lower() and (r["transactionHash"] == h)
         self.seq += 1
         ok = int(r["status"], 16)
         reason = ""
-        trace = None
+        trace = mined["trace"]
         if not ok or err:
-            trace = self.rpc("debug_traceTransaction", h, {"tracer": "callTracer"})
             reason = trace.get("output", "")[:10]
             if not (err and not ok and reason == selector(err)):
-                failure = {"kind": op, "tx": tx, "receipt": r, "trace": trace, "expected": err}
+                failure = {"kind": op, **mined, "expected": err}
                 (self.output / "failure.json").write_text(json.dumps(failure, indent=2) + "\n")
                 raise AssertionError((self.seq, op, err, reason, trace.get("output", "")[:200], ok))
             assert not r["logs"]
@@ -406,18 +408,15 @@ class WalletModel:
             "sequence": self.seq,
             "kind": op,
             "when": self.stamp,
-            "tx": tx,
-            "receipt": r,
+            **mined,
             "expected": err,
             "actual": reason,
             "before": digest(prev),
             "after": digest(self.state),
             "openLoans": len(self.loans),
         }
-        if trace is not None:
-            item["trace"] = trace
         (self.output / f"{self.seq:05}.json").write_text(json.dumps(item, separators=(",", ":")))
-        return r
+        return trace
 
     def zap(self, u, buy, size, at=None):
         operation = "buy" if buy else "sell"

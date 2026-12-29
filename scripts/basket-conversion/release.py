@@ -44,6 +44,8 @@ def check_bindings(frozen, values, expected):
 
 
 def check_execution(directory, commit, evidence, pin, deep=False):
+    import execution
+
     report = json.loads((directory/"manifest.json").read_text())
     if report["commit"] != commit or report["fork"] != pin or report["kind"] != "local-anvil-receipts":
         raise ValueError("conversion evidence candidate or fork mismatch")
@@ -86,8 +88,7 @@ def check_execution(directory, commit, evidence, pin, deep=False):
         if (int(receipt["status"],16) != 1 or tx["hash"] != receipt["transactionHash"]
                 or item["gasUsed"] != int(receipt["gasUsed"],16) or item["gasUsed"] >= 2**24*9//10):
             raise ValueError("invalid qualified conversion receipt")
-        if item["calls"][0]["input"] != tx["input"] or item["calls"][0]["to"].lower() != tx["to"].lower():
-            raise ValueError("conversion trace is not bound to its transaction")
+        execution.check_trace_binding(item.get("trace"), tx, receipt)
     for filename in sorted(fixtures):
         fixture = json.loads((directory/filename).read_text())
         if fixture["commit"] != commit:
@@ -127,6 +128,8 @@ def check_contract_bindings(fixture, evidence):
 
 
 def check_wallet_roundtrips(directory, commit, evidence, pin):
+    import execution
+
     report = json.loads((directory/"manifest.json").read_text())
     if (report["commit"] != commit or report["fork"] != pin or not report["walletRoundTrips"]
             or report["routeHops"] != 4 or report["kind"] != "local-anvil-receipts"):
@@ -144,9 +147,6 @@ def check_wallet_roundtrips(directory, commit, evidence, pin):
                       for direction in ("buy", "sell", "claim")}
     if set(cases) != expected_cases or len(cases) != len(report["results"]):
         raise ValueError("wallet round-trip evidence matrix is incomplete or duplicated")
-    execution_spec = importlib.util.spec_from_file_location("wallet_execution", ROOT/"scripts/basket-conversion/execution.py")
-    execution = importlib.util.module_from_spec(execution_spec)
-    execution_spec.loader.exec_module(execution)
     for profile in ("fresh", "established"):
         fixture_file = f"16-buy-4hop-{profile}-fixture.json"
         if fixture_file not in report["evidenceSha256"]:
@@ -173,10 +173,10 @@ def check_wallet_roundtrips(directory, commit, evidence, pin):
                     raise ValueError("wallet round-trip summary differs from receipt evidence")
                 if (tx["to"].lower() != target.lower() or tx["from"].lower() != fixture["buyer"].lower()
                         or tx["input"] != payload or tx["blockHash"] != receipt["blockHash"]
-                        or item["calls"][0]["input"] != payload or item["calls"][0]["to"].lower() != target.lower()
                         or receipt["status"] != "0x1" or tx["hash"] != receipt["transactionHash"]
                         or item["gasUsed"] != int(receipt["gasUsed"], 16) or item["gasUsed"] >= execution.CAP):
                     raise ValueError("wallet round-trip receipt target, state or gas mismatch")
+                execution.check_trace_binding(item.get("trace"), tx, receipt)
                 if direction != "claim":
                     shares = fixture["roundTripSellShares"] if direction == "sell" else fixture["shares"]
                     execution.qualify(item["before"], item["after"], {**fixture, "mode": direction, "shares": shares},
@@ -257,7 +257,8 @@ def qualify(destination, commit, rehearsal):
     report.update(forkBlock=fork_block, forkBlockHash=fork_hash, postUpgradeBlock=post_cut)
     strategies = (output / "strategy.json").read_bytes()
     strategy_report = json.loads(strategies)
-    if (strategy_report["commit"] != commit or strategy_report["fork"] != pin
+    if (strategy_report.get("kind") != execution.fork.STRATEGY_EVIDENCE_KIND
+            or strategy_report["commit"] != commit or strategy_report["fork"] != pin
             or strategy_report["postUpgradeBlock"] != post_cut
             or strategy_report["candidateSha256"] != base.sha(candidate_bytes)):
         raise ValueError("conversion strategy evidence candidate or fork mismatch")

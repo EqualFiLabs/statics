@@ -5,7 +5,7 @@ import subprocess
 
 import execution as conversion
 
-from .local import impersonated
+from .local import ViewRecorder, impersonated, mined_evidence
 
 E18 = 10**18
 E6 = 10**6
@@ -13,7 +13,7 @@ ZERO = "0x" + "00" * 20
 FUNDER = "0x" + "00" * 18 + "ae01"
 SUBMITTER = "0x" + "00" * 18 + "ae02"
 
-rpc, read, read_words = conversion.rpc, conversion.read, conversion.read_words
+rpc = conversion.rpc
 calldata = conversion.calldata
 
 LAUNCH = "createBasket((string,string,address[],uint256[],(uint256,uint256)[],(uint256,uint256)[],uint16,uint16,uint16,uint16,uint16,uint40),(uint24,int24,uint160,uint256,bool)[],uint256[],uint256)"
@@ -49,8 +49,12 @@ class Rehearsal:
     def __init__(self, run, output, quote):
         self.local, self.output = run.url, output
         self.core, self.wallet, self.quote = run.diamond.lower(), run.alice.lower(), quote.lower()
+        self.views = ViewRecorder(output, self.core, self.rpc)
         self.creator = run.owner.lower() if self.at(self.core, "creationFee()") == 0 else self.wallet
         self.receipts = []
+
+    def rpc(self, method, params):
+        return rpc(self.local, method, params)
 
     def send(self, name, sender, target, data, *, expected_error=None, value=0):
         tx = {"from": sender, "data": data, "gas": hex(conversion.CAP), "value": hex(value)}
@@ -60,12 +64,13 @@ class Rehearsal:
         rpc(self.local, "evm_setNextBlockTimestamp", [next_block])
         tx_hash = rpc(self.local, "eth_sendTransaction", [tx])
         receipt = conversion.wait_receipt(self.local, tx_hash)
-        trace = rpc(self.local, "debug_traceTransaction", [tx_hash, {"tracer": "callTracer"}])
-        result = {"name": name, "receipt": receipt, "trace": trace}
+        mined = mined_evidence(self.rpc, tx_hash, tx, receipt)
+        trace = mined["trace"]
+        result = {"name": name, **mined}
         (self.output / f"{len(self.receipts) + 1:02}-{name}.json").write_text(
             json.dumps(result, indent=2) + "\n"
         )
-        tx_actual = rpc(self.local, "eth_getTransactionByHash", [tx_hash])
+        tx_actual = mined["transaction"]
         assert tx_actual["from"].lower() == sender.lower() and tx_actual["input"] == data, name
         if target:
             assert receipt["to"].lower() == target.lower(), name
@@ -90,7 +95,10 @@ class Rehearsal:
         return self.send(name, sender, target, calldata(signature, *args), **expectations)
 
     def at(self, target, signature, *args):
-        return read(self.local, target, signature, *args)
+        return int(self.views.call(target, calldata(signature, *args)), 16)
+
+    def read_words(self, target, signature, *args):
+        return self.views.read_words(target, calldata(signature, *args))
 
     def balance(self, asset, account):
         return self.at(asset, "balanceOf(address)", account)
@@ -156,7 +164,7 @@ class Rehearsal:
         assert self.at(self.ledger, "protocol()") == int(self.core, 16)
         assert self.at(self.ledger, "poolManager()") == int(conversion.PM, 16)
 
-        quote_mint = read_words(self.local, self.core, "quoteMint(uint256,uint256)", self.id, E18)
+        quote_mint = self.read_words(self.core, "quoteMint(uint256,uint256)", self.id, E18)
         assert quote_mint == [32, 2, E18, E6]
         self.typed(
             "mint-backing-constituent", self.wallet, self.probe, "mint(address,uint256)", self.wallet, E18
@@ -182,11 +190,11 @@ class Rehearsal:
             self.wallet,
             f"[{E18},{E6}]",
         )
-        pending = read_words(self.local, self.ledger, "walletEligibility(address)", self.wallet)
+        pending = self.read_words(self.ledger, "walletEligibility(address)", self.wallet)
         assert pending[0:2] == [0, E18]
         rpc(self.local, "evm_setNextBlockTimestamp", [pending[3]])
         rpc(self.local, "evm_mine", [])
-        assert read_words(self.local, self.ledger, "walletEligibility(address)", self.wallet)[:2] == [
+        assert self.read_words(self.ledger, "walletEligibility(address)", self.wallet)[:2] == [
             E18,
             0,
         ]
@@ -207,7 +215,7 @@ class Rehearsal:
                 "earned": self.at(
                     self.core, "basketHolderEarned(uint256,address,address)", self.id, self.wallet, asset
                 ),
-                "index": read_words(self.local, self.ledger, "rewardIndexState(address)", asset),
+                "index": self.read_words(self.ledger, "rewardIndexState(address)", asset),
                 "dust": self.at(self.ledger, "treasuryDust(address)", asset),
             }
 
@@ -216,7 +224,7 @@ class Rehearsal:
             "usdg": asset_book(self.quote),
             "shares": self.balance(self.token, self.wallet),
             "basketSupply": self.at(self.token, "totalSupply()"),
-            "eligibility": read_words(self.local, self.ledger, "walletEligibility(address)", self.wallet),
+            "eligibility": self.read_words(self.ledger, "walletEligibility(address)", self.wallet),
         }
 
     def callback(self, name, sender, target):
@@ -381,7 +389,7 @@ def run(run, output, bytecode):
     assert upstream_quote != "0x"
 
     replay = Rehearsal(run, output, USDG)
-    funding = fund_quote(run, replay.wallet, 10 * E6)
+    funding = fund_quote(run, replay.wallet, 10 * E6, capture_evidence=True)
     (output / "funding.json").write_text(json.dumps(funding, indent=2) + "\n")
     with impersonated(run, (replay.creator, replay.wallet, FUNDER, SUBMITTER)):
         replay.init(bytecode)

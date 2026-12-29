@@ -645,11 +645,18 @@ def freeze(destination, qualification):
     )
     rehearsal = check_rehearsal(destination, commit)
     extra_evidence = qualification(destination, commit, rehearsal)
+    from selector_evidence import report
+    original = json.loads((ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
+    coverage = report(destination, rehearsal, extra_evidence, original)
+    save(destination / "selector-coverage.json", coverage)
+    rehearsal["selectorCoverage"] = dict(sha256=sha(canonical(coverage)), counts=coverage["counts"],
+                                          cutTransactionHash=coverage["cutTransactionHash"])
+    print("Diamond selector coverage", json.dumps(coverage["counts"], sort_keys=True), flush=True)
     if (any(not row[3:].startswith(".solidity-auditor/") for row in
             subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, text=True).splitlines())
             or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip() != commit):
         raise ValueError("candidate changed during release build")
-    manifest = {"format": 2, "compilerBinarySha256": sha(compiler.read_bytes()), "independentReproduction": True,
+    manifest = {"format": 3, "compilerBinarySha256": sha(compiler.read_bytes()), "independentReproduction": True,
                 "commit": commit, "rehearsal": rehearsal,
                 "foundry": subprocess.check_output(["forge", "--version"], text=True).strip(),
                 "dependencies": subprocess.check_output(["git", "submodule", "status", "--recursive"], cwd=ROOT, text=True).splitlines(),

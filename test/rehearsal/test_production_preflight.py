@@ -452,30 +452,48 @@ class ProductionPreflightInputTest(unittest.TestCase):
                                                           ("walk-11480", 806, 85), ("walk-27738", 806, 85))})
         evidence = dict(chainId=4663, checkedSha256=p.digest(simulated), sourceCommit="candidate",
                         walletCases=wallets, forkBlock=block, forkBlockHash=block_hash)
-        release = dict(format=2, commit="candidate", rehearsal=evidence,
+        rows = {key: dict(facet=role, mutability="view", origin="new", evidence={})
+                for key, role in (selectors | conversion).items()}
+        coverage = dict(forkBlock=block, forkBlockHash=block_hash, diamond=original["diamond"].lower(),
+                        cutTransactionHash="0x" + "4" * 64, sourceCommit="candidate", selectors=rows,
+                        postUpgradeBlock=wallets["postUpgradeBlock"], counts=p.selector_totals(rows))
+        evidence["selectorCoverage"] = dict(sha256=p.digest(coverage), counts=coverage["counts"],
+                                            cutTransactionHash=coverage["cutTransactionHash"])
+        release = dict(format=3, commit="candidate", rehearsal=evidence,
                        conversion=dict(forkBlock=block, forkBlockHash=block_hash,
                                        postUpgradeBlock=wallets["postUpgradeBlock"]),
                        contracts={name: {} for name in p.ROLES.values()})
         release["releaseId"] = p.digest(release)
-        self.assertEqual(p.validate_release_manifest(release, simulated), selectors | conversion)
+        self.assertEqual(p.validate_release_manifest(release, simulated, coverage), selectors | conversion)
+        with self.assertRaisesRegex(ValueError, "coverage digest"):
+            p.validate_release_manifest(release, simulated, {})
+        for field, value in [("counts", {}), ("selectors", {}), ("postUpgradeBlock", {}),
+                             ("sourceCommit", "other"), ("cutTransactionHash", "0x" + "5" * 64)]:
+            drift = coverage | {field: value}
+            changed = json.loads(json.dumps(release))
+            changed["rehearsal"]["selectorCoverage"]["sha256"] = p.digest(drift)
+            del changed["releaseId"]
+            changed["releaseId"] = p.digest(changed)
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "selector coverage"):
+                p.validate_release_manifest(changed, simulated, drift)
         no_wallets = json.loads(json.dumps(release))
         del no_wallets["rehearsal"]["walletCases"]
         del no_wallets["releaseId"]
         no_wallets["releaseId"] = p.digest(no_wallets)
         with self.assertRaises(ValueError):
-            p.validate_release_manifest(no_wallets, simulated)
+            p.validate_release_manifest(no_wallets, simulated, coverage)
 
         missing = {key: value for key, value in release.items() if key != "releaseId"}
         missing["contracts"] = {}
         missing["releaseId"] = p.digest(missing)
         with self.assertRaisesRegex(ValueError, "qualified deployment"):
-            p.validate_release_manifest(missing, simulated)
+            p.validate_release_manifest(missing, simulated, coverage)
         changed = json.loads(json.dumps(release))
         changed["format"] = 1
         with self.assertRaisesRegex(ValueError, "manifest digest"):
-            p.validate_release_manifest(changed, simulated)
+            p.validate_release_manifest(changed, simulated, coverage)
         with self.assertRaisesRegex(ValueError, "inventory digest"):
-            p.validate_release_manifest(release, simulated | {"forkBlock": block + 1})
+            p.validate_release_manifest(release, simulated | {"forkBlock": block + 1}, coverage)
         for field, value in [("forkBlock", block + 1), ("forkBlockHash", "0x" + "a" * 64),
                              ("postUpgradeBlock", {})]:
             changed = json.loads(json.dumps(release))
@@ -483,7 +501,7 @@ class ProductionPreflightInputTest(unittest.TestCase):
             del changed["releaseId"]
             changed["releaseId"] = p.digest(changed)
             with self.subTest(field=field), self.assertRaises(ValueError):
-                p.validate_release_manifest(changed, simulated)
+                p.validate_release_manifest(changed, simulated, coverage)
 
         misrouted = json.loads(json.dumps(simulated))
         misrouted["contracts"]["facet-BasketConversionFacet"]["selectors"][0], misrouted["contracts"]["facet-0"]["selectors"][0] = (

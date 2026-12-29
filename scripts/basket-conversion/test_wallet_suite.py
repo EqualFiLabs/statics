@@ -1,10 +1,13 @@
-"""Check isolation and the local execution boundary for wallet cases."""
+"""Check fork isolation and wallet evidence capture offline."""
 
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, call
 
-from wallet_cases.local import impersonated
+from wallet_cases.local import ViewRecorder, impersonated, mined_evidence
+from wallet_cases.model import WalletModel
 from wallet_cases.suite import isolated, run_cases
 
 
@@ -61,3 +64,69 @@ class WalletIsolationTest(TestCase):
             call("anvil_impersonateAccount", ["second"]),
             call("anvil_stopImpersonatingAccount", ["first"]),
         ])
+
+
+class WalletCaptureTest(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "edges"
+        self.root.mkdir()
+        self.core = "0x" + "11" * 20
+        self.token = "0x" + "22" * 20
+        self.payload = "0x12345678"
+        self.header = {"number": "0x15", "hash": "0x" + "33" * 32, "timestamp": "0x100", "transactions": []}
+        self.result = "0x" + "00" * 31 + "01"
+
+    def rows(self):
+        return [json.loads(line) for line in (self.root / "observed-views.jsonl").read_text().splitlines()]
+
+    def test_first_diamond_read_is_pinned_and_repeated_reads_are_unlogged(self):
+        rpc = Mock(side_effect=[self.result, self.header, self.result, self.result])
+        views = ViewRecorder(self.root, self.core, rpc)
+        for target in (self.token, self.core, self.core):
+            self.assertEqual(views.call(target, self.payload), self.result)
+        self.assertEqual(rpc.call_args_list, [
+            call("eth_call", [{"to": self.token, "data": self.payload}, "latest"]),
+            call("eth_getBlockByNumber", ["latest", False]),
+            call("eth_call", [{"to": self.core, "data": self.payload}, self.header["number"]]),
+            call("eth_call", [{"to": self.core, "data": self.payload}, "latest"]),
+        ])
+        (row,) = self.rows()
+        self.assertEqual(row["blockHash"], self.header["hash"])
+        self.assertEqual(json.loads((self.root / row["blockFile"]).read_text()), self.header)
+
+    def test_model_batch_pins_first_read_for_each_diamond_selector(self):
+        rpc = Mock(return_value=self.header)
+        model = WalletModel.__new__(WalletModel)
+        model.url = "http://127.0.0.1:1"
+        model.views = ViewRecorder(self.root, self.core, rpc)
+        model.http = Mock()
+        payloads = (self.payload, self.payload + "00" * 32, "0x11111111", self.payload)
+        results = ["0x" + f"{i:064x}" for i in range(4)]
+        model.http.post.return_value.json.return_value = [
+            {"id": i, "result": results[i]} for i in reversed(range(4))
+        ]
+        targets = (self.core, self.core, self.core, self.token)
+        data = dict(enumerate(zip(targets, payloads)))
+        self.assertEqual(model.batch(data), {i: (i,) for i in range(4)})
+        rpc.assert_called_once_with("eth_getBlockByNumber", ["latest", False])
+        model.http.post.assert_called_once()
+        params = [request["params"] for request in model.http.post.call_args.kwargs["json"]]
+        self.assertEqual([tag for _, tag in params], [self.header["number"], "latest", self.header["number"], "latest"])
+        self.assertEqual([row["result"] for row in self.rows()], [results[0], results[2]])
+
+    def test_mined_evidence_keeps_raw_trace_and_uses_available_block(self):
+        tx_hash = "0x" + "44" * 32
+        transaction = {"hash": tx_hash, "to": self.core}
+        receipt = {"transactionHash": tx_hash, "blockNumber": self.header["number"], "status": "0x1"}
+        trace = {"type": "CALL", "calls": [{"type": "DELEGATECALL"}]}
+        rpc = Mock(side_effect=[transaction, trace])
+        request = {"to": self.core, "data": self.payload}
+        row = mined_evidence(rpc, tx_hash, request, receipt, block=self.header)
+        self.assertEqual(rpc.call_args_list, [
+            call("eth_getTransactionByHash", [tx_hash]),
+            call("debug_traceTransaction", [tx_hash, {"tracer": "callTracer"}]),
+        ])
+        self.assertIs(row["trace"], trace)
+        self.assertEqual(row["block"], self.header)

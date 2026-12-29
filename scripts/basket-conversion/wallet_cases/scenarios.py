@@ -244,12 +244,9 @@ class Scenarios(WalletModel):
                     ).hex()
                 )
             before = self.state
-            receipt = self.send(path + "-" + mode, y, self.fixture[path], payload, expect or None)
+            trace = self.send(path + "-" + mode, y, self.fixture[path], payload, expect or None)
             if expect:
                 if late:
-                    trace = self.rpc(
-                        "debug_traceTransaction", receipt["transactionHash"], {"tracer": "callTracer"}
-                    )
                     swaps = [
                         entry
                         for entry in e.trace_calls(trace)

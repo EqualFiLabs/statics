@@ -122,7 +122,7 @@ def validate_view(root, row):
     return row
 
 
-def validate_row(root, row, rollback=False):
+def validate_transaction(root, row):
     receipt, tx, trace, block = (read_inside(root, row[key + "File"])
                                 for key in ("receipt", "transaction", "trace", "block"))
     require(receipt["status"] in ("0x0", "0x1"), "missing receipt status")
@@ -134,7 +134,14 @@ def validate_row(root, row, rollback=False):
     require(tx["to"].lower() == receipt["to"].lower() == trace["to"].lower(), "outer target mismatch")
     require(tx["from"].lower() == receipt["from"].lower() == trace["from"].lower(), "outer sender mismatch")
     require(tx["input"].lower() == trace["input"].lower(), "outer calldata mismatch")
+    require(int(trace["value"], 16) == int(tx["value"], 16), "outer trace value mismatch")
+    require(int(trace["gasUsed"], 16) == int(receipt["gasUsed"], 16), "outer trace gas mismatch")
     require(bool(trace.get("error")) == (receipt["status"] == "0x0"), "outer trace status mismatch")
+    return receipt, trace
+
+
+def validate_row(root, row, rollback=False):
+    receipt, trace = validate_transaction(root, row)
     call, ancestors = at_path(trace, row["callPath"])
     require(call.get("type") in ("CALL", "STATICCALL"), "not an external call")
     require(call["to"].lower() == row["to"].lower() and call["from"].lower() == row["sender"].lower(),
