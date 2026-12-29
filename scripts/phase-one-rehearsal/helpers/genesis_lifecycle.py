@@ -100,13 +100,32 @@ def deploy(run, name, args=()):
     gas = transaction_limit(run.root, run.rpc)
     run.rpc("anvil_impersonateAccount", [run.executor])
     tx_hash = run.rpc("eth_sendTransaction", [{"from": run.executor, "data": "0x" + creation.hex(), "gas": hex(gas)}])
-    receipt, _, _ = capture(run.root, run.url, tx_hash, "phase-two")
+    # CREATE has no outer target. Keep the deployment journal independent of Diamond executions.
+    root = run.root / "genesis-deployments"
+    root.mkdir(exist_ok=True)
+    receipt, trace, rows = capture(root, run.url, tx_hash, "phase-two-genesis")
+    prefix = f'execution/{receipt["blockHash"]}-{tx_hash}'
+    tx = read_inside(root, prefix + "-transaction.json")
+    block = read_inside(root, prefix + "-block.json")
     address = receipt["contractAddress"]
-    require(receipt["status"] == "0x1" and address, "Genesis deployment did not mine successfully: " + name)
+    require(receipt["status"] == "0x1" and address and trace["type"] == "CREATE" and not trace.get("error"),
+            "Genesis deployment did not mine successfully: " + name)
+    require(receipt["transactionHash"] == tx["hash"] == tx_hash and tx_hash in block["transactions"]
+            and receipt["blockHash"] == tx["blockHash"] == block["hash"]
+            and receipt["blockNumber"] == tx["blockNumber"] == block["number"]
+            and tx["to"] is None and receipt["to"] is None
+            and tx["from"].lower() == receipt["from"].lower() == trace["from"].lower() == run.executor.lower()
+            and trace["to"].lower() == address.lower()
+            and gate.hexbytes(tx["input"]) == gate.hexbytes(trace["input"]) == creation,
+            "Genesis deployment transaction or CREATE trace does not match its artifact")
+    require(all(row["to"].lower() != run.diamond.lower() for row in rows),
+            "Genesis constructor may not call the Diamond")
     runtime = gate.hexbytes(run.code(address))
+    require(gate.hexbytes(trace["output"]) == runtime, "Genesis CREATE return differs from deployed runtime")
     gate.check_runtime(artifact, runtime)
     return {"address": address, "contract": name, "transactionHash": tx_hash, "blockHash": receipt["blockHash"],
-            "runtimeKeccak": "0x" + keccak(runtime).hex(), "compiler": artifact["metadata"]["compiler"]["version"]}
+            "runtimeKeccak": "0x" + keccak(runtime).hex(), "compiler": artifact["metadata"]["compiler"]["version"],
+            "traceFile": "genesis-deployments/" + prefix + "-trace.json"}
 
 
 class GenesisLifecycle:
