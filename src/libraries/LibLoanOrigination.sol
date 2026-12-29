@@ -12,7 +12,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 import {LibBasket} from "./LibBasket.sol";
-import {LibGlobalRewards} from "./LibGlobalRewards.sol";
+import {LibBasketCreditRevenue} from "./LibBasketCreditRevenue.sol";
 import {LibCustody} from "./LibCustody.sol";
 import {LibGovernance} from "./LibGovernance.sol";
 import {LibLending} from "./LibLending.sol";
@@ -125,7 +125,9 @@ library LibLoanOrigination {
             uint256 available = bs.vaultBalances[request.basketId][asset];
             if (required > available) revert InsufficientVaultBalance(asset, required, available);
             bs.vaultBalances[request.basketId][asset] = available - required;
-            LibGlobalRewards.accrueNonSwapFee(state.custodyAccount, asset, feeUnderlying);
+            LibBasketCreditRevenue.accrue(
+                state.loanId, request.basketId, asset, IStaticsLending.BasketCreditFeeKind.Origination, feeUnderlying
+            );
             ls.principals[state.loanId][asset] = principal;
             ls.outstandingPrincipal[request.basketId][asset] += principal;
         }

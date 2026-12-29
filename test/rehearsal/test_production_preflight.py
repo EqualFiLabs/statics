@@ -465,17 +465,19 @@ class ProductionPreflightInputTest(unittest.TestCase):
         selectors = {f"0x{index:08x}": "Facet" for index in range(353)}
         conversion = {p.selector(signature): "BasketConversionFacet" for signature in p.CONVERSION_SIGNATURES}
         credit = {p.selector(signature): "BasketCreditConversionFacet" for signature in p.CREDIT_SIGNATURES}
+        lending = {p.selector(signature): "LendingFacet" for signature in (p.CREDIT_FEE_VIEW, p.CREDIT_FEE_SETTER)}
         block, block_hash = 150_000_000, "0x" + "c" * 64
-        simulated = dict(facetCount=52, selectorCount=362, sourceCommit="candidate", forkBlock=block,
+        simulated = dict(facetCount=52, selectorCount=364, sourceCommit="candidate", forkBlock=block,
                          forkBlockHash=block_hash, contracts={
-                             **{f"facet-{index}": {"artifact": "Facet", "selectors": []} for index in range(50)},
+                             **{f"facet-{index}": {"artifact": "Facet", "selectors": []} for index in range(49)},
+                             "facet-LendingFacet": {"artifact": "LendingFacet", "selectors": list(lending)},
                              "facet-BasketConversionFacet": {"artifact": "BasketConversionFacet", "selectors": list(conversion)},
                              "facet-BasketCreditConversionFacet": {"artifact": "BasketCreditConversionFacet",
                                                                     "selectors": list(credit)},
                              **{name: {"artifact": name} for name in p.ROLES.values()},
                          })
         for index, selected in enumerate(selectors):
-            simulated["contracts"][f"facet-{index % 50}"]["selectors"].append(selected)
+            simulated["contracts"][f"facet-{index % 49}"]["selectors"].append(selected)
         original = json.loads((p.ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
         wallets = dict(core=original["diamond"].lower(), sha256="a" * 64,
                        postUpgradeBlock=dict(number=hex(block + 99), hash="0x" + "b" * 64),
@@ -486,13 +488,14 @@ class ProductionPreflightInputTest(unittest.TestCase):
         from credit_evidence import SIZES, _matrix
 
         credits = dict(core=wallets["core"], postUpgradeBlock=wallets["postUpgradeBlock"], sha256="e" * 64,
-                       cases={f"credit-{size}": dict(receipts=100, reverted=len(_matrix(size)[1]),
+                       cases={f"credit-{size}": dict(receipts=100, reverted=len(_matrix(size)[1]) + (size == 4),
+                                                    feeKinds=[0, 1, 2] if size == 4 else [0, 1],
                                                     maxGas=dict.fromkeys(p.CREDIT_SIGNATURES, 100_000))
                               for size in SIZES})
         evidence = dict(chainId=4663, checkedSha256=p.digest(simulated), sourceCommit="candidate",
                         walletCases=wallets, creditCases=credits, forkBlock=block, forkBlockHash=block_hash)
         rows = {key: dict(facet=role, mutability="view", origin="new", evidence={})
-                for key, role in (selectors | conversion | credit).items()}
+                for key, role in (selectors | conversion | credit | lending).items()}
         coverage = dict(forkBlock=block, forkBlockHash=block_hash, diamond=original["diamond"].lower(),
                         cutTransactionHash="0x" + "4" * 64, sourceCommit="candidate", selectors=rows,
                         postUpgradeBlock=wallets["postUpgradeBlock"], counts=p.selector_totals(rows))
@@ -503,7 +506,11 @@ class ProductionPreflightInputTest(unittest.TestCase):
                                        postUpgradeBlock=wallets["postUpgradeBlock"]),
                        contracts={name: {} for name in p.ROLES.values()})
         release["releaseId"] = p.digest(release)
-        self.assertEqual(p.validate_release_manifest(release, simulated, coverage), selectors | conversion | credit)
+        self.assertEqual(p.validate_release_manifest(release, simulated, coverage), selectors | conversion | credit | lending)
+        wrong_facet = json.loads(json.dumps(simulated))
+        wrong_facet["contracts"]["facet-LendingFacet"]["artifact"] = "BasketAdminFacet"
+        with self.assertRaisesRegex(ValueError, "credit allocation routing"):
+            p.selector_inventory(wrong_facet)
         with self.assertRaisesRegex(ValueError, "coverage digest"):
             p.validate_release_manifest(release, simulated, {})
         for field, value in [("counts", {}), ("selectors", {}), ("postUpgradeBlock", {}),

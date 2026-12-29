@@ -298,6 +298,10 @@ initialized state. No separate administrator bootstrap or post-creation
 initialization surface exists. Constituents whose transfer behavior cannot
 settle the exact Uniswap v4 liquidity amount fail launch atomically.
 
+The basket lending fee policy in this ADR records the earlier design.
+[Basket lending and looping](../integration.md#basket-lending-and-looping)
+defines the current wallet-owned lending flows and governed credit fee split.
+
 ### Multi-asset basket reward index
 
 The canonical hook's basket-staker allocation and the configured staker

@@ -8,6 +8,12 @@
 pragma solidity 0.8.33;
 
 interface IStaticsLending {
+    enum BasketCreditFeeKind {
+        Origination,
+        Extension,
+        Recovery
+    }
+
     struct BorrowQuote {
         uint256 feeShares;
         uint256 collateralShares;
@@ -70,6 +76,34 @@ interface IStaticsLending {
         uint256 callerReceived,
         uint256 protocolAmount
     );
+
+    event BasketCreditFeeAllocationSet(
+        uint16 previousBasketHolderShareBps,
+        uint16 previousStaticsStakerShareBps,
+        uint16 basketHolderShareBps,
+        uint16 staticsStakerShareBps
+    );
+
+    /// @notice Realized distribution of the protocol fee in raw units of one basket constituent.
+    event BasketCreditFeeDistributed(
+        uint256 indexed loanId,
+        uint256 indexed basketId,
+        address indexed asset,
+        BasketCreditFeeKind kind,
+        uint256 grossFee,
+        uint256 basketHolderAmount,
+        uint256 staticsStakerAmount,
+        uint256 treasuryAmount
+    );
+
+    /// @notice Set the protocol-wide shares of subsequent basket credit fees.
+    function setBasketCreditFeeAllocation(uint16 basketHolderShareBps, uint16 staticsStakerShareBps) external;
+
+    /// @notice Configured shares before rounding and the treasury fallback for unavailable rewards.
+    function basketCreditFeeAllocation()
+        external
+        view
+        returns (uint16 basketHolderShareBps, uint16 staticsStakerShareBps);
 
     function borrow(uint256 basketId, uint256 sharesIn, address receiver)
         external

@@ -198,6 +198,38 @@ contract BasketCreditConversionTest is BasketConversionTestBase {
         _assertLoanClosed(loanId);
     }
 
+    function testQuoteBorrowAndExtensionSplitConstituentRevenue() public {
+        Fixture memory f = _fundedFixture(true);
+        address[] memory rewardAssets = new address[](1);
+        rewardAssets[0] = address(assetA);
+        stakingAsset.mint(bob, 1 ether);
+        vm.startPrank(bob);
+        stakingAsset.approve(address(diamond), 1 ether);
+        uint256 positionId = globalRewards.createAndStake(1 ether, bob, rewardAssets);
+        vm.stopPrank();
+        vm.warp(block.timestamp + 25 hours);
+
+        uint256 holderBefore = holderRewards.basketHolderRewardReserve(f.basketId, address(assetA));
+        uint256 treasuryBefore = globalRewards.treasuryAccrued(address(assetA));
+        vm.prank(alice);
+        (uint256 loanId,) = credit.borrowToQuote(f.poolId, 5 ether, _request(f, false, false));
+        // This constituent represents 0.001 units per share and origination burns 0.05 shares.
+        assertEq(holderRewards.basketHolderRewardReserve(f.basketId, address(assetA)) - holderBefore, 0.0000225 ether);
+        assertEq(globalRewards.treasuryAccrued(address(assetA)) - treasuryBefore, 0.000005 ether);
+        assertEq(globalRewards.pendingRewards(positionId, rewardAssets)[0], 0.0000225 ether);
+
+        (, uint256[] memory fees) = lending.quoteExtension(loanId);
+        holderBefore = holderRewards.basketHolderRewardReserve(f.basketId, address(assetA));
+        treasuryBefore = globalRewards.treasuryAccrued(address(assetA));
+        vm.prank(alice);
+        credit.extendWithQuote(f.poolId, loanId, _request(f, true, false));
+        uint256 rewardShare = fees[0] * 4_500 / 10_000;
+        assertEq(holderRewards.basketHolderRewardReserve(f.basketId, address(assetA)) - holderBefore, rewardShare);
+        assertEq(globalRewards.pendingRewards(positionId, rewardAssets)[0], 0.0000225 ether + rewardShare);
+        assertEq(globalRewards.treasuryAccrued(address(assetA)) - treasuryBefore, fees[0] - 2 * rewardShare);
+        _assertCreditBacking(f);
+    }
+
     function testQuoteExtensionCreditsTreasuryAndKeepsBasketReservation() public {
         Fixture memory f = _fundedFixture(true);
         vm.prank(alice);

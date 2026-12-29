@@ -15,7 +15,7 @@ HELPERS = ROOT / "scripts/phase-one-rehearsal/helpers"
 sys.path.insert(0, str(HELPERS))
 sys.path.append(str(Path(__file__).resolve().parent))
 from phase_two_pin import (BLOCK_ENV, HASH_ENV, CANDIDATE_ROLES, CONVERSION_ROLES, CONVERSION_SIGNATURES,
-                           CONVERSION_ZAP_ARGS, CREDIT_SIGNATURES, FACET_COUNT, SELECTOR_COUNT, CHAIN_ID, capture_pin, fork_pin)
+                           CONVERSION_ZAP_ARGS, CREDIT_FEE_SETTER, CREDIT_FEE_VIEW, CREDIT_SIGNATURES, FACET_COUNT, SELECTOR_COUNT, CHAIN_ID, capture_pin, fork_pin)
 from rehearsal_rpc import loopback_port, redact, rpc_identities, upstream_url
 
 IPFS_NAMES = (
@@ -374,6 +374,11 @@ def check_combined_inventory(run, destination, code_at, candidate, commit, pin):
     if (credit["address"] != candidate["basketCreditConversionFacet"].lower()
             or set(credit["selectors"]) != {selector(signature) for signature in CREDIT_SIGNATURES}):
         raise ValueError("combined rehearsal credit conversion facet or selectors drift")
+    lending = facets.get("LendingFacet", {})
+    if not {selector(signature) for signature in (CREDIT_FEE_VIEW, CREDIT_FEE_SETTER)}.issubset(
+        lending.get("selectors", [])
+    ):
+        raise ValueError("combined rehearsal credit allocation selectors drift")
     for name, entry in facets.items():
         code = code_at(entry["address"])
         values = check_runtime(frozen(name), code)

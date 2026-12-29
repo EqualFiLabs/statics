@@ -109,8 +109,8 @@ non-transferable LP positions, creator-selected controller and native v4 fee,
 and one PoolId-local output venue fee with no POL. Phase 2 adds baskets, credit,
 flash composition, and basket liquidity; Phase 3 adds Dollar; Phase 4 adds
 Morpho. The Basket hook queries currency reward eligibility directly, without
-loading full pool or basket views. The cumulative selector counts are 229, 353,
-411, and 438. The combined Phase 2 conversion cut installs 362 selectors.
+loading full pool or basket views. The cumulative selector counts are 229, 355,
+413, and 440. The combined Phase 2 conversion cut installs 364 selectors.
 Integrators can discover ERC-165 interfaces and individual selector routes on
 the live Diamond.
 
@@ -468,8 +468,8 @@ Call `quoteBorrow(basketId, sharesIn)`, then `borrow(basketId, sharesIn, receive
 from the wallet holding the spendable BasketTokens. The quote returns the fee,
 lock, debt and penalty share amounts, along with assets and proportional
 principals. Each loan has its own maturity and belongs to the borrowing wallet.
-The origination fee burns shares and routes their represented backing through
-the global non-swap fee ledger. The remaining collateral locks in the same
+The origination fee burns shares and allocates their represented backing
+through the basket credit fee split. The remaining collateral locks in the same
 wallet and keeps its existing holder-reward eligibility.
 
 For a healthy basket, any payer can approve the stored principal vector and call
@@ -478,15 +478,32 @@ constituent repayment rules are documented in the [Basket Impairment ADR](adr/ba
 `quoteExtension` returns fees derived from stored principal. Approve each asset
 for its gross payment and pass the [packed amounts](#packed-basket-amounts) to
 `extend`. Every measured receipt must meet its quote and the complete receipt
-routes through global Statics-staker fees. Extension changes neither
-principal nor collateral. `recover` is permissionless after maturity plus one
-hour and removes only the expired tranche.
+enters the basket credit fee split. Extension preserves principal and collateral.
+USDG-settled borrowing and extension use the same allocation in the basket's
+constituents. `recover` is permissionless after maturity plus one hour and
+removes only the expired tranche.
 
 Recovery burns `debtShares + penaltyShares` and unlocks the remaining collateral
 in the borrower's wallet. The represented backing above written-off principal
-funds the recovery penalty. The caller receives 20% and the ordinary protocol
-fee route receives 80%. Call `quoteRecovery(loanId)` for the exact recoverable
-time, burned and unlocked shares, and per-asset caller and protocol amounts.
+funds the recovery penalty. The caller receives 20%, rounded down per healthy
+constituent, and the basket credit fee split receives the protocol remainder.
+Call `quoteRecovery(loanId)` for the exact recoverable time, burned and unlocked
+shares, and per-asset caller and protocol amounts.
+
+Read the protocol-wide shares with `basketCreditFeeAllocation()`. Governance
+can set the two shares independently with
+`setBasketCreditFeeAllocation(uint16,uint16)` on the lending interface. The
+default is 4,500 basis points each for eligible basket holders and eligible
+STATICS stakers. The sum must be at most 10,000. Each eligible share is rounded
+down per constituent, and treasury receives the remainder plus any unavailable
+share. A 0/0 setting sends the entire fee to treasury.
+
+`BasketCreditFeeDistributed` reports the realized allocation per nonzero fee
+and constituent, including the loan, basket and fee kind. For aggregate credit
+revenue, count the gross amount in this event once. `GlobalFeeAccrued` also
+reports the STATICS and treasury portions entering the global ledger, and the
+basket ledger reports the holder portion. Repayment restores principal.
+Repayment surplus continues to use the ordinary global non-swap fee split.
 
 At 95% LTV, a finite zero-fee loop stays below 20 times the initial collateral
 shares and 19 times the initial collateral expressed as debt shares. External

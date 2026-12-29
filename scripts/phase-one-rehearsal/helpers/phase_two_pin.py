@@ -12,7 +12,7 @@ USDG_ALLOWANCE_ERROR = "InsufficientAllowance()"
 BLOCK_ENV = "STATICS_REHEARSAL_FORK_BLOCK"
 HASH_ENV = "STATICS_REHEARSAL_FORK_HASH"
 FACET_COUNT = 52
-SELECTOR_COUNT = 362
+SELECTOR_COUNT = 364
 MINT_REDEEM_CONVERSION_ROLES = {
     "conversionHook": "StaticsBasketConversionHook",
     "conversionZap": "StaticsBasketConversionZap",
@@ -34,6 +34,9 @@ CANDIDATE_ROLES = {
 CONVERSION_ROUTE = "(address[],(address,address,uint24,int24,address)[],bytes[])"
 CONVERSION_REQUEST = "(uint256,uint256,bytes,bytes32," + CONVERSION_ROUTE + "[])"
 CREDIT_ARGS = "(bytes32,uint256," + CONVERSION_REQUEST + ")"
+CREDIT_FEE_VIEW = "basketCreditFeeAllocation()"
+CREDIT_FEE_SETTER = "setBasketCreditFeeAllocation(uint16,uint16)"
+DEFAULT_CREDIT_FEE_SPLIT = (4500, 4500)
 CREDIT_SIGNATURES = tuple(name + CREDIT_ARGS for name in ("borrowToQuote", "repayWithQuote", "extendWithQuote"))
 CONVERSION_ZAP_ARGS = "(bytes32,uint256,address," + CONVERSION_REQUEST + ")"
 CONVERSION_SIGNATURES = (

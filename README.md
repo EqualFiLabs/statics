@@ -443,7 +443,7 @@ and permissionless execute calldata.
 
 All staged and fresh cuts are derived from
 `script/libraries/StaticsProtocolPlan.sol`. The staged regression advances one
-Diamond through every timelocked batch, then compares all 438 selector routes
+Diamond through every timelocked batch, then compares all 440 selector routes
 and implementation runtime hashes, plus all 95 Dollar Core selector routes and
 runtimes, with a fresh full deployment.
 
@@ -451,16 +451,16 @@ The launcher validates governance addresses, Dollar risk parameters, oracle boun
 
 ```text
 Phase 1 StaticsDiamond:   35 facets, 229 selectors
-Phase 2 StaticsDiamond:   50 facets, 353 selectors cumulative
-Phase 3 StaticsDiamond:   55 facets, 411 selectors cumulative
-Phase 4 StaticsDiamond:   60 facets, 438 selectors cumulative
-Full StaticsDiamond:      60 facets, 438 selectors
+Phase 2 StaticsDiamond:   50 facets, 355 selectors cumulative
+Phase 3 StaticsDiamond:   55 facets, 413 selectors cumulative
+Phase 4 StaticsDiamond:   60 facets, 440 selectors cumulative
+Full StaticsDiamond:      60 facets, 440 selectors
 StaticsDollarCoreDiamond: 11 facets, 95 selectors (Phase 3 onward)
 Core.periphery == Core.positionNFT == StaticsDiamond
 Core owner == Diamond owner == StaticsTimelock
 ```
 
-The combined Phase 2 conversion cut has 52 facets and 362 selectors.
+The combined Phase 2 conversion cut has 52 facets and 364 selectors.
 
 For the Phase 1 launcher, `Core.*` does not exist and the Diamond alone is owned
 by `StaticsTimelock`.
@@ -910,6 +910,15 @@ loan has its own maturity and principal vector. Repayment unlocks its collateral
 extension charges fees on outstanding principal, and permissionless recovery
 after maturity and grace burns debt shares plus the configured penalty and
 unlocks any surplus.
+
+The default basket credit fee allocation is 45% to eligible BasketToken
+holders, 45% to eligible STATICS stakers, and 10% to treasury. It applies per
+constituent to the backing released by the origination burn, the measured
+extension receipt, and the protocol portion of recovery after the caller's
+20% penalty share. Unavailable reward shares and rounding remainders accrue
+to treasury. Governance sets the two reward shares with
+`setBasketCreditFeeAllocation`. The configured split is available through
+`basketCreditFeeAllocation`.
 
 ### Canonical liquidity and bilateral fees
 

@@ -27,14 +27,19 @@ def healthy_books():
     # Origination spends the full principal, but reclassifies the fee
     # underneath the share burn without transferring it out of custody.
     borrow_backing = backing - principal - origination_fee
-    borrow_reserved = borrow_backing + reward + fee + origination_fee + other
+    orig_holder, orig_staker = z.Ints("origination_holder origination_staker")
+    orig_treasury = origination_fee - orig_holder - orig_staker
+    orig_books = z.And(orig_holder >= 0, orig_staker >= 0, orig_treasury >= 0)
+    borrow_reward = reward + orig_holder
+    borrow_fees = fee + orig_staker + orig_treasury
+    borrow_reserved = borrow_backing + borrow_reward + borrow_fees + other
     obligation(
         "quoteCreditBorrowBooks",
-        z.And(good, origination_fee >= 0, backing >= principal + origination_fee,
+        z.And(good, orig_books, backing >= principal + origination_fee,
               backing + sibling == required),
         z.And(borrow_backing >= 0, borrow_backing + sibling + principal == required - origination_fee,
               held - principal - borrow_reserved == surplus, borrow_reserved == opening - principal),
-        z.And(funded, backing == 59, origination_fee == 2),
+        z.And(funded, backing == 59, origination_fee == 11, orig_holder == 4, orig_staker == 4),
     )
 
     # Both routes draw the same constituent amount from different payers.
@@ -52,27 +57,37 @@ def healthy_books():
 
     obligation(
         "quoteCreditBorrowRepayMixed",
-        z.And(good, origination_fee >= 0, backing >= principal + origination_fee,
+        z.And(good, orig_books, backing >= principal + origination_fee,
               backing + sibling == required, actual == principal),
         z.And(borrow_backing + actual == backing - origination_fee,
               borrow_backing + actual + sibling == required - origination_fee,
               held - principal + actual == held,
               borrow_reserved + actual == opening),
-        z.And(funded, backing == 59, origination_fee == 2),
+        z.And(funded, backing == 59, origination_fee == 11, orig_holder == 4, orig_staker == 4),
     )
 
-    # Extension reserves all acquired fees for the existing fee distribution.
-    # The exact direct amount and the exact-output receipt have the same books.
+    # Extension splits the entire measured fee receipt. For exact equal
+    # receipts and the same eligible shares the two routes have the same books.
     extension, direct_receipt = z.Ints("extension_fee direct_fee_receipt")
-    quote_fee_book = fee + extension
-    direct_fee_book = fee + direct_receipt
+    holder_bps, staker_bps = 4500, 4500
+    holder_available, staker_available = z.Bools("extension_holders extension_stakers")
+    quote_holder = z.If(holder_available, extension * holder_bps / 10_000, 0)
+    quote_staker = z.If(staker_available, extension * staker_bps / 10_000, 0)
+    direct_holder = z.If(holder_available, direct_receipt * holder_bps / 10_000, 0)
+    direct_staker = z.If(staker_available, direct_receipt * staker_bps / 10_000, 0)
+    quote_treasury = extension - quote_holder - quote_staker
+    direct_treasury = direct_receipt - direct_holder - direct_staker
+    quote_fee_book = fee + quote_treasury + quote_staker
+    direct_fee_book = fee + direct_treasury + direct_staker
     obligation(
         "quoteCreditExtendBooks",
         z.And(good, backing + sibling + principal == required, extension >= 0, direct_receipt == extension),
-        z.And(quote_fee_book == direct_fee_book, backing + sibling + principal == required,
-              held + extension - (backing + reward + quote_fee_book + other) == surplus,
-              quote_fee_book - fee == extension),
-        z.And(funded, backing == 46, extension == 2),
+        z.And(quote_fee_book == direct_fee_book, quote_holder == direct_holder,
+              quote_staker == direct_staker, quote_treasury == direct_treasury,
+              backing + sibling + principal == required,
+              held + extension - (backing + reward + quote_holder + quote_fee_book + other) == surplus,
+              quote_fee_book + quote_holder - fee == extension),
+        z.And(funded, backing == 46, extension == 11, holder_available, staker_available),
     )
 
     # For an impaired constituent no receipt, transfer or reservation change

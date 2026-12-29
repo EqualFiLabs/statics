@@ -69,7 +69,8 @@ backing or let one basket consume another basket's assets.
 | Position ownership | One shared ERC-721 at `StaticsDiamond` |
 | Basket collateral | Optional BasketToken deposit leg; deposited and locked shares earn isolated basket rewards |
 | Global rewards | Unlimited global assets; each PositionNFT initially selects up to 12 reward assets under a governance-raiseable 64-asset hard ceiling |
-| Non-swap fee split | 90% to matured selected global stake and 10% to treasury; unavailable staker allocation goes to treasury |
+| Global non-swap fee split | Default 90% to matured selected global stake and 10% to treasury; unavailable staker allocation goes to treasury |
+| Basket credit fee split | Default 45% to eligible basket holders, 45% to eligible STATICS stakers, and 10% to treasury; treasury receives unavailable shares and rounding remainders |
 | Canonical swap fees | Separate input and output hook fees; global default is 5 BPS on each realized leg, with bounded creator selection at general-pool creation and admin PoolId overrides |
 | Swap-fee split | Basket default 15% POL, 30% basket stakers, 30% Statics stakers, 5% creator, 20% treasury; general default 40% POL, 35% Statics stakers, 5% creator, 20% treasury |
 | Protocol-pool native LP fee | Creator-selected static fee per pool, from 0 through 999,999 pips |
@@ -84,10 +85,11 @@ backing or let one basket consume another basket's assets.
 | --- | --- | --- |
 | Basket creation fee | Native asset sent directly to configured treasury | Creation reverts if the exact fee cannot be forwarded |
 | Basket mint and redemption fees | Constituent assets fund the originating basket's reward index and treasury | Governance configures one split per basket, defaulting to 100% to eligible basket stakers. Treasury gets the remainder and the full fee when eligibility or the reward restriction excludes the asset. |
-| Basket-loan origination fee | Backing represented by burned fee shares enters global non-swap rewards | Same global 90/10 or treasury-only rule |
-| Extension payment, repayment excess, and quoted flash fee | Full fee receipt enters global non-swap rewards | Same global 90/10 or treasury-only rule |
+| Basket-loan origination fee | Backing represented by burned fee shares enters the basket credit fee split | Treasury receives each unavailable reward share |
+| Basket-loan extension fee | Full measured constituent receipt enters the basket credit fee split | Treasury receives each unavailable reward share |
+| Repayment excess and quoted flash fee | Full surplus or fee receipt enters global non-swap rewards | Configured global share or treasury-only rule |
 | Canonical swap hook fee | Effective global or pool-specific rates and five-way split | Disabled POL and unavailable Statics-staker shares redirect to treasury; unavailable basket-staker shares redirect to active POL or treasury |
-| Mature basket-loan recovery penalty | 20% to recovery caller and 80% to global non-swap rewards | Global portion uses the same 90/10 or treasury-only rule |
+| Mature basket-loan recovery penalty | 20% to the caller, rounded down, and the remainder to the basket credit fee split for each healthy constituent | Treasury receives each unavailable reward share of the protocol amount |
 | Pegged-profile mint and redemption fee | Entire collateral-token fee enters global non-swap rewards | Same global 90/10 or treasury-only rule |
 | Active volatile-series fee | Configured insurance share to insurance; complete remaining reward share enters global non-swap rewards | Ineligible series or profile mode sends the complete would-be reward share to insurance |
 | Pairing-vault redemption economics | Fixed senior collateral to redeemer; junior residual plus 80% of the pairing fee to consumed Risk liquidity | Remaining 20% of the pairing fee tops up profile insurance |
@@ -490,20 +492,18 @@ settled claims.
 
 ### Non-swap fee routing
 
-Lending origination backing reclassification, extension payments,
-repayment excess, exact quoted flash
-fees, the protocol share of mature-loan recovery penalties, pegged-profile
-fees, and the global share of eligible volatile-series fees enter the same
-non-swap ledger. If the asset has nonzero matured eligible selected stake:
+Repayment excess, exact quoted flash fees, pegged-profile fees, and the
+global share of eligible volatile-series fees enter the global non-swap fee
+ledger. If the asset has nonzero matured eligible selected stake:
 
 ```text
-staker amount  = floor(gross fee * 9,000 / 10,000)
+staker amount  = floor(gross fee * non-swap staker bps / 10,000)
 treasury amount = gross fee - staker amount
 ```
 
 If the asset has no eligible selected stake, no new staker liability is created
-and the entire fee accrues to treasury. The 90/10 allocation remainder belongs
-to treasury. Index division floors `staker amount * 1e27 / eligibleWeight`, while
+and the entire fee accrues to treasury. The default staker share is 9,000
+basis points. The allocation remainder belongs to treasury. Index division floors `staker amount * 1e27 / eligibleWeight`, while
 `indexedAmount` records the complete staker allocation. Before the denominator
 or multiplier cohort changes, whole-token value still held in numerator carry
 is routed to treasury and the remaining numerator residue is cleared. Indexed
@@ -544,23 +544,22 @@ state. `increaseMaxRewardAssetsPerPosition` is owner-only and emits
 Anyone may call `distributeTreasuryFees(asset)`, but the destination is always
 the configured treasury. The caller cannot choose a recipient.
 
-## Position-Owned Basket Lending
+## Wallet-Owned Basket Lending
 
-Only BasketTokens deposited through the collateral interface can be locked for
-borrowing. Deposited and locked BasketTokens earn their basket's share of
-canonical hook fees in both the BasketToken and constituent assets.
+A borrower locks spendable BasketTokens in their wallet. Locked shares retain
+the same holder-reward eligibility as unlocked shares.
 
-`borrow` creates an independent tranche owned by the PositionNFT. The
-origination fee is represented as a BasketToken-share reduction whose
-underlying backing is reclassified into the global fee ledger. The remaining
-locked shares determine debt shares at the configured LTV and a
-creator-selected recovery penalty proportional to that debt. Debt plus penalty
-must fit inside collateral. There is no price-oracle liquidation.
+`borrow` creates an independent tranche owned by the borrowing wallet. The
+origination fee burns BasketToken shares and routes their represented backing
+through the basket credit fee split. The remaining locked shares determine
+debt shares at the configured LTV and a creator-selected recovery penalty
+proportional to that debt. Debt plus penalty must fit inside collateral. There
+is no price-oracle liquidation.
 
-Repayment is permissionless and pulls the stored principal vector. Extension
-is PositionNFT-authorized, measures the full inbound vector, requires at least
-the quote, and routes the complete measured receipt through global non-swap
-fees. It does not change principal or collateral.
+Repayment is permissionless and pulls the stored principal vector. Only the
+borrower can extend. Extension measures the full inbound vector, requires at
+least the quote, and allocates the complete measured receipt through the same
+basket credit fee split. Extension preserves principal and collateral.
 
 After maturity plus one hour, recovery is permissionless and removes only the
 expired tranche. Recovery burns debt plus penalty shares, clears the stored
@@ -574,10 +573,19 @@ protocol amount = penalty backing - caller bounty
 
 Because principal is bounded by the self-backed collateral vector and LTV is at
 most 95%, an unpaid loan does not create bad debt or a claim on another basket.
-Only the configured debt-proportional penalty is charged: 20% pays the
-permissionless recovery caller and 80% enters the ordinary global protocol-fee
-route. Recovery settles basket rewards first, removes only burned shares from
-their denominator, and preserves already-crystallized claims.
+Only the configured debt-proportional penalty is charged. The caller
+receives 20% per healthy constituent, rounded down, and the protocol remainder
+enters the basket credit fee split. Recovery removes only burned shares from
+the holder reward denominator and preserves already-crystallized claims.
+
+Governance sets the protocol-wide holder and STATICS staker shares with
+`setBasketCreditFeeAllocation(uint16,uint16)`. Both default to 4,500 basis
+points, and their sum is at most 10,000. For each constituent fee, multiply the
+gross amount by each configured share and round down. Basket rewards accrue
+against eligible wallet shares after any burn. STATICS rewards accrue against
+matured, selected stake for that constituent. Treasury receives the residual
+after eligible allocations. An unavailable leg contributes its full nominal
+share to treasury independently of the other leg.
 
 At 95% LTV, an ideal zero-fee recursive mint, deposit, and borrow sequence
 converges below 20 times initial deposited shares and 19 times initial debt.
@@ -1634,7 +1642,7 @@ remainder. Clearing the rate override restores the latest global rates.
 8. Inbound accounting credits measured receipts, not requested amounts.
 9. Outbound accounting never exceeds its named reservation and authorized debit.
 10. Flat fee tiers select the greatest qualifying threshold; later duplicates win.
-11. Primary mint and redemption fees conserve across the original basket's reward index and treasury. Flash, origination, and extension fees use the global non-swap ledger.
+11. Primary mint and redemption fees conserve across the original basket's reward index and treasury. Basket credit fees conserve across the originating basket's holder reward book, the global STATICS reward book, and treasury. Flash fees use the global non-swap ledger.
 12. Non-swap fees conserve across global staker and treasury books.
 13. No staker liability is created unless that asset has nonzero matured eligible stake.
 14. Reward opt-in and top-ups wait until an hourly boundary at least 24 hours later.

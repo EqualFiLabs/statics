@@ -5,6 +5,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 import {LibBasket} from "./LibBasket.sol";
+import {LibBasketCreditRevenue} from "./LibBasketCreditRevenue.sol";
 import {LibCustody} from "./LibCustody.sol";
 import {LibGlobalRewards} from "./LibGlobalRewards.sol";
 import {LibGovernance} from "./LibGovernance.sol";
@@ -122,7 +123,9 @@ library LibLoanSettlement {
                 : _pullPayment(custodyAccount, asset, payer, amounts[i]);
             if (received < requiredFee) revert InsufficientTransferReceived(asset, requiredFee, received);
             receivedAmounts[i] = received;
-            LibGlobalRewards.accrueNonSwapFee(custodyAccount, asset, received);
+            LibBasketCreditRevenue.accrue(
+                loanId, current.basketId, asset, IStaticsLending.BasketCreditFeeKind.Extension, received
+            );
             emit IStaticsLending.LoanExtensionFeePaid(loanId, asset, requiredFee, received);
         }
         uint256 maturityValue = uint256(current.maturity) + configured.loanDuration;

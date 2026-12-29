@@ -7,10 +7,11 @@ from collections import Counter
 from functools import lru_cache
 
 import execution as e
+from credit_evidence import CREDIT_FEE_EVENT, CREDIT_FEE_OPERATIONS, FEE_CUSTODY, STAKER_DUST_EVENT
 from eth_abi import decode, encode
 from eth_utils import keccak
 from packed_amounts import pack_amounts
-from phase_two_pin import CONVERSION_REQUEST
+from phase_two_pin import CONVERSION_REQUEST, CREDIT_FEE_VIEW
 
 from .local import ViewRecorder, mined_evidence
 
@@ -132,6 +133,7 @@ class WalletModel:
         q = {
             ("shares",): (self.share, cd("totalSupply()")),
             ("eligible",): (self.ledger, cd("effectiveEligibleShares()")),
+            ("creditPolicy",): (self.core, cd(CREDIT_FEE_VIEW)),
         }
         for u in self.wallets:
             q["eligibility", u] = (self.ledger, cd("walletEligibility(address)", u))
@@ -162,12 +164,18 @@ class WalletModel:
             q["reserved", a] = (self.core, cd("globalReservedByToken(address)", a))
             q["treasury", a] = (self.core, cd("treasuryAccrued(address)", a))
             if a != self.share:
+                q["feeCustody", a] = (self.core, cd("reservedByAccount(bytes32,address)", FEE_CUSTODY, a))
+                q["stakerEligible", a] = (self.core, cd("canAccrueStakerRewards(address)", a))
+                q["globalBook", a] = (self.core, cd("rewardAsset(address)", a))
                 q["principal", a] = (self.core, cd("outstandingPrincipal(uint256,address)", 0, a))
                 q["vault", a] = (self.core, cd("vaultBalance(uint256,address)", 0, a))
                 q["custody", a] = (self.core, cd("reservedByAccount(bytes32,address)", self.backing, a))
         for i in self.loans:
             q["loan", i] = (self.core, cd("loan(uint256)", i))
-        return {k: v[0] if len(v) == 1 else v for k, v in self.batch(q).items()}
+        state = {k: v[0] if len(v) == 1 else v for k, v in self.batch(q).items()}
+        for asset in self.assets:
+            state["globalBook", asset] = state["globalBook", asset][4:7]
+        return state
 
     def initialize(self):
         self.loans = {}
@@ -361,6 +369,95 @@ class WalletModel:
                 assert outstanding == self.reserve[a], ("empty", a, outstanding, self.reserve[a])
         self.checks += 1
 
+    def credit_fees(self, payload, receipt, previous, indexed):
+        selected = payload[:10]
+        kinds = [kind for kind, signatures in enumerate(CREDIT_FEE_OPERATIONS)
+                 if selected in set(map(selector, signatures))]
+        events = [
+            (index, row) for index, row in enumerate(receipt["logs"])
+            if row["address"].lower() == self.core and row["topics"][0] == topic(CREDIT_FEE_EVENT)
+        ]
+        if not kinds:
+            assert not events, "unrelated operation credited basket credit fees"
+            return None
+        kind, = kinds
+        allocation = self.state["creditPolicy",]
+        assert allocation == previous["creditPolicy",]
+        burned = previous["shares",] - self.state["shares",]
+        if kind != 1:
+            burns = [
+                index for index, row in enumerate(receipt["logs"])
+                if row["address"].lower() == self.share and row["topics"][0] == topic("Transfer(address,address,uint256)")
+                and int(row["topics"][2], 16) == 0 and words(row["data"]) == (burned,)
+            ]
+            assert len(burns) == 1 and all(index > burns[0] for index, _ in events), "fee precedes collateral burn"
+        staker_dust = Counter()
+        for log in receipt["logs"]:
+            if log["address"].lower() == self.core and log["topics"][0] == topic(STAKER_DUST_EVENT):
+                staker_dust[addr(log["topics"][1])] += words(log["data"])[0]
+        fee_rows = {}
+        holder_weight = self.state["eligible",]
+        for asset, bundle in zip(self.assets, self.fixture["bundleAmounts"]):
+            backing_removed = (bundle * previous["shares",] + U - 1) // U - (
+                bundle * self.state["shares",] + U - 1
+            ) // U
+            principal = self.state["principal", asset] - previous["principal", asset]
+            physical = self.state["physical", asset] - previous["physical", asset]
+            vault = self.state["vault", asset] - previous["vault", asset]
+            caller = 0
+            if kind == 0:
+                gross = backing_removed
+                assert principal >= 0 and physical == -principal and vault == -gross - principal
+            elif kind == 1:
+                gross = physical
+                assert principal == vault == burned == 0 and gross >= 0
+            else:
+                penalty = backing_removed + principal
+                caller = penalty * 2_000 // 10_000
+                gross = penalty - caller
+                assert principal <= 0 and physical == -caller and vault == -penalty
+            assert gross >= 0
+            staker_eligible = bool(self.state["stakerEligible", asset])
+            # These fixtures use healthy, unrestricted reward assets for all positive fees.
+            holders = gross * allocation[0] // 10_000 if holder_weight else 0
+            stakers = gross * allocation[1] // 10_000 if staker_eligible else 0
+            treasury = gross - holders - stakers
+            books = dict(
+                indexed=indexed[asset],
+                holderReserve=self.state["reward_reserve", asset] - previous["reward_reserve", asset],
+                stakerReserve=self.state["globalBook", asset][1] - previous["globalBook", asset][1],
+                treasury=self.state["treasury", asset] - previous["treasury", asset],
+                feeCustody=self.state["feeCustody", asset] - previous["feeCustody", asset],
+                globalReserved=self.state["reserved", asset] - previous["reserved", asset],
+                physical=physical, vault=vault, principal=principal,
+            )
+            assert (books["indexed"], books["holderReserve"], books["stakerReserve"], books["treasury"],
+                    books["feeCustody"], books["globalReserved"]) == (
+                holders, holders, stakers - staker_dust[asset], treasury + staker_dust[asset],
+                stakers + treasury, physical,
+            )
+            if kind == 2:
+                receiver = receipt["from"].lower()
+                assert self.state["balance", receiver, asset] - previous["balance", receiver, asset] == caller
+            if gross:
+                fee_rows[asset] = dict(gross=gross, holders=holders, stakers=stakers, treasury=treasury,
+                                       caller=caller, holderWeight=holder_weight, stakerEligible=staker_eligible,
+                                       books=books)
+        observed = {}
+        for _, event in events:
+            _, loan, basket, asset = event["topics"]
+            asset = addr(asset)
+            assert int(basket, 16) == self.fixture["basketId"] and asset not in observed
+            observed[asset] = (int(loan, 16), *words(event["data"]))
+        assert set(observed) == set(fee_rows), "credit fee event omits an underlying"
+        for asset, fee in fee_rows.items():
+            loan_id, operation, gross, holders, stakers, treasury = observed[asset]
+            assert (operation, gross, holders, stakers, treasury) == (
+                kind, fee["gross"], fee["holders"], fee["stakers"], fee["treasury"],
+            )
+            fee["loanId"] = loan_id
+        return dict(kind=kind, allocation=allocation, assets=fee_rows)
+
     def send(self, op, u, t, data, err=None, at=None, amount=None):
         target = at or self.stamp + 1
         assert target > self.stamp
@@ -394,7 +491,7 @@ class WalletModel:
         self.check_state(self.state)
         if not ok:
             assert all(
-                (self.state[k] == v for k, v in prev.items() if k[0] not in ("eligible", "eligibility"))
+                (self.state[k] == v for k, v in prev.items() if k[0] not in ("eligible", "eligibility", "stakerEligible"))
             ), ("rollback", op)
         if ok and op == "fund":
             assert ev == Counter({amount[0]: amount[1]})
@@ -423,6 +520,10 @@ class WalletModel:
             "after": digest(self.state),
             "openLoans": len(self.loans),
         }
+        if ok and t.lower() == self.core:
+            credit_fees = self.credit_fees(data, r, prev, ev)
+            if credit_fees is not None:
+                item["creditFees"] = credit_fees
         (self.output / f"{self.seq:05}.json").write_text(json.dumps(item, separators=(",", ":")))
         self.last_receipt = r
         self.last_item = item

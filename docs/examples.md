@@ -77,8 +77,10 @@ Locked collateral shares:     19.80
 Debt shares at 95% LTV:        18.81
 ```
 
-The fee shares are burned. Their represented constituent backing enters the
-global non-swap fee route. The loan transfers the constituent vector represented
+The fee shares are burned. In each constituent, 45% of their represented
+backing accrues to eligible basket holders and 45% to eligible STATICS stakers
+under the default allocation. Treasury receives the remainder and any
+unavailable reward share. The loan transfers the constituent vector represented
 by 18.81 basket shares to Alice and records an independent maturity.
 
 After origination, Alice's wallet holds 99.80 shares. Of these, 19.80 are locked

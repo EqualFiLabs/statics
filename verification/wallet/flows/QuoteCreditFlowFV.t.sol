@@ -14,6 +14,8 @@ import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {IStaticsBasketToken} from "../../src/interfaces/IStaticsBasketToken.sol";
 import {BasketConversionRequest, BasketConversionRoute} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
 import {LendingFacet} from "../../src/facets/LendingFacet.sol";
+import {LibDiamond} from "../../src/libraries/LibDiamond.sol";
+import {LibBasketCreditRevenue} from "../../src/libraries/LibBasketCreditRevenue.sol";
 import {LibBasketConversion} from "../../src/libraries/LibBasketConversion.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {BasketConversionTestBase} from "../helpers/BasketConversionTestBase.sol";
@@ -32,6 +34,133 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
     uint256 private constant REWARDS = 0.01 ether;
     address private intermediate;
     IStaticsBasketCreditConversion private credit;
+
+    struct Revenue {
+        uint256 holders;
+        uint256 stakers;
+        uint256 treasury;
+        uint256 fees;
+    }
+
+    function test_CreditRevenueGovernanceAndRecovery() public {
+        Fixture memory f = _prepare(false);
+        (uint16 holderBps, uint16 stakerBps) = lending.basketCreditFeeAllocation();
+        assertEq(holderBps, 4500);
+        assertEq(stakerBps, 4500);
+        _stakeForCredit(f);
+
+        Revenue[] memory before = _revenueBooks(f);
+        IStaticsBasketToken token = IStaticsBasketToken(f.token);
+        uint256 supply = IERC20(f.token).totalSupply();
+        uint256 loanId = _directBorrow(f);
+        IStaticsLending.LoanView memory selected = lending.loan(loanId);
+        assertGt(selected.collateralShares, 0);
+        assertGt(selected.feeShares, 0);
+        assertEq(token.lockedBalanceOf(alice), selected.collateralShares);
+        (uint256 eligible,,,) = token.rewardLedger().walletEligibility(alice);
+        assertEq(eligible, supply - selected.feeShares);
+
+        uint256 remaining = IERC20(f.token).totalSupply();
+        uint256[] memory bundles = baskets.basket(f.basketId).bundleAmounts;
+        for (uint256 i; i < selected.assets.length; ++i) {
+            uint256 gross = _backing(supply, bundles[i]) - _backing(remaining, bundles[i]);
+            assertGt(gross, 0);
+            _assertRevenue(f, selected.assets[i], before[i], gross, 4500, 4500);
+        }
+        _assertHealthyBacking(f);
+        _recoverWithCustomAllocation(f, loanId);
+    }
+
+    function _stakeForCredit(Fixture memory f) private {
+        address[] memory assets = baskets.basket(f.basketId).assets;
+        stakingAsset.mint(bob, 1 ether);
+        vm.startPrank(bob);
+        stakingAsset.approve(address(diamond), 1 ether);
+        globalRewards.createAndStake(1 ether, bob, assets);
+        vm.stopPrank();
+        vm.warp(block.timestamp + 2 days);
+        for (uint256 i; i < assets.length; ++i) {
+            assertTrue(globalRewards.canAccrueStakerRewards(assets[i]));
+        }
+    }
+
+    function _configureCredit(Fixture memory f, uint256 loanId) private {
+        vm.expectRevert(abi.encodeWithSelector(LibDiamond.NotContractOwner.selector, bob, address(this)));
+        vm.prank(bob);
+        lending.setBasketCreditFeeAllocation(3000, 4000);
+        vm.expectRevert(
+            abi.encodeWithSelector(LibBasketCreditRevenue.InvalidBasketCreditFeeAllocation.selector, 6000, 4001)
+        );
+        lending.setBasketCreditFeeAllocation(6000, 4001);
+        bytes32 opening = _creditBooks(f, loanId, loanId);
+        lending.setBasketCreditFeeAllocation(3000, 4000);
+        assertEq(_creditBooks(f, loanId, loanId), opening);
+    }
+
+    function _recoverWithCustomAllocation(Fixture memory f, uint256 loanId) private {
+        _configureCredit(f, loanId);
+        IStaticsLending.LoanView memory selected = lending.loan(loanId);
+        vm.warp(uint256(selected.maturity) + lending.recoveryGracePeriod() + 1);
+        Revenue[] memory before = _revenueBooks(f);
+        uint256 supply = IERC20(f.token).totalSupply();
+        uint256[] memory balances = new uint256[](selected.assets.length);
+        for (uint256 i; i < balances.length; ++i) {
+            balances[i] = IERC20(selected.assets[i]).balanceOf(bob);
+        }
+        vm.prank(bob);
+        lending.recover(loanId);
+        uint256 remaining = IERC20(f.token).totalSupply();
+        assertEq(supply - remaining, selected.debtShares + selected.penaltyShares);
+        uint256[] memory bundles = baskets.basket(f.basketId).bundleAmounts;
+        for (uint256 i; i < balances.length; ++i) {
+            address asset = selected.assets[i];
+            uint256 penalty = _backing(supply, bundles[i]) - _backing(remaining, bundles[i]) - selected.principals[i];
+            uint256 bounty = penalty / 5;
+            assertGt(bounty, 0);
+            assertEq(IERC20(asset).balanceOf(bob), balances[i] + bounty);
+            assertEq(lending.outstandingPrincipal(f.basketId, asset), 0);
+            _assertRevenue(f, asset, before[i], penalty - bounty, 3000, 4000);
+        }
+        assertEq(IStaticsBasketToken(f.token).lockedBalanceOf(alice), 0);
+        _assertHealthyBacking(f);
+        _assertTerminal(f);
+    }
+
+    function _backing(uint256 supply, uint256 bundle) private pure returns (uint256) {
+        return (supply * bundle + 1 ether - 1) / 1 ether;
+    }
+
+    function _revenueBooks(Fixture memory f) private view returns (Revenue[] memory books) {
+        address[] memory assets = baskets.basket(f.basketId).assets;
+        books = new Revenue[](assets.length);
+        for (uint256 i; i < assets.length; ++i) {
+            books[i] = _revenueBook(f, assets[i]);
+        }
+    }
+
+    function _revenueBook(Fixture memory f, address asset) private view returns (Revenue memory book) {
+        book.holders = holderRewards.basketHolderRewardReserve(f.basketId, asset);
+        book.treasury = globalRewards.treasuryAccrued(asset);
+        book.stakers = globalRewards.fundedGlobalRewards(asset) - book.treasury;
+        book.fees = custody.reservedByAccount(custody.feeCustodyAccount(), asset);
+    }
+
+    function _assertRevenue(
+        Fixture memory f,
+        address asset,
+        Revenue memory before,
+        uint256 gross,
+        uint256 holderBps,
+        uint256 stakerBps
+    ) private view {
+        Revenue memory afterFee = _revenueBook(f, asset);
+        uint256 holder = gross * holderBps / 10_000;
+        uint256 staker = gross * stakerBps / 10_000;
+        assertEq(afterFee.holders, before.holders + holder);
+        assertEq(afterFee.stakers, before.stakers + staker);
+        assertEq(afterFee.treasury, before.treasury + gross - holder - staker);
+        assertEq(afterFee.fees, before.fees + gross - holder);
+    }
 
     function test_BorrowToQuoteMatchesDirectAndRollsBackLateLimit() public {
         Fixture memory f = _prepare(true);
@@ -119,7 +248,12 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
         assertGt(cost, fees[2]);
         _approveZap(alice, cost);
         request.limit = cost;
+        Revenue[] memory before = _revenueBooks(f);
         _assertExactBuy(f, request, loanId, cost, true);
+        for (uint256 i; i < fees.length; ++i) {
+            assertFalse(globalRewards.canAccrueStakerRewards(selected.assets[i]));
+            _assertRevenue(f, selected.assets[i], before[i], fees[i], 4500, 0);
+        }
         assertEq(_creditBooks(f, loanId, sibling), direct);
         selected.maturity += baskets.basket(f.basketId).loanDuration;
         assertEq(keccak256(abi.encode(lending.loan(loanId))), keccak256(abi.encode(selected)));
@@ -218,6 +352,7 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
         assertGt(IStaticsBasketToken(f.token).rewardLedger().effectiveEligibleShares(), 0);
         assetA.approve(address(diamond), REWARDS);
         assertEq(holderRewards.fundBasketHolderRewards(f.basketId, address(assetA), REWARDS), REWARDS);
+        assertEq(holderRewards.basketHolderRewardReserve(f.basketId, address(assetA)), REWARDS);
 
         if (multihop) {
             intermediate = address(new MockERC20("Intermediate", "MID", 18));
@@ -332,7 +467,6 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
             assertEq(custody.reservedByAccount(custody.basketCustodyAccount(f.basketId), assets[i]), backed);
             assertEq(IERC20(assets[i]).balanceOf(address(diamond)) - custody.globalReservedByToken(assets[i]), DONATION);
         }
-        assertEq(holderRewards.basketHolderRewardReserve(f.basketId, address(assetA)), REWARDS);
     }
 
     function _assertTerminal(Fixture memory f) private view {
@@ -395,6 +529,7 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
                 backing,
                 custody.reservedByAccount(custody.feeCustodyAccount(), asset),
                 globalRewards.treasuryAccrued(asset),
+                globalRewards.fundedGlobalRewards(asset),
                 holderRewards.basketHolderRewardReserve(f.basketId, asset),
                 IStaticsBasketToken(f.token).rewardLedger().earned(alice, asset)
             )

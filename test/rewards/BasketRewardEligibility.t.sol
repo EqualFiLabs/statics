@@ -70,7 +70,7 @@ contract BasketRewardEligibilityTest is StaticsTestBase {
         assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 0);
         assertEq(IERC20(token).balanceOf(alice), eligibleBefore - burnShares);
         assertEq(_eligibleWalletShares(token), eligibleBefore - burnShares);
-        assertEq(StaticsBasketToken(token).rewardLedger().earned(alice, address(assetA)), earnedBefore);
+        assertGt(StaticsBasketToken(token).rewardLedger().earned(alice, address(assetA)), earnedBefore);
     }
 
     function _eligibleWalletShares(address token) private view returns (uint256 eligible) {

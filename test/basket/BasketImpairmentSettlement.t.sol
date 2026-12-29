@@ -112,9 +112,23 @@ contract BasketImpairmentSettlementTest is BasketImpairmentTestBase {
         vm.warp(quote.recoverableAt + 1);
         uint256 supply = IERC20(token).totalSupply();
         uint256 beforeHealthy = assetA.balanceOf(bob);
+        uint256 holderAmount = quote.protocolAmounts[0] * 4_500 / 10_000;
+        vm.expectEmit(true, true, true, true, address(diamond));
+        emit IStaticsLending.BasketCreditFeeDistributed(
+            loanId,
+            id,
+            address(assetA),
+            IStaticsLending.BasketCreditFeeKind.Recovery,
+            quote.protocolAmounts[0],
+            holderAmount,
+            0,
+            quote.protocolAmounts[0] - holderAmount
+        );
         vm.prank(bob);
         lending.recover(loanId);
         assertEq(assetA.balanceOf(bob) - beforeHealthy, quote.callerAmounts[0]);
+        assertEq(holderRewards.basketHolderRewardReserve(id, address(assetA)), holderAmount);
+        assertEq(holderRewards.basketHolderRewardReserve(id, address(bad)), 0);
         assertEq(IERC20(token).totalSupply(), supply - quote.burnShares);
         assertEq(lending.outstandingPrincipal(id, address(bad)), 0);
         assertEq(lending.outstandingPrincipal(id, address(assetA)), 0);

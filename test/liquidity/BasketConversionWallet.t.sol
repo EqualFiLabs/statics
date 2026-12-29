@@ -72,13 +72,26 @@ contract BasketConversionWalletTest is BasketConversionTestBase {
         _approveSecondWallet(f.token);
         _convert(f, bob, true, false, TRADE_SHARES);
         address asset = address(assetA);
-        uint256 earned = holderRewards.basketHolderEarned(f.basketId, alice, asset);
-        assertGt(earned, 0);
+        uint256 priorEarned = holderRewards.basketHolderEarned(f.basketId, alice, asset);
+        assertEq(priorEarned, FEE_PER_CONSTITUENT);
+        uint256 priorReserve = holderRewards.basketHolderRewardReserve(f.basketId, asset);
+        assertEq(priorReserve, priorEarned);
 
         vm.prank(alice);
         (uint256 loanId,) = lending.borrow(f.basketId, 2 ether, alice);
         IStaticsLending.LoanView memory loan = lending.loan(loanId);
         assertEq(loan.borrower, alice);
+        assertEq(loan.feeShares, 0.02 ether);
+        assertEq(ledger.effectiveEligibleShares(), 9.98 ether);
+
+        // A 0.02-share burn releases 0.00002 underlying. The 45% holder allocation funds 9e12 units.
+        uint256 creditReward = 9e12;
+        assertEq(holderRewards.basketHolderRewardReserve(f.basketId, asset) - priorReserve, creditReward);
+        // Indexing over the post-burn supply leaves one unit to reconcile when Alice exits.
+        uint256 earned = priorEarned + creditReward - 1;
+        assertEq(holderRewards.basketHolderEarned(f.basketId, alice, asset), earned);
+        assertEq(holderRewards.basketHolderEarned(f.basketId, bob, asset), 0);
+
         _assertLockedSellsPreserveState(f, token);
         _repay(loanId, loan);
         _assertFullExitAndClaim(f, token, asset, earned);
@@ -112,11 +125,18 @@ contract BasketConversionWalletTest is BasketConversionTestBase {
         assertEq(IERC20(f.token).balanceOf(alice), 0);
         assertEq(token.rewardLedger().effectiveEligibleShares(), 0);
         assertEq(holderRewards.basketHolderEarned(f.basketId, alice, asset), earned);
+        assertEq(holderRewards.basketHolderRewardReserve(f.basketId, asset), earned + 1);
+        assertEq(token.rewardLedger().treasuryDust(asset), 1);
 
         uint256 walletBefore = IERC20(asset).balanceOf(alice);
+        uint256 treasuryBefore = globalRewards.treasuryAccrued(asset);
         vm.prank(alice);
         assertEq(holderRewards.claimBasketHolderRewards(f.basketId, 2)[1], earned);
         assertEq(IERC20(asset).balanceOf(alice) - walletBefore, earned);
+        assertEq(holderRewards.basketHolderEarned(f.basketId, alice, asset), 0);
+        assertEq(globalRewards.treasuryAccrued(asset) - treasuryBefore, 1);
+        assertEq(holderRewards.basketHolderRewardReserve(f.basketId, asset), 0);
+        assertEq(token.rewardLedger().treasuryDust(asset), 0);
         _assertBacking(f);
     }
 

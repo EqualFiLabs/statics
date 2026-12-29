@@ -46,6 +46,8 @@ contract IsolationFlowFV is StaticsTestBase {
 
     function setUp() public override {
         super.setUp();
+        // This history isolates its manually funded rewards and exact one-unit dust.
+        lending.setBasketCreditFeeAllocation(0, 0);
         vm.warp(100 hours);
         keeper = makeAddr("basket isolation keeper");
         assets = [assetA, assetB, new MockERC20("Asset C", "C", 18)];

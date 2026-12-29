@@ -707,7 +707,7 @@ contract SelectorManifestTest is Test {
 
     function testLendingSelectorManifestIsExactAndCollisionFree() public pure {
         bytes4[] memory actual = StaticsSelectors.lending();
-        bytes4[] memory expected = new bytes4[](10);
+        bytes4[] memory expected = new bytes4[](12);
         expected[0] = IStaticsLending.borrow.selector;
         expected[1] = IStaticsLending.repay.selector;
         expected[2] = IStaticsLending.extend.selector;
@@ -718,7 +718,11 @@ contract SelectorManifestTest is Test {
         expected[7] = IStaticsLending.loan.selector;
         expected[8] = IStaticsLending.outstandingPrincipal.selector;
         expected[9] = IStaticsLending.recoveryGracePeriod.selector;
+        expected[10] = IStaticsLending.setBasketCreditFeeAllocation.selector;
+        expected[11] = IStaticsLending.basketCreditFeeAllocation.selector;
         assertEq(actual.length, expected.length);
+        assertEq(actual[10], bytes4(0xf234b152));
+        assertEq(actual[11], bytes4(0x9ebd0e8c));
         for (uint256 i; i < actual.length; ++i) {
             assertEq(actual[i], expected[i]);
             for (uint256 j; j < i; ++j) {

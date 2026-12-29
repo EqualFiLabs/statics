@@ -165,6 +165,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         uint256[] memory grossAmounts = new uint256[](2);
         grossAmounts[0] = Math.mulDiv(requiredFees[0], 100, 99, Math.Rounding.Ceil);
         grossAmounts[1] = requiredFees[1] + 1;
+        vm.warp(block.timestamp + 25 hours);
         taxed.mint(alice, grossAmounts[0]);
         assetB.mint(alice, grossAmounts[1]);
         uint256 revenueABefore = globalRewards.treasuryAccrued(address(taxed));
@@ -175,8 +176,12 @@ contract LendingAndFlashTest is StaticsTestBase {
         assertGe(received[0], requiredFees[0]);
         assertEq(received[0], grossAmounts[0] * 99 / 100);
         assertEq(received[1], grossAmounts[1]);
-        assertEq(globalRewards.treasuryAccrued(address(taxed)), revenueABefore + received[0]);
-        assertEq(globalRewards.treasuryAccrued(address(assetB)), revenueBBefore + received[1]);
+        uint256 holderAmountA = received[0] * 4_500 / 10_000;
+        uint256 holderAmountB = received[1] * 4_500 / 10_000;
+        assertEq(holderRewards.basketHolderRewardReserve(basketId, address(taxed)), holderAmountA);
+        assertEq(holderRewards.basketHolderRewardReserve(basketId, address(assetB)), holderAmountB);
+        assertEq(globalRewards.treasuryAccrued(address(taxed)), revenueABefore + received[0] - holderAmountA);
+        assertEq(globalRewards.treasuryAccrued(address(assetB)), revenueBBefore + received[1] - holderAmountB);
         assertEq(custody.globalReservedByToken(address(taxed)), taxed.balanceOf(address(diamond)));
     }
 
@@ -337,7 +342,9 @@ contract LendingAndFlashTest is StaticsTestBase {
         assertEq(assetA.balanceOf(bob), 0.4 ether);
         vm.prank(alice);
         uint256[] memory pending = globalRewards.pendingRewards(scenario.stakingPositionId, scenario.rewardAssets);
-        assertEq(pending[0], 1.44 ether);
+        assertEq(pending[0], 0.72 ether);
+        assertEq(holderRewards.basketHolderRewardReserve(scenario.basketId, address(assetA)), 0.72 ether);
+        assertGt(holderRewards.basketHolderEarned(scenario.basketId, alice, address(assetA)), 0);
         assertEq(globalRewards.treasuryAccrued(address(assetA)), 0.16 ether);
         assertEq(lending.outstandingPrincipal(scenario.basketId, address(assetA)), 0);
         assertEq(baskets.vaultBalance(scenario.basketId, address(assetA)), scenario.launchVault + 158 ether);

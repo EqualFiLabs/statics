@@ -8,6 +8,7 @@ import {BasketRedemptionFacet} from "../../src/facets/BasketRedemptionFacet.sol"
 import {GlobalRewardsFacet} from "../../src/facets/GlobalRewardsFacet.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
+import {LibBasketCreditRevenue} from "../../src/libraries/LibBasketCreditRevenue.sol";
 import {LibBasket} from "../../src/libraries/LibBasket.sol";
 import {LibCustody} from "../../src/libraries/LibCustody.sol";
 import {LibGlobalRewards} from "../../src/libraries/LibGlobalRewards.sol";
@@ -42,6 +43,8 @@ contract IsolationFVHost is PackedSettlementHost, BasketHolderRewardsFacet {
         LibBasket.BasketStorage storage baskets = LibBasket.basketStorage();
         baskets.treasury = treasury;
         baskets.basketCount = 2;
+        // Keep the manually funded one-unit dust fixture exact under an all-treasury allocation.
+        LibBasketCreditRevenue.setAllocation(0, 0);
 
         LibBasket.Basket storage first = baskets.baskets[0];
         first.bundleAmounts[0] = 2 ether;

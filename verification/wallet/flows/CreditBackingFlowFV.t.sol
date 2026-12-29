@@ -138,6 +138,7 @@ contract CreditBackingFlowFV is BasketImpairmentTestBase {
     }
 
     function _open(uint256 index, address owner, uint256 amount) private {
+        uint256 supply = shares.totalSupply();
         vm.prank(owner);
         (uint256 loanId,) = lending.borrow(id, amount, owner);
         loanIds[index] = loanId;
@@ -145,6 +146,22 @@ contract CreditBackingFlowFV is BasketImpairmentTestBase {
         assertGt(opened[index].principals[0], 0);
         assertGt(opened[index].principals[1], 0);
         assertGt(shares.spendableBalanceOf(owner), 0);
+        for (uint256 leg; leg < 2; ++leg) {
+            _recordCreditRevenue(leg, _backing(leg, supply) - _backing(leg, shares.totalSupply()));
+        }
+    }
+
+    function _recordCreditRevenue(uint256 leg, uint256 gross) private {
+        address currency = address(_asset(leg));
+        uint256 allocated = gross * 4500 / 10_000;
+        reservesBefore[leg] += allocated;
+        assertEq(holderRewards.basketHolderRewardReserve(id, currency), reservesBefore[leg]);
+        for (uint256 i; i < 3; ++i) {
+            uint256 earned = ledger.earned(_actor(i), currency);
+            assertGe(earned, earnedBefore[leg][i]);
+            assertLe(earned, earnedBefore[leg][i] + allocated + 1);
+            earnedBefore[leg][i] = earned;
+        }
     }
 
     function _extendAfterLateFailure() private {
@@ -173,6 +190,8 @@ contract CreditBackingFlowFV is BasketImpairmentTestBase {
         assertEq(received[0], fees[0]);
         assertEq(received[1], fees[1] + 1);
         opened[0].maturity += 30 days;
+        _recordCreditRevenue(0, received[0]);
+        _recordCreditRevenue(1, received[1]);
         _reconcile(7, false);
     }
 
@@ -260,7 +279,8 @@ contract CreditBackingFlowFV is BasketImpairmentTestBase {
 
         uint256 supply = shares.totalSupply();
         uint256 burned = opened[index].debtShares + opened[index].penaltyShares;
-        uint256 bountyA = (_backing(0, supply) - _backing(0, supply - burned) - opened[index].principals[0]) / 5;
+        uint256 penaltyA = _backing(0, supply) - _backing(0, supply - burned) - opened[index].principals[0];
+        uint256 bountyA = penaltyA / 5;
         uint256 priorA = assetA.balanceOf(bob);
         uint256 priorB = impaired ? 0 : bad.balanceOf(bob);
         vm.prank(bob);
@@ -268,9 +288,12 @@ contract CreditBackingFlowFV is BasketImpairmentTestBase {
         assertEq(shares.totalSupply(), supply - burned);
         assertGt(bountyA, 0);
         assertEq(assetA.balanceOf(bob), priorA + bountyA);
+        _recordCreditRevenue(0, penaltyA - bountyA);
         if (!impaired) {
-            uint256 bountyB = (_backing(1, supply) - _backing(1, supply - burned) - opened[index].principals[1]) / 5;
+            uint256 penaltyB = _backing(1, supply) - _backing(1, supply - burned) - opened[index].principals[1];
+            uint256 bountyB = penaltyB / 5;
             assertEq(bad.balanceOf(bob), priorB + bountyB);
+            _recordCreditRevenue(1, penaltyB - bountyB);
         }
         _assertTerminal(loanId);
     }
