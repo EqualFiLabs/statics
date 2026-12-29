@@ -189,9 +189,9 @@ class Acceptance(unittest.TestCase):
                     with self.subTest(witness=witness, replacement=replacement), self.assertRaises(RuntimeError):
                         replay.check_forge_inventory(witness_log.replace(line, replacement), replay.CREDIT_WITNESSES)
 
-    def test_reward_transition_counts_require_distinct_named_witnesses(self):
-        transitions = replay.REWARD_TRANSITIONS
-        expected = replay.REWARD_SYMBOLIC
+    def test_transition_counts_require_distinct_named_witnesses(self):
+        transitions = replay.REWARD_TRANSITIONS | replay.SETTLEMENT_TRANSITIONS
+        expected = replay.REWARD_SYMBOLIC | replay.SETTLEMENT_SYMBOLIC
         replay.check_reward_transition_witnesses(transitions, expected)
         for contract, checks in transitions.items():
             name, sibling = list(checks)[:2]
@@ -206,8 +206,8 @@ class Acceptance(unittest.TestCase):
                 with self.subTest(contract=contract, checks=altered), self.assertRaises(RuntimeError):
                     replay.check_reward_transition_witnesses(transitions | {contract: altered}, expected)
 
-    def test_reward_symbolic_results_require_exact_successful_paths(self):
-        for contract, expected in replay.REWARD_SYMBOLIC.items():
+    def test_symbolic_results_require_exact_successful_paths(self):
+        for contract, expected in (replay.REWARD_SYMBOLIC | replay.SETTLEMENT_SYMBOLIC).items():
             suite = f".tooling/proof/{contract}.t.sol:{contract}"
             cases = [dict(name=name, exitcode=0, num_models=0, num_bounded_loops=0, num_paths=[count, count, 0])
                      for name, count in expected.items()]
@@ -232,8 +232,9 @@ class Acceptance(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             check(altered)
 
-    def test_reward_flow_and_witness_results_reject_missing_or_replaced_cases(self):
-        for inventory in (replay.REWARD_FLOWS, replay.REWARD_WITNESSES):
+    def test_flow_and_witness_results_reject_missing_or_replaced_cases(self):
+        for inventory in (replay.REWARD_FLOWS, replay.REWARD_WITNESSES,
+                          replay.SETTLEMENT_FLOWS, replay.SETTLEMENT_WITNESSES):
             log = passing_forge_log(inventory)
             replay.check_forge_inventory(log, inventory)
             for suite, names in inventory.items():
@@ -248,7 +249,7 @@ class Acceptance(unittest.TestCase):
                         with self.subTest(name=name, replacement=replacement), self.assertRaises(RuntimeError):
                             replay.check_forge_inventory(log.replace(line, replacement), inventory)
 
-    def test_reward_models_require_the_named_rules_and_witness_files(self):
+    def test_models_require_the_named_rules_and_witness_files(self):
         for family in sorted(replay.REACH_QUERY_MODELS):
             expected = replay.MODEL_RULES[family]
             rules = [dict(rule=name, reach="sat", negated="unsat") for name in sorted(expected)]
@@ -301,7 +302,7 @@ class Acceptance(unittest.TestCase):
                 second.write_text(other)
                 self.assertEqual(check(), rules)
 
-    def test_reward_models_require_independent_cvc5_sat_and_unsat_results(self):
+    def test_models_require_independent_cvc5_sat_and_unsat_results(self):
         rule = dict(rule="sample", reach="sat", negated="unsat")
         answers = (
             ("unsat", "sat"),
@@ -311,7 +312,7 @@ class Acceptance(unittest.TestCase):
             ("sat", "sat"),
             ("unknown", "sat"),
         )
-        for family in ("accrual", "claims", "isolation"):
+        for family in sorted(replay.REACH_QUERY_MODELS):
             for primary, reach in answers:
                 with self.subTest(family=family, primary=primary, reach=reach), tempfile.TemporaryDirectory() as temporary:
                     calls = []
@@ -425,13 +426,15 @@ class Acceptance(unittest.TestCase):
     def test_required_inventories_keep_all_groups(self):
         self.assertEqual({key: len(rules) for key, rules in replay.MODEL_RULES.items()},
                          {"history": 41, "encoding": 113, "masks": 7, "credit": 28, "accrual": 33, "claims": 14,
-                          "isolation": 30})
-        self.assertEqual(replay.REACH_QUERY_MODELS, {"accrual", "claims", "isolation"})
+                          "isolation": 30, "settlement": 26, "conversion": 26})
+        self.assertEqual(replay.REACH_QUERY_MODELS, {"accrual", "claims", "isolation", "settlement", "conversion"})
         self.assertLessEqual({"creditBackingRepayThenRecover", "creditBackingRecoverThenRepay"},
                              replay.MODEL_RULES["credit"])
-        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 46)
+        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 51)
         self.assertEqual(sum(map(len, replay.REWARD_FLOWS.values())), 8)
         self.assertEqual(sum(map(len, replay.REWARD_WITNESSES.values())), 14)
+        self.assertEqual(sum(map(len, replay.SETTLEMENT_FLOWS.values())), 7)
+        self.assertEqual(sum(map(len, replay.SETTLEMENT_WITNESSES.values())), 9)
         self.assertEqual(sum(map(len, replay.BASELINE_REGRESSIONS.values())), 28)
         self.assertEqual(sum(map(len, replay.WALLET_FLOWS.values())), 20)
         self.assertEqual(sum(map(len, replay.WALLET_WITNESSES.values())), 45)

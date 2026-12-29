@@ -109,12 +109,13 @@ A failed run can leave useful logs but never qualifies as a complete pass.
 | Stage | Required evidence |
 | --- | --- |
 | Local Certora | 22 rules across ten specifications. The ledger spec checks dust separation, funding accounting and isolation of earned amounts on claim. A separate bounded claim rule checks isolation of stored unpaid credit. Assertions, positive witnesses and basic non-vacuity checks must all resolve. |
-| Mathematical models | 41 reward history, 113 packed-format, 7 bitmap, 28 credit, backing and custody, 33 accrual, 14 claim composition and 30 cross-basket isolation obligations. Each requires a satisfiable witness and an unsatisfiable negation in Z3, followed by independent cvc5 validation of the negation. Accrual, claim composition and cross-basket isolation also replay each positive premise in cvc5 with the named scalar assignments from the Z3 witness. The bitmap model also enumerates the 131,071 valid masks at 17 reward positions. |
-| Halmos | 46 bounded checks, including 10 compact checks, three credit and backing checks, four accrual checks, two claim composition checks and two cross-basket isolation checks. The collection harness also executes the pinned PoolManager bytecode. Its runtime may differ from the compiler artifact only at the declared immutable slot. |
+| Mathematical models | 41 reward history, 113 packed-format, 7 bitmap, 28 credit, backing and custody, 33 accrual, 14 claim composition, 30 cross-basket isolation, 26 fee settlement and 26 conversion custody obligations. Each requires a satisfiable witness and an unsatisfiable negation in Z3, followed by independent cvc5 validation of the negation. Accrual, claim composition, cross-basket isolation, fee settlement and conversion custody also replay each positive premise in cvc5 with the named scalar assignments from the Z3 witness. The bitmap model also enumerates the 131,071 valid masks at 17 reward positions. |
+| Halmos | 51 bounded checks, including 10 compact checks, three credit and backing checks, four accrual checks, two claim composition checks, two cross-basket isolation checks, three fee settlement checks and two conversion custody checks. The collection harness also executes the pinned PoolManager bytecode. Its runtime may differ from the compiler artifact only at the declared immutable slot. |
 | Foundry wallet suite | 28 existing integration tests, 20 wallet flow tests, 45 concrete witnesses and 64 custody matrix tests covering 65,536 ordered deposit pairs. The flow suite includes 16 bilateral matrix sections covering 128 fixed seed cases. It also runs two 1,024-case fuzz campaigns and a 256-run invariant campaign at depth 50 with zero reverts. |
 | Foundry compact suite | 46 existing regression tests, including unrestricted and restricted production arbitrage, six new composed flows and 16 additional concrete witnesses. The production codec suite checks two independent-reference vectors for each of the 512 supported count and width combinations, all 16 zero-vector counts, 1,520 malformed payloads across the shape matrix and separate header and count boundaries. The compact regressions use 64 cases per fuzz test. The batch history uses 1,024. |
 | Foundry credit and backing suite | Five concrete witnesses for the bounded credit checks and two Diamond flows for the close orders with healthy and impaired redemption. |
 | Foundry reward history suite | Fourteen concrete witnesses for the bounded accrual, claim and isolation checks and eight composed Diamond flow tests. |
+| Foundry fee settlement and conversion custody suite | Nine named witnesses for the bounded checks and seven composed Diamond and PoolManager flows. |
 
 - Solidity uses Cancun, 200 optimizer runs and IPFS metadata with CBOR.
   Statics uses solc 0.8.33. Dependency compilation follows the repository's
@@ -258,15 +259,50 @@ A failed run can leave useful logs but never qualifies as a complete pass.
   positions across the baskets and use staggered maturity and a batch claim
   with a repeated beneficiary. They execute both close orders, failed late
   redemption with retry, terminal claims, and treasury settlement.
+- The fee settlement model checks gross and net rounding, complete specified
+  fills, fee allocation with POL and staker branches, holder eligibility and
+  capacity at both pricing and collection, the treasury tip, and the
+  realized-proceeds cap for primary redemption. It assumes authenticated
+  claims, representable arithmetic, full specified fills and exact transfers.
+  Holder fallback is part of the treasury allocation, with the fallback
+  amount excluded from the tip base.
+- The bounded fee settlement fixture runs the production hook's specified-leg
+  callback, reward ledger, claim authorization and maintenance facet. A
+  prefunded manager model supplies custody and claim operations. The fixture
+  uses 64,027 raw units, configured input and output rates of 1,703 and 4,791
+  pips respectively, and two eligibility outcomes before collecting BasketToken
+  claims. It also exercises a zero-payout redemption with the configured fee
+  above proceeds. The real PoolManager flows run priced swaps, collect and
+  pay BasketTokens, handle eligibility and capacity loss, and reconcile
+  backing, rewards and treasury under capped redemption.
+- The conversion model follows signed manager deltas in one arbitrary currency,
+  including intermediate currencies shared across routes and a constituent
+  that is also the quote currency. Its fold covers up to four hops per route
+  and 16 constituents. Market prices, complete fills, liquidity and exact
+  transfers are premises. The custody transitions cover buy delivery, sell
+  redemption, prefund and residual refunds, terminal custody and atomic
+  rollback with a failed bound. The bounded zap fixture executes a
+  direct-quote constituent through the production zap and conversion and
+  redemption facets with a modeled manager. It covers fixed trade sizes of
+  32 and 64 raw shares, late aggregate buy and sell failures with retries,
+  exact allowances, donated balances, excluded weight and repeated callback
+  rejection using the original parameters.
+- The real conversion flows use a Diamond, PoolManager, two-hop routes with a
+  shared intermediate and a direct quote leg. They check both zap directions
+  and a prefunded routed sell. The zap paths leave zero directional
+  BasketToken budget in the fixture. The routed wallet sell can leave the
+  observed inbound budget in transient storage after the manager relocks.
+  The fixture checks the closed manager and zero remaining currency deltas.
+  The unused inbound budget expires at the end of the transaction.
 - The replay pins each required Foundry suite and test signature, the CVL
   identities and positive expressions, the model witness names, the identity
-  of each accrual, claim and isolation reach query, and the required count of
+  of each independently replayed reach query, and the required count of
   successful Halmos paths per check. Each reach query retains the full positive premise and
   binds only named scalar constants from the Z3 model. The negation runs over
   the original rule guard. Each successful branch of a new transition has a
   distinct named concrete witness. The replay also verifies codec counts, matrix
   partitions and named fuzz and invariant campaigns. It records the accepted
-  Foundry inventories and reward transition witness mapping in `passed.json`,
+  Foundry inventories and transition witness mappings in `passed.json`,
   validates the compiled facet and adapter ABIs, and records metadata-bearing
   bytecode hashes.
 

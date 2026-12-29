@@ -297,7 +297,7 @@ def main():
     print("Passed", args.only or "all required checks", flush=True)
 
 
-REACH_QUERY_MODELS = {"accrual", "claims", "isolation"}
+REACH_QUERY_MODELS = {"accrual", "claims", "isolation", "settlement", "conversion"}
 MODEL_RULES = {
     "history": {
         "empty", "claimsCovered", "indexToAggregate", "fund", "checkpoint", "claim", "takeDust",
@@ -349,6 +349,25 @@ MODEL_RULES = {
         "claimBatchSuccessfulEndpointRoutesDust", "claimEmptyBatchRoutesOnlyDust",
         "claimBatchLateFailureRollsBackPrefix", "claimBatchRetryMatchesSuccessfulFold",
     },
+    "settlement": {
+        "swapFeeRateProductBounds", "swapExactInputFeeAndFill", "swapExactOutputFeeProduct",
+        "swapExactOutputMinimumGross", "swapExactInputSignedSettlement", "swapExactOutputSignedSettlement",
+        "swapAllocationPolDisabled", "swapAllocationPolProfile", "swapAllocationPolOverride",
+        "swapAllocationPolOverrideCapped", "swapAllocationRoundsToTreasury", "swapMaintenanceTipProductBound",
+        "swapCollectionKeepsHolderAndGlobal", "swapCollectionZeroEligibility", "swapCollectionChecksAggregateCapacity",
+        "swapCollectionLosesEligibility", "swapCollectionLosesCapacity", "swapCollectionReceiptRecheck",
+        "swapCollectionConservesAllTimingCombinations", "swapPricingThroughCollection", "swapBasketTokenPayment",
+        "redemptionBackingProductBound", "redemptionHolderProductBound", "redemptionFeeCappedAtProceeds",
+        "redemptionFeeEqualToProceeds", "redemptionFeeLeavesPositivePayout",
+    },
+    "conversion": (
+        {f"conversion{direction}{transition}" for direction in ("Buy", "Sell")
+         for transition in ("HopStart", "HopStep", "HopIdentity", "HopZero", "ConstituentSettlement",
+                            "CurrencySettlement", "LegFoldStart", "LegFold", "WalletSettlement",
+                            "ExistingAllowance", "LateLimitRollback")} |
+        {"conversionRoutedSellExactPrefund", "conversionRoutedSellPrefundRefund",
+         "conversionRoutedSellPrefundRefundUnavailable", "conversionRoutedSellQuoteLimitRollback"}
+    ),
     "isolation": (
         {f"isolation{transition}{basket}"
          for transition in ("Mint", "Borrow", "Extend", "Repay", "Recover", "Redeem", "Fund", "Claim", "RouteDust")
@@ -597,6 +616,45 @@ REWARD_WITNESSES = {
 }
 
 
+SETTLEMENT_FLOWS = {
+    "test/liquidity/SettlementFlowFV.t.sol:SettlementFlowFV": cases("""
+        test_PricedClaimsSurviveHolderMaturityUntilPaidInBasketToken
+        test_DelayedCollectionFallsBackWhenEligibilityDisappears
+        test_DelayedCollectionFallsBackWhenCapacityShrinks
+        test_RedemptionFeeAboveProceedsCapsAtBacking
+    """),
+    "test/liquidity/ConversionCustodyFlowFV.t.sol:ConversionCustodyFlowFV": cases("""
+        test_ZapBuyMultihopCustodyAndLateRollback test_ZapSellMultihopCustodyAndLateRollback
+        test_RoutedSellMultihopCustodyAndLateRollback
+    """),
+}
+
+SETTLEMENT_TRANSITIONS = {
+    "SettlementFV": {
+        "check_ExactInputBasketTokenSettlement(bool)": cases("""
+            testReachabilityExactInputHolderPayout testReachabilityExactInputDelayedFallback
+        """),
+        "check_ExactOutputBasketTokenSettlement(bool)": cases("""
+            testReachabilityExactOutputHolderPayout testReachabilityExactOutputDelayedFallback
+        """),
+        "check_RedemptionFeeCap()": cases("testReachabilityRedemptionFeeCap"),
+    },
+    "ConversionCustodyFV": {
+        "check_CompactRoundTrip(bool)": cases("""
+            testReachabilityCompactSmallRoundTrip testReachabilityCompactLargeRoundTrip
+        """),
+        "check_CompactLateFailureAndRetry(bool)": cases("""
+            testReachabilityCompactLateBuyFailureAndRetry testReachabilityCompactLateSellFailureAndRetry
+        """),
+    },
+}
+
+SETTLEMENT_WITNESSES = {
+    f".tooling/proof/{contract}.t.sol:{contract}": set().union(*checks.values())
+    for contract, checks in SETTLEMENT_TRANSITIONS.items()
+}
+
+
 COMPACT_REGRESSIONS = {
     "test/libraries/LibPackedAmounts.t.sol:LibPackedAmountsTest": cases("""
         testGoldenVectors testZeroEncodingAtConstituentLimit testRejectsInvalidWidthsAndLengths
@@ -820,12 +878,14 @@ def flows(out, env):
                              for name in names if name.startswith("testFuzz")], 1024)
     forge_named(d, "credit-flows", CREDIT_FLOWS, forge, default)
     forge_named(d, "reward-flows", REWARD_FLOWS, forge, default)
+    forge_named(d, "settlement-flows", SETTLEMENT_FLOWS, forge, default)
 
     rows = {}
     companions = ("StaticsBasketToken StaticsBasketRewardLedger ProtocolPoolMaintenanceFacet "
                   "StaticsBasketHook GlobalRewardsFacet PositionManager Permit2 BilateralFV FullExitFV "
                   "WalletHistoryFV").split()
-    flow_contracts = [suite.rsplit(":", 1)[1] for suite in COMPACT_FLOWS | CREDIT_FLOWS | REWARD_FLOWS]
+    flow_suites = COMPACT_FLOWS | CREDIT_FLOWS | REWARD_FLOWS | SETTLEMENT_FLOWS
+    flow_contracts = [suite.rsplit(":", 1)[1] for suite in flow_suites]
     for name in (*companions, *COMPACT_ABI, *flow_contracts):
         obj = artifact(d / "out", name, rows)
         if name in COMPACT_ABI:
@@ -862,6 +922,19 @@ REWARD_SYMBOLIC = {
     "IsolationFV": {"check_CloseAndExitOrder(bool)": 2, "check_LateRedemptionRollback()": 1},
 }
 
+SETTLEMENT_SYMBOLIC = {
+    "SettlementFV": {
+        "check_ExactInputBasketTokenSettlement(bool)": 2,
+        "check_ExactOutputBasketTokenSettlement(bool)": 2,
+        "check_RedemptionFeeCap()": 1,
+    },
+    "ConversionCustodyFV": {
+        "check_CompactRoundTrip(bool)": 2,
+        "check_CompactLateFailureAndRetry(bool)": 2,
+    },
+}
+
+
 SYMBOLIC = {
     "MathFV": {"check_age(uint16)": 2, "check_hourCeiling(uint32)": 1, "check_rayCarry(uint128,uint16)": 2},
     "WalletFV": {
@@ -892,6 +965,7 @@ SYMBOLIC = {
     "MaskFV": {"check_selected(uint32)": 7, "check_invalid(uint32)": 2},
     "CreditBackingFV": {name: len(witnesses) for name, witnesses in CREDIT_TRANSITIONS.items()},
     **REWARD_SYMBOLIC,
+    **SETTLEMENT_SYMBOLIC,
 }
 
 DIAGNOSTIC_SYMBOLIC = {
@@ -946,7 +1020,8 @@ def check_symbolic(contract, data, expected, *, diagnostic=False):
 
 
 def evm(out, env, only):
-    check_reward_transition_witnesses(REWARD_TRANSITIONS, REWARD_SYMBOLIC)
+    check_reward_transition_witnesses(REWARD_TRANSITIONS | SETTLEMENT_TRANSITIONS,
+                                      REWARD_SYMBOLIC | SETTLEMENT_SYMBOLIC)
     pm = flows(out, env)
     d = isolate(out, "symbolic")
     src = ".tooling/proof"
@@ -960,7 +1035,8 @@ def evm(out, env, only):
     foundry_config(d, env)
     concrete = dict(env, FOUNDRY_CODE_SIZE_LIMIT="250000")
     tests = ["forge", "test", "--threads", "2", "-vv"]
-    specialized_suites = COMPACT_WITNESSES | CREDIT_WITNESSES | REWARD_WITNESSES | CUSTODY_MATRIX
+    specialized_suites = (COMPACT_WITNESSES | CREDIT_WITNESSES | REWARD_WITNESSES
+                          | SETTLEMENT_WITNESSES | CUSTODY_MATRIX)
     excluded = "^(?:" + "|".join(sorted(suite.rsplit(":", 1)[1] for suite in specialized_suites)) + ")$"
     witnesses = run(d, "witness", tests + ["--no-match-contract", excluded], concrete)
     check_forge_inventory(witnesses, WALLET_WITNESSES)
@@ -968,6 +1044,7 @@ def evm(out, env, only):
     check_coverage(compact_witnesses[".tooling/proof/PackedFV.t.sol:PackedFV"], PACKED_COVERAGE)
     forge_named(d, "credit-witnesses", CREDIT_WITNESSES, tests, concrete)
     forge_named(d, "reward-witnesses", REWARD_WITNESSES, tests, concrete)
+    forge_named(d, "settlement-witnesses", SETTLEMENT_WITNESSES, tests, concrete)
     matrix = run(d, "matrix", tests + ["--match-contract", "^MatrixFV$", "--match-test", "^test_pair"], concrete)
     check_forge_inventory(matrix, CUSTODY_MATRIX)
     check_forge_sections(matrix, "MatrixFV")
@@ -989,6 +1066,18 @@ def evm(out, env, only):
             verify_manager(log, pm, rows)
         if contract == "IsolationFV":
             artifact(d / "out", "IsolationFVHost", rows, source="IsolationFV.t.sol")
+
+    if "SettlementFV" in selection:
+        for name in ("SettlementManagerFV", "SettlementHostFV", "SettlementHookFV"):
+            artifact(d / "out", name, rows, source="SettlementFV.t.sol")
+        for name in ("BasketSettlementFacet", "ProtocolPoolMaintenanceFacet", "StaticsBasketToken",
+                     "StaticsBasketRewardLedger"):
+            artifact(d / "out", name, rows)
+    if "ConversionCustodyFV" in selection:
+        for name in ("QuoteManagerFV", "ZapHostFV"):
+            artifact(d / "out", name, rows, source="ZapFV.t.sol")
+        for name in ("BasketConversionFacet", "BasketRedemptionFacet", "StaticsBasketConversionZap"):
+            artifact(d / "out", name, rows)
     (d / "bytecodes.json").write_text(json.dumps(rows, indent=2))
     inventories = {
         "baseline": BASELINE_REGRESSIONS,
@@ -1002,12 +1091,18 @@ def evm(out, env, only):
         "creditWitnesses": CREDIT_WITNESSES,
         "rewardFlows": REWARD_FLOWS,
         "rewardWitnesses": REWARD_WITNESSES,
+        "settlementFlows": SETTLEMENT_FLOWS,
+        "settlementWitnesses": SETTLEMENT_WITNESSES,
     }
     return {
         "halmos": results,
         "rewardTransitionWitnesses": {
             contract: {check: sorted(witnesses) for check, witnesses in checks.items()}
             for contract, checks in REWARD_TRANSITIONS.items() if contract in results
+        },
+        "settlementTransitionWitnesses": {
+            contract: {check: sorted(witnesses) for check, witnesses in checks.items()}
+            for contract, checks in SETTLEMENT_TRANSITIONS.items() if contract in results
         },
         "foundry": {**{label: sum(map(len, suites.values())) for label, suites in inventories.items()},
                     **PACKED_COVERAGE},
