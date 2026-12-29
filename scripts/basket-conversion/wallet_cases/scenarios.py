@@ -4,8 +4,9 @@ import random
 
 import execution as e
 from eth_abi import decode, encode
+from phase_two_pin import CONVERSION_REQUEST
 
-from .model import DAY, ET, MAX, RT, ZT, B, U, WalletModel, cd, selector
+from .model import DAY, ET, MAX, ZT, B, U, WalletModel, cd, selector
 
 
 class Scenarios(WalletModel):
@@ -225,8 +226,8 @@ class Scenarios(WalletModel):
             if path == "router":
                 pool, steps, _pre, bounds = decode(ET, bytes.fromhex(raw[10:]))
                 key, params, data = steps[0]
-                req = decode([RT], data)[0]
-                data = encode([RT], [(deadline, *req[1:])])
+                req = decode([CONVERSION_REQUEST], data)[0]
+                data = encode([CONVERSION_REQUEST], [(deadline, *req[1:])])
                 step = (key, (params[0], shares if buy else -shares, params[2]), data)
                 bounds = (
                     1 if late else 10**12,

@@ -6,6 +6,7 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/lib/common.sh"
 
 require_commands anvil cast forge jq tmux
+[[ -n "${ROBINHOOD_MAINNET:-}" ]] || fail "export ROBINHOOD_MAINNET before starting the rehearsal"
 cd_repo
 require_launch_pool_inputs
 

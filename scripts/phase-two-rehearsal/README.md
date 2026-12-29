@@ -1,12 +1,47 @@
 # Phase 2 Cast/Anvil rehearsal
 
-Use `scripts/phase-two-rehearsal/run-all.sh [new-evidence-directory]` from a
-clean, committed checkout with submodules. Install the Python dependencies
-listed in the [project README](../../README.md#phase-2-fork-rehearsal).
-The default output is a new directory under `.tooling/basket-conversion`.
-Use an unused directory there if supplying a destination. The runner also
-requires the pinned Foundry toolchain, tmux, jq, bc and the canonical private
-archive RPC configuration. Only reads go to the upstream RPC.
+## Clean checkout setup
+
+Check out the exact combined release candidate commit and keep the working tree
+clean. Install Bash, Git, tmux, jq, bc, Python 3.11 or newer with `venv`, and the
+Foundry release pinned in [`.foundry-version`](../../.foundry-version). `forge`,
+`cast` and `anvil` must all match that pin. With Foundryup installed, run
+`foundryup --install "$(cat .foundry-version)"` from the repository root.
+
+Initialize the public Solidity dependencies at the checkout's gitlink revisions.
+
+```sh
+git submodule update --init \
+  lib/createx lib/forge-std lib/halmos-cheatcodes lib/openzeppelin-contracts \
+  lib/openzeppelin-contracts-upgradeable lib/v4-periphery verification/morpho/vendor/morpho-blue
+git -C lib/v4-periphery submodule update --init lib/v4-core lib/permit2
+git -C lib/v4-periphery/lib/v4-core submodule update --init lib/openzeppelin-contracts lib/solmate
+
+python3 -m venv .tooling/rehearsal-venv
+. .tooling/rehearsal-venv/bin/activate
+python3 -m pip install eth-abi==5.2.0 eth-utils==6.0.0 pycryptodome==3.23.0 requests==2.32.3
+```
+
+Foundry may download the Solidity compilers required by the candidate and its
+pinned dependencies, including 0.8.33, 0.8.26 and 0.8.19. Independent artifact
+reproduction uses native solc `0.8.33+commit.64118f21`. Set `STATICS_SOLC` to that
+binary if it is installed outside Foundry's usual compiler cache.
+
+## Run the combined rehearsal
+
+Export `ROBINHOOD_MAINNET` in the invoking shell with an RPC URL that can read
+state at the requested block. Keep Python assertions enabled and reserve a free
+local port. The default is `18545`. If it is in use, set
+`STATICS_REHEARSAL_RPC_URL` to `http://127.0.0.1:<free-port>`.
+
+```sh
+scripts/phase-two-rehearsal/run-all.sh
+```
+
+An optional argument selects an unused directory under `.tooling/basket-conversion`
+for the release bundle. By default the runner chooses a new directory there. Only
+reads go to the upstream RPC. The release gate stops its Anvil after collecting
+the local evidence and retains the ignored artifacts for inspection.
 
 The runner reads the latest Robinhood mainnet block once, records the number
 and hash in `fork.json`, and starts one local Anvil at that block. It verifies
@@ -207,6 +242,8 @@ block and forks that exact hash, validates every candidate deployment transactio
 and runtime against a frozen release, executes the exact Safe cut, then
 executes the reviewed production General-pool and basket smoke payloads. All writes
 remain on loopback Anvil.
+
+Supply `ROBINHOOD_MAINNET` in the invoking shell as for the combined rehearsal.
 
 Both standalone hooks must already have a full explorer source match for the frozen
 solc 0.8.33 build and exact constructor arguments. A partial match, missing status,

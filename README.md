@@ -286,15 +286,10 @@ one-hour sequencer recovery grace. The required Robinhood fork CI job runs both.
 
 #### Phase 2 fork rehearsal
 
-Run the [combined rehearsal](scripts/phase-two-rehearsal/README.md) from a clean
-checkout with submodules initialized, the repository's Foundry version and a
-Python virtual environment. Load the private Robinhood archive RPC configuration.
-The runner captures the latest block number and hash once. Leave Python assertions enabled.
-
-```shell
-python3 -m pip install "eth-abi==5.2.0" "eth-utils==6.0.0" "pycryptodome==3.23.0" "requests==2.32.3"
-scripts/phase-two-rehearsal/run-all.sh
-```
+Follow the [clean checkout setup and replay instructions](scripts/phase-two-rehearsal/README.md)
+to install the pinned dependencies and supply your Robinhood mainnet RPC through
+`ROBINHOOD_MAINNET`. Run `scripts/phase-two-rehearsal/run-all.sh` from that checkout.
+The runner captures the latest block number and hash once unless you supply a replay pin.
 
 The runner uses one local Anvil fork of Robinhood mainnet. The existing Safe
 upgrades the deployed Statics Diamond once. The six wallet cases use that upgraded address.

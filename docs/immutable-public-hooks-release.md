@@ -43,17 +43,14 @@ forge test --match-path 'test/invariant/RestrictedSettlementInvariant.t.sol' -vv
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/public-hooks -p 'test_*.py' -v
 ```
 
-The opt-in fork test reads the canonical private RPC environment and never
-broadcasts. All deployments, staking, pool actions and the cut execute in the
+Supply the upstream URL in `ROBINHOOD_MAINNET` for the opt-in fork test. All
+deployments, staking, pool actions and the cut execute in the
 local Foundry EVM. Its fixture pins chain 4663 at block 88,780,151, 32 facet
 runtime hashes and 226 selectors. The pool inventory labels originated at block
 88,740,831; actual pool views and liabilities are read again at the fork block.
 No CreateX bytecode is etched in the fork test.
 
 ```sh
-set -a
-. /home/hooftly/.openclaw/workspace/.rpc
-set +a
 STATICS_PUBLIC_HOOK_FORK=true forge test --match-path test/deployment/ImmutablePublicHookUpgradeFork.t.sol -vv
 ```
 
@@ -63,7 +60,8 @@ analysis, remote formal gates, independent security review, or live qualificatio
 
 ## Freeze before any deployment
 
-Commit the entire reviewed candidate, then run:
+Follow the [combined rehearsal setup](../scripts/phase-two-rehearsal/README.md)
+for the exact reviewed candidate, then run:
 
 ```sh
 scripts/phase-two-rehearsal/run-all.sh .tooling/basket-conversion/REVIEWED_COMMIT

@@ -14,7 +14,8 @@ HELPERS = ROOT / "scripts/phase-one-rehearsal/helpers"
 sys.path.insert(0, str(HELPERS))
 from chain_gas_policy import transaction_limit
 from execution_evidence import append, capture, local_rpc, require, save  # noqa: E402
-from phase_two_pin import CANDIDATE_ROLES as ROLES, CONVERSION_SIGNATURES, FACET_COUNT, SELECTOR_COUNT, BLOCK_ENV, HASH_ENV, CHAIN_ID, fork_pin
+from phase_two_pin import (CANDIDATE_ROLES as ROLES, CONVERSION_SIGNATURES, CONVERSION_ZAP_ARGS,
+                           FACET_COUNT, SELECTOR_COUNT, BLOCK_ENV, HASH_ENV, CHAIN_ID, fork_pin)
 from wallet_evidence import validate_wallet_summary
 from selector_evidence import totals as selector_totals
 from phase_two_runtime import ZERO, abi, command, data, decoded, keccak, selector  # noqa: E402
@@ -22,7 +23,6 @@ from packed_amounts import unpack_amounts  # noqa: E402
 
 FORMAT = "statics-phase-two-production-candidate-v4"
 SMOKE_FORMAT = "statics-phase-two-production-smoke-v4"
-CONVERSION_ARGS = "(bytes32,uint256,address,(uint256,uint256,bytes,bytes32,(address[],(address,address,uint24,int24,address)[],bytes[])[]))"
 CONVERSION_MARKET = "basketConversionMarket(bytes32)(((address,address,uint24,int24,address),uint256,address,address,bool))"
 DEPLOYER = "0x4e59b44847b379578588920ca78fbf26c0b4956c"
 DEPLOYER_RUNTIME = "0x2fa86add0aed31f33a762c9d88e807c475bd51d0f52bd0955754b2608f7e4989"
@@ -820,7 +820,7 @@ class Preflight:
                     "no liquidity on reviewed conversion route")
         starting_quote = balance(quote)
         for mode, asset in (("buy", quote), ("sell", token)):
-            signature = mode + CONVERSION_ARGS
+            signature = mode + CONVERSION_ZAP_ARGS
             calldata = hex_data(smoke.get(mode), "conversion " + mode)
             require(calldata[:10].lower() == selector(signature), "conversion trade selector drift")
             pool_arg, amount, receiver, request = decoded(command(

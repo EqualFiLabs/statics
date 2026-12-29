@@ -5,6 +5,8 @@ from pathlib import Path
 import sys
 from urllib.request import Request, urlopen
 
+from rehearsal_rpc import upstream_url
+
 ARBGASINFO = "0x000000000000000000000000000000000000006c"
 ACCOUNTING = "0x612af178"
 
@@ -37,14 +39,12 @@ def transaction_limit(root, rpc):
 
 
 def capture(block_number, destination):
-    url = os.environ.get("ROBINHOOD_MAINNET")
-    if not url:
-        raise ValueError("ROBINHOOD_MAINNET is unavailable after canonical RPC setup")
+    url = upstream_url(os.environ)
 
     def rpc(method, params):
-        request = Request(url, json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)).encode(),
-                          {"Content-Type": "application/json"})
         try:
+            request = Request(url, json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)).encode(),
+                              {"Content-Type": "application/json"})
             with urlopen(request, timeout=60) as stream:
                 result = json.load(stream)
         except Exception:

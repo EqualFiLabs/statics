@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
+set +x
 set -Eeuo pipefail
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export STATICS_REHEARSAL_ARTIFACT_ROOT=${STATICS_REHEARSAL_ARTIFACT_ROOT:-"$SCRIPT_DIR/../../artifacts/phase-two-rehearsal"}
 export STATICS_REHEARSAL_RPC_URL=${STATICS_REHEARSAL_RPC_URL:-http://127.0.0.1:18545}
 source "$SCRIPT_DIR/../phase-one-rehearsal/lib/common.sh"
-require_commands anvil cast forge jq git tmux python3 bc
+require_commands anvil cast forge jq git tmux python3 bc mkfifo
+export FOUNDRY_PROFILE=default
 export FOUNDRY_BYTECODE_HASH=ipfs
 export FOUNDRY_CBOR_METADATA=true
 cd_repo
 if [[ "${STATICS_REHEARSAL_QUALIFICATION:-}" != true ]]; then
     # The release gate captures the block and calls this worker exactly once.
     [[ $# -le 1 ]] || fail "usage: run-all.sh [new-evidence-directory]"
-    set -a
-    source "$HOME/.openclaw/workspace/.rpc"
-    set +a
+    [[ -n "${ROBINHOOD_MAINNET:-}" ]] || fail "export ROBINHOOD_MAINNET before starting the rehearsal"
     python3 -c 'import eth_abi, eth_utils, requests; from Crypto.Hash import keccak'
     destination=${1:-".tooling/basket-conversion/phase-two-$(git rev-parse --short HEAD)-$(date -u +%Y%m%dT%H%M%SZ)"}
     exec python3 scripts/basket-conversion/release.py "$destination"
@@ -23,8 +23,10 @@ python3 -c 'from Crypto.Hash import keccak'
 : "${STATICS_REHEARSAL_FORK_BLOCK:?missing fork block}"
 : "${STATICS_REHEARSAL_FORK_HASH:?missing fork hash}"
 "$REHEARSAL_DIR/start-fork.sh"
+unset ROBINHOOD_MAINNET
 load_current_run
 export RUN_DIR RPC_URL HEAD_COMMIT FORK_BLOCK FORK_BLOCK_HASH
+assert_eq "$RPC_URL" "$STATICS_REHEARSAL_RPC_URL" 'local Anvil endpoint'
 assert_eq "$FORK_BLOCK" "$STATICS_REHEARSAL_FORK_BLOCK" 'reviewed fork block'
 assert_eq "$FORK_BLOCK_HASH" "$STATICS_REHEARSAL_FORK_HASH" 'reviewed fork block hash'
 export STATICS_DIAMOND_ADDRESS=$(jq -er .diamond test/fixtures/immutable-hooks-phase-one.json)

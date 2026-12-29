@@ -5,17 +5,18 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPERS = ROOT / "scripts/phase-one-rehearsal/helpers"
 sys.path.insert(0, str(HELPERS))
 sys.path.append(str(Path(__file__).resolve().parent))
 from phase_two_pin import (BLOCK_ENV, HASH_ENV, CANDIDATE_ROLES, CONVERSION_ROLES, CONVERSION_SIGNATURES,
-                           CONVERSION_ZAP_ARGS, FACET_COUNT, SELECTOR_COUNT, CHAIN_ID, capture_pin)
+                           CONVERSION_ZAP_ARGS, FACET_COUNT, SELECTOR_COUNT, CHAIN_ID, capture_pin, fork_pin)
+from rehearsal_rpc import loopback_port, redact, rpc_identities, upstream_url
 
 IPFS_NAMES = (
     "StaticsSwapFeeHookV2",
@@ -29,22 +30,24 @@ REQUIRED_PHASE_TWO_GAS_CASES = {
 }
 ETHEREUM_TRANSACTION_GAS_LIMIT = 2**24
 TARGET_CAP_GAS_CASES = {"max-basket-finalize"}
+REHEARSAL_SUBMODULES = {
+    "lib/createx", "lib/forge-std", "lib/halmos-cheatcodes", "lib/openzeppelin-contracts",
+    "lib/openzeppelin-contracts-upgradeable", "lib/v4-periphery", "lib/v4-periphery/lib/permit2",
+    "lib/v4-periphery/lib/v4-core", "lib/v4-periphery/lib/v4-core/lib/openzeppelin-contracts",
+    "lib/v4-periphery/lib/v4-core/lib/solmate", "verification/morpho/vendor/morpho-blue",
+}
 
 
 def run_logged(arguments, log, environment):
     """Persist child diagnostics only after removing private RPC identities."""
     endpoint = environment.get("ROBINHOOD_MAINNET", "")
-    parsed = urlsplit(endpoint)
-    secrets = [value for value in (endpoint, parsed.netloc, parsed.hostname) if value]
-    process = subprocess.Popen(arguments, cwd=ROOT, env=environment, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True)
-    with process.stdout:
+    secrets = rpc_identities(endpoint) if endpoint else []
+    with subprocess.Popen(arguments, cwd=ROOT, env=environment, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, errors="replace") as process:
         for line in process.stdout:
-            for value in secrets:
-                line = line.replace(value, "<private-rpc>")
-            log.write(line)
+            log.write(redact(line, secrets))
             log.flush()
-    status = process.wait()
+        status = process.wait()
     if status:
         raise subprocess.CalledProcessError(status, arguments)
 
@@ -165,7 +168,10 @@ def rehearsal_run_path(current, artifact_root):
     lines = current.read_text().splitlines()
     if len(lines) != 1 or not lines[0].startswith("RUN_DIR="):
         raise ValueError("rehearsal run pointer invalid")
-    run = Path(lines[0].split("=", 1)[1])
+    fields = shlex.split(lines[0])
+    if len(fields) != 1 or fields[0] == "RUN_DIR=":
+        raise ValueError("rehearsal run pointer invalid")
+    run = Path(fields[0].split("=", 1)[1])
     if not run.is_absolute():
         run = ROOT / run
     run = run.resolve()
@@ -514,8 +520,10 @@ def check_rehearsal_run(destination, commit, pin, env, artifact_root):
         if current.is_file():
             run = rehearsal_run_path(current, artifact_root)
             state = dict(line.split("=", 1) for line in (run / "state.env").read_text().splitlines())
-            if state["RPC_URL"] == rpc_url and re.fullmatch(r"statics-p1-[0-9]{8}T[0-9]{6}Z-phase-two", state["ANVIL_SESSION"]):
-                subprocess.run(["tmux", "kill-session", "-t", "=" + state["ANVIL_SESSION"]],
+            session = state.get("ANVIL_SESSION", "")
+            if state.get("RPC_URL") == rpc_url and re.fullmatch(r"statics-p1-[0-9]{8}T[0-9]{6}Z-[0-9]+-phase-two", session):
+                subprocess.run(["tmux", "-L", session, "kill-session", "-t", "=" + session],
+                               env={key: value for key, value in env.items() if key != "ROBINHOOD_MAINNET"},
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
@@ -531,16 +539,45 @@ def check_rehearsal(destination, commit):
     return check_rehearsal_run(destination, commit, pin, environment, artifact_root)
 
 
+def candidate_commit():
+    status = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all",
+                                      "--ignore-submodules=none"], cwd=ROOT, text=True).splitlines()
+    if status:
+        raise ValueError("commit the complete candidate before freezing")
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+
+
+def check_toolchain():
+    expected = (ROOT / ".foundry-version").read_text().strip()
+    for binary in ("forge", "cast", "anvil"):
+        version = subprocess.check_output([binary, "--version"], cwd=ROOT, text=True).splitlines()[0]
+        if version.split() != [binary, "Version:", expected.removeprefix("v")]:
+            raise ValueError(f"{binary} must match the repository Foundry pin {expected}")
+    dependencies = subprocess.check_output(["git", "submodule", "status", "--recursive"], cwd=ROOT, text=True)
+    available = {line[1:].split()[1] for line in dependencies.splitlines() if line.startswith(" ")}
+    missing = sorted(REHEARSAL_SUBMODULES - available)
+    if missing:
+        raise ValueError("initialize the documented rehearsal submodules at their pinned revisions: " + ", ".join(missing))
+
+
 def freeze(destination, qualification):
     names = (*IPFS_NAMES, *CONVERSION_ROLES.values())
-    status = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, text=True).splitlines()
-    if any(not row[3:].startswith(".solidity-auditor/") for row in status):
-        raise ValueError("commit the complete candidate before freezing")
-    if not os.environ.get("ROBINHOOD_MAINNET"):
-        raise ValueError("load the canonical private RPC environment before running the gate")
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    destination = Path(destination).resolve()
-    destination.mkdir(parents=True, exist_ok=False)
+    try:
+        upstream_url(os.environ)
+        loopback_port(os.environ.get("STATICS_REHEARSAL_RPC_URL", "http://127.0.0.1:18545"))
+        if BLOCK_ENV in os.environ or HASH_ENV in os.environ:
+            fork_pin(os.environ)
+        commit = candidate_commit()
+        check_toolchain()
+        destination = Path(destination).resolve()
+        if destination.is_relative_to(ROOT) and subprocess.run(
+                ["git", "check-ignore", "-q", "--", str(destination.relative_to(ROOT))], cwd=ROOT).returncode:
+            raise ValueError("choose an ignored evidence directory under .tooling/basket-conversion")
+        destination.mkdir(parents=True, exist_ok=False)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+    except FileExistsError:
+        raise SystemExit("choose a new evidence directory for this run") from None
     build = destination / "build"
     roots = ["src/facets", "src/position/PositionNFTFacet.sol", "src/diamond/StaticsInterfaceInit.sol",
              "src/liquidity/StaticsSwapFeeHookV2.sol",
@@ -551,7 +588,9 @@ def freeze(destination, qualification):
                  for name in CONVERSION_ROLES.values())
     with (destination / "build.log").open("w") as log:
         # Pin the same metadata mode for every artifact in this isolated release.
-        environment = {**os.environ, "FOUNDRY_BYTECODE_HASH": "ipfs", "FOUNDRY_CBOR_METADATA": "true"}
+        environment = {**os.environ, "FOUNDRY_PROFILE": "default", "FOUNDRY_BYTECODE_HASH": "ipfs",
+                       "FOUNDRY_CBOR_METADATA": "true"}
+        environment.pop("ROBINHOOD_MAINNET")
         subprocess.run(["forge", "build", *roots, "--use", "0.8.33", "--out", str(build / "out"),
                         "--cache-path", str(build / "cache"), "--build-info", "--build-info-path", str(build / "info")],
                        cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)
@@ -658,9 +697,7 @@ def freeze(destination, qualification):
     rehearsal["selectorCoverage"] = dict(sha256=sha(canonical(coverage)), counts=coverage["counts"],
                                           cutTransactionHash=coverage["cutTransactionHash"])
     print("Diamond selector coverage", json.dumps(coverage["counts"], sort_keys=True), flush=True)
-    if (any(not row[3:].startswith(".solidity-auditor/") for row in
-            subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, text=True).splitlines())
-            or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip() != commit):
+    if candidate_commit() != commit:
         raise ValueError("candidate changed during release build")
     manifest = {"format": 3, "compilerBinarySha256": sha(compiler.read_bytes()), "independentReproduction": True,
                 "commit": commit, "rehearsal": rehearsal,

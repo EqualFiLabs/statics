@@ -98,7 +98,8 @@ class EvidenceTests(unittest.TestCase):
 
     def test_redacts_private_endpoint_and_host(self):
         endpoint='https://user:password@example.invalid/private-token'
-        result=load('redact-rpc').redact(endpoint+' example.invalid user:password@example.invalid',endpoint)
+        helper = load("rehearsal_rpc")
+        result = helper.redact(endpoint + " example.invalid user:password@example.invalid", helper.rpc_identities(endpoint))
         self.assertNotIn('password',result)
         self.assertNotIn('example.invalid',result)
         self.assertNotIn('private-token',result)

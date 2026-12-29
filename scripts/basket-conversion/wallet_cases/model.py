@@ -10,6 +10,7 @@ import execution as e
 from eth_abi import decode, encode
 from eth_utils import keccak
 from packed_amounts import pack_amounts
+from phase_two_pin import CONVERSION_REQUEST
 
 from .local import ViewRecorder, mined_evidence
 
@@ -18,14 +19,13 @@ DAY = 86400
 RAY = 10**27
 MAX = 2**256 - 1
 B = "(address,address,uint24,int24,address)"
-RT = "(uint256,uint256,bytes,bytes32,(address[]," + B + "[],bytes[])[])"
 ET = [
     "bytes32",
     "(" + B + ",(bool,int256,uint160),bytes)[]",
     "uint256",
     "(uint256,uint256,uint256,uint256)",
 ]
-ZT = ["bytes32", "uint256", "address", RT]
+ZT = ["bytes32", "uint256", "address", CONVERSION_REQUEST]
 
 
 @lru_cache(None)

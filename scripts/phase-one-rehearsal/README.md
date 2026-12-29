@@ -12,8 +12,8 @@ Forge deployment scripts create the new Phase 1 contracts. Cast performs the
 stateful lifecycle transactions, reads, time warps, revert checks, and gas
 measurements.
 
-The canonical private RPC file is loaded only by `start-fork.sh`. RPC values and
-private endpoints are never written to the run artifacts.
+Export your Robinhood mainnet RPC as `ROBINHOOD_MAINNET` before starting the fork.
+The starter reads that environment variable and redacts the endpoint from run logs.
 
 ## Complete run
 
