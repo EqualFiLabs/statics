@@ -8,7 +8,7 @@ from phase_two_runtime import (
     BASKET, GENERAL, KEY, LAUNCH, LP_LEG, MAX, POOL, Q96, Rehearsal, STAKE_POSITION, ZERO, abi, command,
     data, decoded, event_words, keccak, pack_amounts_hex, selector, validate_reward_funding,
 )
-from execution_evidence import isolated, require, save
+from execution_evidence import block, isolated, require, save
 import composed_lifecycle
 import configuration_lifecycle
 import native_lifecycle
@@ -1243,15 +1243,17 @@ if __name__ == "__main__":
     run = PhaseTwo()
     run.legacy()
     run.upgrade()
-    lifecycle_start = retained_lifecycle(run)
     sys.path.insert(0, str(run.repo / "scripts/basket-conversion"))
     from wallet_cases.suite import run_cases
     from wallet_cases.credit import run_cases as run_credit_cases
     from credit_evidence import check_credit_cases
     from wallet_evidence import check_wallet_cases
     from release import run_matrix
+    credit_start = block(run)
     run_credit_cases(run, run.root / "credit-cases")
-    run.credit_evidence = check_credit_cases(run.root, run.candidate, run.fixture, lifecycle_start)
+    run.credit_evidence = check_credit_cases(run.root, run.candidate, run.fixture, credit_start)
+    lifecycle_start = retained_lifecycle(run)
+    require(credit_start == lifecycle_start, "credit and retained lifecycle started at different blocks")
     run_matrix(run, Path(os.environ["STATICS_REHEARSAL_RELEASE_DIR"]))
     run_cases(run, run.root / "wallet-cases")
     run.wallet_evidence = check_wallet_cases(run.root, run.candidate, run.fixture)

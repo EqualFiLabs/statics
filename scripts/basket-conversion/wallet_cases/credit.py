@@ -334,6 +334,7 @@ def run_cases(run, output):
     """Use disposable snapshots of the combined, already-upgraded deployed Diamond."""
     assert run.url.startswith("http://127.0.0.1:") and run.rpc("eth_chainId", []) == hex(4663)
     assert "upgrade-cut" in run.required and execution.read(run.url, run.diamond, "basketCount()") == 0
+    output.mkdir()
     for size in SIZES:
         directory = output / f"credit-{size}"
         directory.mkdir()
