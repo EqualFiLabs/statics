@@ -3,6 +3,7 @@
 Artifacts are observations of a disposable fork, not cryptographic execution proofs.
 Never infer execution from shell source, process exit status, or selector routes.
 """
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import time
@@ -26,6 +27,23 @@ def local_rpc(url, method, params):
         response = json.load(stream)
     require("error" not in response and "result" in response, "local RPC failed: " + method)
     return response["result"]
+
+
+def block(run):
+    header = run.rpc("eth_getBlockByNumber", ["latest", False])
+    return {key: header[key] for key in ("number", "hash")}
+
+
+@contextmanager
+def isolated(run):
+    """Retain mined evidence, but restore the exact parent header even on failure."""
+    baseline = block(run)
+    snapshot = run.rpc("evm_snapshot", [])
+    try:
+        yield baseline
+    finally:
+        if run.rpc("evm_revert", [snapshot]) is not True or block(run) != baseline:
+            raise RuntimeError("Rehearsal case failed to restore the Phase Two fork snapshot")
 
 
 def save(path, value):
@@ -122,7 +140,7 @@ def validate_view(root, row):
     return row
 
 
-def validate_row(root, row, rollback=False):
+def validate_transaction(root, row):
     receipt, tx, trace, block = (read_inside(root, row[key + "File"])
                                 for key in ("receipt", "transaction", "trace", "block"))
     require(receipt["status"] in ("0x0", "0x1"), "missing receipt status")
@@ -134,7 +152,14 @@ def validate_row(root, row, rollback=False):
     require(tx["to"].lower() == receipt["to"].lower() == trace["to"].lower(), "outer target mismatch")
     require(tx["from"].lower() == receipt["from"].lower() == trace["from"].lower(), "outer sender mismatch")
     require(tx["input"].lower() == trace["input"].lower(), "outer calldata mismatch")
+    require(int(trace["value"], 16) == int(tx["value"], 16), "outer trace value mismatch")
+    require(int(trace["gasUsed"], 16) == int(receipt["gasUsed"], 16), "outer trace gas mismatch")
     require(bool(trace.get("error")) == (receipt["status"] == "0x0"), "outer trace status mismatch")
+    return receipt, trace
+
+
+def validate_row(root, row, rollback=False):
+    receipt, trace = validate_transaction(root, row)
     call, ancestors = at_path(trace, row["callPath"])
     require(call.get("type") in ("CALL", "STATICCALL"), "not an external call")
     require(call["to"].lower() == row["to"].lower() and call["from"].lower() == row["sender"].lower(),

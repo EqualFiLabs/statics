@@ -21,6 +21,7 @@ import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.
 import {IStaticsRangeGauge} from "../../src/interfaces/IStaticsRangeGauge.sol";
 import {IStaticsPosition} from "../../src/interfaces/IStaticsPosition.sol";
 import {StaticsLiquidityManager} from "../../src/liquidity/StaticsLiquidityManager.sol";
+import {StaticsBasketConversionHook} from "../../src/liquidity/StaticsBasketConversionHook.sol";
 import {StaticsFlashArbitrageReceiver} from "../../src/periphery/StaticsFlashArbitrageReceiver.sol";
 import {LendingFacet} from "../../src/facets/LendingFacet.sol";
 import {BasketConversionRequest} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
@@ -55,7 +56,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         s.f = _fixture(2);
         _trade(s.f, true, 1000 ether, false, false);
         vm.prank(alice);
-        s.position = IStaticsPosition(address(diamond)).createPosition(alice);
+        s.position = IStaticsPosition(address(diamond)).createPosition{value: positionCreationFee}(alice);
         vm.warp(block.timestamp + 25 hours);
         address[] memory aa = baskets.basket(s.f.basketId).assets;
         IStaticsBorrowLiquidity.LiquidityParams[] memory p = new IStaticsBorrowLiquidity.LiquidityParams[](2);
@@ -291,6 +292,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         Fixture memory f = _fixture(2);
         _trade(f, true, 100 ether, false, false);
         IStaticsBasketImpairment impaired = IStaticsBasketImpairment(address(diamond));
+        vm.prank(safe);
         impaired.markBasketAssetImpaired(f.basketId, AAPL);
         bytes32 beforeState = _rollbackHash(f);
         vm.prank(alice);
@@ -364,7 +366,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         vm.prank(alice);
         IERC20(AAPL).transfer(bob, 0.001 ether);
         vm.startPrank(bob);
-        position = IStaticsPosition(address(diamond)).createPosition(bob);
+        position = IStaticsPosition(address(diamond)).createPosition{value: positionCreationFee}(bob);
         IERC20(s.f.token).approve(address(diamond), 0.001 ether);
         IERC20(AAPL).approve(address(diamond), 0.001 ether);
         gauge.provideLiquidity(
@@ -405,7 +407,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         vm.prank(alice);
         IERC20(AAPL).transfer(bob, 0.001 ether);
         vm.startPrank(bob);
-        position = IStaticsPosition(address(diamond)).createPosition(bob);
+        position = IStaticsPosition(address(diamond)).createPosition{value: positionCreationFee}(bob);
         IERC20(s.f.token).approve(address(diamond), 0.001 ether);
         IERC20(AAPL).approve(address(diamond), 0.001 ether);
         IERC721(posm).approve(manager, nfts[0]);
@@ -509,7 +511,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         returns (uint256 position)
     {
         vm.startPrank(owner);
-        position = IStaticsPosition(address(diamond)).createPosition(owner);
+        position = IStaticsPosition(address(diamond)).createPosition{value: positionCreationFee}(owner);
         IERC20(f.token).approve(address(diamond), type(uint256).max);
         IERC20(USDG).approve(address(diamond), type(uint256).max);
         PoolKey memory k = _marketKey(pool);
@@ -538,7 +540,13 @@ contract BasketConversionForkTest is BasketConversionForkBase {
 
     function testUsdGCommittedPresetWalletRoundTripWithSixteenConstituents() public {
         Fixture memory f = _fixture(16);
+        vm.expectRevert(StaticsBasketConversionHook.OnlyOwner.selector);
+        vm.prank(alice);
         conversionHook.setPreset(f.poolId, true, f.routes);
+
+        vm.prank(safe);
+        conversionHook.setPreset(f.poolId, true, f.routes);
+        vm.prank(safe);
         conversionHook.setPreset(f.poolId, false, f.routes);
         _assertUsdGWalletRoundTrips(f, true);
     }
@@ -611,7 +619,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         Fixture memory f = _fixture(2);
         _matureHolderForPrimaryFees(f);
         uint16 share = 7_500;
-        basketAdmin.setBasketMintRedemptionStakerShareBps(f.basketId, share);
+        _setPrimaryFeeShare(f.basketId, share);
         address[] memory assets = baskets.basket(f.basketId).assets;
         uint256[] memory required = baskets.quoteMint(f.basketId, 10 ether);
         uint256[] memory treasuryBefore = new uint256[](assets.length);
@@ -716,7 +724,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         idle = bound(idle, 0, 48 hours);
         Fixture memory f = _fixture(2);
         _matureHolderForPrimaryFees(f);
-        basketAdmin.setBasketMintRedemptionStakerShareBps(f.basketId, 7_500);
+        _setPrimaryFeeShare(f.basketId, 7_500);
         vm.warp(block.timestamp + idle);
         uint256 baseline = vm.snapshotState();
         for (uint256 direction; direction < 2; ++direction) {
