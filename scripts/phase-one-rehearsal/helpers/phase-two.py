@@ -144,7 +144,10 @@ def retained_lifecycle(run):
         configuration_lifecycle.exercise_reward_policy(run)
         native_lifecycle.exercise(run)
         permissioned_lifecycle.exercise(run)
+        treasury = run.scalar(run.diamond, "treasury()(address)")
         configuration_lifecycle.configure(run)
+        # Genesis contracts still bind the original treasury Safe.
+        run.govern(None, "setTreasury(address)", treasury)
         coverage_configuration.governance(run)
         genesis_lifecycle.run_genesis(run)
         observed = tuple(name for name in run.required if name not in prior)

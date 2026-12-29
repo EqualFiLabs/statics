@@ -15,6 +15,7 @@ ALLOCATION_FOR = "basketFeeAllocation(address)(" + FEE_TUPLE + ")"
 RECORDED_MANAGER = "recordedLiquidityManager(uint256,bytes32)(address)"
 OWNER = "owner()(address)"
 NONCE = "isPoolCreationNonceUsed(address,uint256)(bool)"
+BASKET_CONFIGURABLE_BPS = 9500
 INSTALLERS = (
     ("coverage-canonical-already-installed", "installCanonicalPoolIntegration(address,address)",
      "LiquidityIntegrationAlreadyInstalled()"),
@@ -107,16 +108,19 @@ def governance(run):
     basket_hook, legacy_hook = run.candidate["basketHook"], run.legacy_hook
     old_basket = _allocation(run, ALLOCATION)
     old_legacy = _allocation(run, ALLOCATION_FOR, legacy_hook)
-    require(old_basket == _allocation(run, ALLOCATION_FOR, basket_hook) and sum(old_basket) == sum(old_legacy) == 10000,
-            "hook allocation overload binding or sum drift")
-    new_basket = (2500, 2500, 2500, 2500) if old_basket != (2500,) * 4 else (2000, 3000, 2500, 2500)
+    require(old_basket == _allocation(run, ALLOCATION_FOR, basket_hook)
+            and sum(old_basket) == sum(old_legacy) == BASKET_CONFIGURABLE_BPS,
+            "hook allocation overload binding or configurable share sum drift")
+    new_basket = next(split for split in ((2500, 2500, 2500, 2000), (2000, 3000, 2500, 2000))
+                      if split != old_basket)
     setter = "setBasketFeeAllocation(" + FEE_TUPLE + ")"
     hook_setter = "setBasketFeeAllocation(address," + FEE_TUPLE + ")"
     run.govern("coverage-set-basket-allocation", setter, new_basket)
     require(_allocation(run, ALLOCATION) == _allocation(run, ALLOCATION_FOR, basket_hook) == new_basket
             and _allocation(run, ALLOCATION_FOR, legacy_hook) == old_legacy,
             "default Basket fee allocation did not update exclusively")
-    new_legacy = (1500, 3500, 2500, 2500) if old_legacy != (1500, 3500, 2500, 2500) else (1000, 4000, 2500, 2500)
+    new_legacy = next(split for split in ((1500, 3500, 2500, 2000), (1000, 4000, 2500, 2000))
+                      if split != old_legacy)
     run.govern("coverage-set-hook-allocation", hook_setter, legacy_hook, new_legacy)
     require(_allocation(run, ALLOCATION_FOR, legacy_hook) == new_legacy
             and _allocation(run, ALLOCATION) == new_basket, "explicit legacy hook fee allocation did not update exclusively")

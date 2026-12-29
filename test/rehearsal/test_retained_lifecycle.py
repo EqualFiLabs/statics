@@ -101,7 +101,11 @@ class RetainedLifecycleTest(unittest.TestCase):
     def test_transfer_and_controls_share_the_live_pool_before_settlement(self):
         events = []
         run = Mock(required={"upgrade-cut": {"status": "0x1"}})
-        run.govern.side_effect = lambda label, *_: run.required.update({label: self.case})
+        def govern(label, *_):
+            if label is not None:
+                run.required[label] = self.case
+        run.govern.side_effect = govern
+        run.scalar.return_value = "treasury"
         run.rpc.side_effect = [self.start, "0x1", True, self.start]
 
         def record(group, event):
@@ -133,6 +137,7 @@ class RetainedLifecycleTest(unittest.TestCase):
         controls.assert_called_once_with(run, "pool")
         native.assert_called_once_with(run)
         venue.assert_called_once_with(run)
+        run.govern.assert_any_call(None, "setTreasury(address)", "treasury")
         self.assertEqual(events, ["discovery", "installers", "cancel", "credit", "open", "transfer", "controls",
                                   "settle", "policy", "native", "venue", "configure", "governance", "genesis"])
         self.assertEqual([c.args[0] for c in run.rpc.call_args_list],
