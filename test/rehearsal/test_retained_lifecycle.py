@@ -1,5 +1,6 @@
 """Require one continuous post-upgrade lifecycle and validated receipt evidence."""
 
+from contextlib import ExitStack, contextmanager
 import importlib.util
 from pathlib import Path
 import sys
@@ -19,10 +20,25 @@ class RetainedLifecycleTest(unittest.TestCase):
         self.case = dict(status="0x1", blockNumber="0x13")
         self.cases = {name: dict(self.case, blockNumber=hex(height))
                       for height, name in enumerate(phase.LIFECYCLE, 0x13)}
+        self.cases.update({name: dict(self.case, blockNumber=hex(height))
+                           for height, name in enumerate(phase.ADDITIONAL_LIFECYCLE, 0x100)})
         self.cases.update({
-            "upgrade-cut": dict(status="0x1", blockNumber="0x10"),
+            "upgrade-cut": dict(status="0x1", blockNumber="0x10", to="diamond", sender="safe"),
             "pol-zero-activation-fee": dict(status="0x1", blockNumber="0x12", blockHash="0x1234"),
         })
+        for name, signature, error in phase.coverage_configuration.INSTALLERS:
+            self.cases[name].update(
+                status="0x0", to="diamond", sender="safe",
+                selector="0x" + phase.keccak(signature.encode())[:4].hex(),
+                expectedError="0x" + phase.keccak(error.encode())[:4].hex(),
+            )
+
+    def test_release_rejects_an_installer_revert_from_the_wrong_caller_or_error(self):
+        name = phase.coverage_configuration.INSTALLERS[0][0]
+        for changes in ({"sender": "wallet"}, {"expectedError": "0x11111111"}, {"status": "0x1"}):
+            rows = self.cases | {name: self.cases[name] | changes}
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "installed-state rejection"):
+                phase.check_lifecycle(rows, self.start)
 
     def test_release_requires_success_after_the_exact_checkpoint(self):
         self.assertLessEqual(set(phase.LIFECYCLE), phase.MANDATORY)
@@ -60,6 +76,28 @@ class RetainedLifecycleTest(unittest.TestCase):
             with self.subTest(earlier=earlier, later=later), self.assertRaisesRegex(ValueError, "out-of-order"):
                 phase.check_lifecycle(cases, self.start)
 
+    @contextmanager
+    def supplement(self, run, events):
+        def record(group, event, status="0x1"):
+            events.append(event)
+            run.required.update({name: self.case | {"status": status} for name in group})
+
+        with ExitStack() as patches:
+            for module, member, group, event, status in (
+                (phase.coverage_configuration, "discover", (), "discovery", "0x1"),
+                (phase.coverage_configuration, "reject_installers", phase.INSTALLER_CASES, "installers", "0x0"),
+                (phase.coverage_baskets, "cancel_staged_launch", (phase.coverage_baskets.CANCEL,), "cancel", "0x1"),
+                (phase.credit_composition_lifecycle, "run_credit_composition",
+                 phase.credit_composition_lifecycle.MANDATORY, "credit", "0x1"),
+                (phase.coverage_configuration, "governance", phase.coverage_configuration.GOVERNANCE, "governance", "0x1"),
+                (phase.genesis_lifecycle, "run_genesis", phase.genesis_lifecycle.MANDATORY, "genesis", "0x1"),
+            ):
+                def exercise(active, group=group, event=event, status=status):
+                    self.assertIs(active, run)
+                    record(group, event, status)
+                patches.enter_context(patch.object(module, member, side_effect=exercise))
+            yield
+
     def test_transfer_and_controls_share_the_live_pool_before_settlement(self):
         events = []
         run = Mock(required={"upgrade-cut": {"status": "0x1"}})
@@ -74,8 +112,10 @@ class RetainedLifecycleTest(unittest.TestCase):
             record(phase.composed_lifecycle.OPEN, "open")
             transfer(active, 19, "pool", "key")
             record(phase.composed_lifecycle.SETTLE, "settle")
+            run.required.update(dict.fromkeys(phase.coverage_markets.MARKET_CASES, self.case))
 
-        with (patch.object(phase.composed_lifecycle, "exercise", side_effect=exercise),
+        with (self.supplement(run, events),
+              patch.object(phase.composed_lifecycle, "exercise", side_effect=exercise),
               patch.object(phase.position_lifecycle, "handover",
                            side_effect=lambda *_: record(phase.position_lifecycle.HANDOVER, "transfer")) as handover,
               patch.object(phase.configuration_lifecycle, "controls",
@@ -93,7 +133,8 @@ class RetainedLifecycleTest(unittest.TestCase):
         controls.assert_called_once_with(run, "pool")
         native.assert_called_once_with(run)
         venue.assert_called_once_with(run)
-        self.assertEqual(events, ["open", "transfer", "controls", "settle", "policy", "native", "venue", "configure"])
+        self.assertEqual(events, ["discovery", "installers", "cancel", "credit", "open", "transfer", "controls",
+                                  "settle", "policy", "native", "venue", "configure", "governance", "genesis"])
         self.assertEqual([c.args[0] for c in run.rpc.call_args_list],
                          ["eth_getBlockByNumber", "evm_snapshot", "evm_revert", "eth_getBlockByNumber"])
 
@@ -106,7 +147,8 @@ class RetainedLifecycleTest(unittest.TestCase):
     def test_skipped_lifecycle_stops_before_matrix_and_restores_state(self):
         run = Mock(required={"upgrade-cut": {"status": "0x1"}})
         run.rpc.side_effect = [self.start, "0x1", True, self.start]
-        with (patch.object(phase.composed_lifecycle, "exercise"),
+        with (self.supplement(run, []),
+              patch.object(phase.composed_lifecycle, "exercise"),
               patch.object(phase.configuration_lifecycle, "exercise_reward_policy"),
               patch.object(phase.native_lifecycle, "exercise"),
               patch.object(phase.permissioned_lifecycle, "exercise"),
