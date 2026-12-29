@@ -216,31 +216,48 @@ setup block and the original Diamond. The wallet cases have no standalone runner
 
 ### Selector coverage
 
-The format 3 release manifest binds `selector-coverage.json` to the commit,
-fork block and hash, original Diamond, successful cut and wallet checkpoint.
-Production preflight checks the digest, totals and installed selector map.
-The report includes every installed signature with its facet, address, ABI
-mutability and whether it existed before the cut. Coverage is a measurement.
-Unobserved methods remain visible while lifecycle coverage is being extended.
+The format 3 release requires evidence for all 364 selectors on the original
+Diamond after the Phase 2 cut. Qualification requires 360 successful selectors,
+including 183 reads and 177 writes. Four one-time installers qualify through
+mined rejections by the existing governance Safe after the integration is
+already installed.
 
-Each selector keeps one example per source and outcome. For a transaction,
-follow the file, block hash, transaction hash and call path. For a standalone
-read, follow the journal line and block hash. Conversion paths are relative
-to the release directory. Other paths are relative to the rehearsal run.
-Wallet cases retain the first successful Diamond read per selector per case
-and the full mined transaction traces before restoring their snapshots.
+| Installer | Required exact revert |
+| --- | --- |
+| `installCanonicalPoolIntegration(address,address)` | `LiquidityIntegrationAlreadyInstalled()` |
+| `installLiquidityManager(address)` | `LiquidityManagerAlreadyInstalled()` |
+| `installPermissionedPoolIntegration(address,address,address,address)` | `PermissionedLiquidityIntegrationAlreadyInstalled()` |
+| `installBasketHook(address,address)` | `BasketHookAlreadyInstalled()` |
 
-- `primarySuccessful` covers main lifecycle and wallet calls after the cut.
-- `successful` also includes the supplementary conversion receipt matrix and
-  the temporary Morpho branch. Only selectors in the Phase 2 inventory qualify.
-- A mined external call must dispatch to the installed facet. A nested call
-  counts once. The delegatecall is evidence of dispatch. A child rolled back
-  by a parent cannot count as a success or as an independent rejection.
-- `reverted` counts selectors with observed EVM errors. Mandatory rejection
-  cases separately require their expected error and rollback checks.
-- `revertOnly`, `successful` and `unobserved` partition the inventory.
-  Installation activity stays separate. Only view and pure methods receive
-  coverage from standalone calls.
+Each rejection requires its named case, the mined Safe transaction and block,
+dispatch through the installed facet, and identical before-and-after state.
+The reported `revertOnly` count remains separate from successful execution.
+Any other selector without a qualifying success blocks the release.
+
+Run `scripts/phase-two-rehearsal/run-all.sh <new-evidence-directory>` with the
+pinned RPC configuration described above. `selector-coverage.json` records the
+installed signature, facet, address, ABI mutability and pre-cut origin for every
+selector. A transaction example identifies its trace file, transaction and
+block hashes, and nested path. A standalone call identifies the journal line
+and block hash. Conversion paths are relative to the release directory. Other
+paths are relative to the rehearsal run.
+
+`selector-witnesses.json` freezes a selected raw observation per selector and
+shares the underlying trace when several selectors ran in the same transaction.
+The release manifest binds both files and the installed inventory by SHA-256.
+Production preflight rechecks the witnesses against the frozen ABI, original
+Diamond and exact cut. Standalone reads decode against the frozen ABI. Mined
+success requires dispatch to the installed facet and a successful transaction
+and call ancestry. Earlier setup and installation calls remain separately
+identified. `primarySuccessful` tracks the main and wallet lifecycles.
+`successful` includes eligible conversion and later Morpho observations.
+
+The Genesis sequence uses the existing governance and Treasury Safes, deployed
+collection, registry, fee receiver and vault. It checkpoints real Doppler
+rewards, pays wallet and Treasury claims and verifies the paired PositionNFT
+link through activation and recovery. Two local deployments of the production
+distributor code let the rehearsal migrate funded pending recovery into and
+out of the Diamond. This sequence runs within the existing restored snapshot.
 
 Foundry strategy results retain a representative execution trace per passing
 test, including one representative trace for the fuzz test. These simulations

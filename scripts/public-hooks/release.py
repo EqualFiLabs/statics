@@ -707,11 +707,16 @@ def freeze(destination, qualification):
     )
     rehearsal = check_rehearsal(destination, commit)
     extra_evidence = qualification(destination, commit, rehearsal)
-    from selector_evidence import report
+    from selector_evidence import collect_witnesses, report, validate_coverage
     original = json.loads((ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
     coverage = report(destination, rehearsal, extra_evidence, original)
     save(destination / "selector-coverage.json", coverage)
+    witnesses = collect_witnesses(destination, rehearsal["run"], coverage)
+    checked = json.loads((destination / "combined-contracts.json").read_text())
+    validate_coverage(destination, checked, original, coverage, witnesses)
+    save(destination / "selector-witnesses.json", witnesses)
     rehearsal["selectorCoverage"] = dict(sha256=sha(canonical(coverage)), counts=coverage["counts"],
+                                          witnessesSha256=sha(canonical(witnesses)),
                                           cutTransactionHash=coverage["cutTransactionHash"])
     print("Diamond selector coverage", json.dumps(coverage["counts"], sort_keys=True), flush=True)
     if candidate_commit() != commit:
