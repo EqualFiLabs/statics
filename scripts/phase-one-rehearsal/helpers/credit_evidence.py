@@ -9,7 +9,8 @@ from eth_utils import keccak
 from execution_evidence import calls, require
 from packed_amounts import unpack_amounts
 from phase_two_pin import (
-    CONVERSION_REQUEST, CONVERSION_ROUTE, CREDIT_SIGNATURES, ROOT, USDG_ALLOWANCE_ERROR, conversion_route_bytes,
+    CONVERSION_REQUEST, CONVERSION_ROUTE, CREDIT_FEE_SETTER, CREDIT_FEE_VIEW, CREDIT_SIGNATURES,
+    DEFAULT_CREDIT_FEE_SPLIT, ROOT, USDG_ALLOWANCE_ERROR, conversion_route_bytes,
 )
 from wallet_evidence import (
     _Evidence, _address, _block, _case_anchor, _check_case_views, _check_mined, _hash, _natural,
@@ -44,6 +45,15 @@ REAL_POOL_MANAGER = "0x8366a39cc670b4001a1121b8f6a443a643e40951"
 GAS_CAP = 2**24 * 9 // 10
 SWAP = "swap(" + KEY + ",(bool,int256,uint160),bytes)"
 EVENTS = ("LoanBorrowedToQuote", "LoanRepaidWithQuote", "LoanExtendedWithQuote")
+CREDIT_FEE_OPERATIONS = (
+    {"borrow(uint256,uint256,address)", CREDIT_SIGNATURES[0]},
+    {"extend(uint256,bytes)", CREDIT_SIGNATURES[2]},
+    {"recover(uint256)"},
+)
+CREDIT_FEE_EVENT = "BasketCreditFeeDistributed(uint256,uint256,address,uint8,uint256,uint256,uint256,uint256)"
+CUSTOM_CREDIT_FEE_SPLIT = (4000, 3000)
+UNAUTHORIZED_SETTER = "NotContractOwner(address,address)"
+FEE_CUSTODY = keccak(text="statics.custody.account.fees")
 
 
 def _sig(text):
@@ -67,9 +77,10 @@ def validate_credit_summary(summary, diamond, anchor):
     for size in SIZES:
         row = summary["cases"][f"credit-{size}"]
         successes, failures = _matrix(size)
-        require(set(row) == {"receipts", "reverted", "maxGas"}
+        require(set(row) == {"receipts", "reverted", "maxGas", "feeKinds"}
                 and _natural(row["receipts"]) and row["receipts"] >= len(successes) + len(failures) + 4
-                and row["reverted"] == len(failures), "incomplete credit coverage")
+                and row["reverted"] == len(failures) + (size == 4)
+                and row["feeKinds"] == ([0, 1, 2] if size == 4 else [0, 1]), "incomplete credit coverage")
         require(set(row["maxGas"]) == set(CREDIT_SIGNATURES)
                 and all(type(gas) is int and 0 < gas < GAS_CAP for gas in row["maxGas"].values()),
                 "credit gas evidence missing or outside headroom")
@@ -169,12 +180,87 @@ def _execution(row, effect, market, operation, error, *, inline=None, commitment
     return gas
 
 
+def _fee_execution(row, market, allocation):
+    receipt, tx = row["receipt"], row["transaction"]
+    selected = tx["input"][:10]
+    kind = next((kind for kind, signatures in enumerate(CREDIT_FEE_OPERATIONS)
+                 if selected in {_sig(signature)[:10] for signature in signatures}), None)
+    report = row.get("creditFees")
+    direct = {"borrow": 0, "extend": 1, "recover": 2}
+    if row["kind"] in direct and receipt["status"] == "0x1":
+        require(kind == direct[row["kind"]], "credit fee direct selector differs")
+    if kind is None or receipt["status"] != "0x1":
+        require(report is None, "unrelated or reverted call reported credit fees")
+        return None
+    require(receipt["to"].lower() == market["core"]
+            and report and report["kind"] == kind and tuple(report["allocation"]) == allocation
+            and set(report["assets"]) == set(market["assets"]), "credit fee operation or policy differs")
+    fee_logs = _logs(receipt, market["core"], CREDIT_FEE_EVENT)
+    require(len(fee_logs) == len(market["assets"]), "credit fee event coverage differs")
+    if kind != 1:
+        burns = [log for log in _logs(receipt, market["basket"], "Transfer(address,address,uint256)")
+                 if int(log["topics"][2], 16) == 0]
+        require(len(burns) == 1 and all(receipt["logs"].index(log) > receipt["logs"].index(burns[0])
+                                       for log in fee_logs), "credit fee must follow the share burn")
+    for log in fee_logs:
+        loan, basket, asset = (int(value, 16) for value in log["topics"][1:])
+        require(basket == market["basketId"], "credit fee on another basket")
+        asset = f"0x{asset:040x}"
+        fee = report["assets"].get(asset, {})
+        require(set(fee) == {"gross", "holders", "stakers", "treasury", "caller", "holderWeight",
+                             "stakerEligible", "loanId", "books"} and type(fee["stakerEligible"]) is bool
+                and all(_natural(value) for key, value in fee.items() if key not in ("stakerEligible", "books")),
+                "invalid credit fee accounting row")
+        gross, caller = fee["gross"], fee["caller"]
+        holders = gross * allocation[0] // 10_000 if fee["holderWeight"] else 0
+        stakers = gross * allocation[1] // 10_000 if fee["stakerEligible"] else 0
+        require(gross > 0 and (loan, holders, stakers, gross - holders - stakers) ==
+                (fee["loanId"], fee["holders"], fee["stakers"], fee["treasury"])
+                and decode(["uint8", "uint256", "uint256", "uint256", "uint256"], bytes.fromhex(log["data"][2:])) ==
+                (kind, gross, holders, stakers, fee["treasury"]), "credit fee distribution or rounding differs")
+        books = fee["books"]
+        principal = books["principal"]
+        expected_physical = -principal if kind == 0 else gross if kind == 1 else -caller
+        expected_vault = -gross - principal if kind == 0 else 0 if kind == 1 else -gross - caller
+        require((principal >= 0 if kind == 0 else principal == 0 if kind == 1 else principal <= 0)
+                and books == dict(indexed=holders, holderReserve=holders, stakerReserve=stakers,
+                                  treasury=fee["treasury"], feeCustody=stakers + fee["treasury"],
+                                  globalReserved=expected_physical, physical=expected_physical,
+                                  vault=expected_vault, principal=principal), "credit fee custody or reserve deltas differ")
+        if kind:
+            signature = ("LoanExtensionFeePaid(uint256,address,uint256,uint256)" if kind == 1 else
+                         "RecoveryPenaltyDistributed(uint256,address,uint256,uint256,uint256)")
+            paid = [payment for payment in _logs(receipt, market["core"], signature)
+                    if [int(word, 16) for word in payment["topics"][1:]] == [loan, int(asset, 16)]]
+            require(len(paid) == 1, "credit fee must bind its original payment event")
+            if kind == 1:
+                minimum, received = decode(["uint256", "uint256"], bytes.fromhex(paid[0]["data"][2:]))
+                require(0 < minimum <= gross == received and caller == 0, "extension missed the full payment")
+            else:
+                require(caller == (gross + caller) * 2_000 // 10_000
+                        and decode(["uint256"] * 3, bytes.fromhex(paid[0]["data"][2:])) == (caller, caller, gross),
+                        "recovery used the wrong protocol fee after the caller payout")
+        else:
+            origin, = _logs(receipt, market["core"],
+                            "LoanOriginated(uint256,address,uint256,address,uint256,uint256,uint256,uint256,uint256,uint40)")
+            require(caller == 0 and int(origin["topics"][1], 16) == loan, "origination fee identifies another loan")
+    require({f"0x{int(log['topics'][3], 16):040x}" for log in fee_logs} == set(market["assets"]),
+            "credit fee underlying was omitted or counted twice")
+    return kind
+
+
+def _logs(receipt, emitter, event):
+    return [log for log in receipt["logs"] if log["address"].lower() == emitter and log["topics"][0] == _sig(event)]
+
+
 def _setup(directory, evidence, market, original, opened, size):
     labels = ("wallet-basket-prepare", "wallet-basket-finalize", "wallet-conversion-market",
               "credit-seed-holder", "credit-seed-buyer", "credit-revoke-distributor")
     if size == 4:
         labels += ("credit-preset-buy", "credit-preset-sell", "credit-swaps-pause", "credit-swaps-unpause",
-                   "credit-quarantine", "credit-release-quarantine", "credit-exit-only", "credit-impair")
+                   "credit-quarantine", "credit-release-quarantine", "credit-exit-only", "credit-impair",
+                   "credit-global-policy-zero", "credit-stake-reward-assets", "credit-policy-change",
+                   "credit-policy-restore")
     if size == 2:
         labels += ("credit-retire-market",)
     # Evidence is scoped to this branch so identical fixture labels cannot substitute across sizes.
@@ -182,16 +268,39 @@ def _setup(directory, evidence, market, original, opened, size):
     anchors = _case_anchor(branch.root, labels, branch)
     for name, checksum in branch.files.items():
         evidence.files[directory.name + "/setup/" + name] = checksum
-    commitments = {}
+    commitments, policy_heights = {}, {}
     for label, row in anchors.items():
         if label.startswith("credit-seed-"):
             require(_address(row["to"]) == market["zap"], "credit shares were not acquired through the real zap")
             continue
         receipt = branch.read(row["receiptFile"])
+        if label == "credit-stake-reward-assets":
+            require(_address(row["sender"]) == market["holder"] and _address(row["to"]) == market["core"]
+                    and row["calldata"][:10] == _sig("createAndStake(uint256,address,address[])")[:10],
+                    "credit stake does not use the real holder and Diamond")
+            stake, beneficiary, assets = decode(
+                ["uint256", "address", "address[]"], bytes.fromhex(row["calldata"][10:]))
+            log, = _logs(receipt, market["core"], "StakingPositionCreated(uint256,address,uint256)")
+            require(stake == 10**18 and beneficiary == market["holder"] and assets == tuple(market["assets"][:2])
+                    and int(log["topics"][1], 16) == market["position"], "credit stake opts into different assets")
+            continue
         require(_address(receipt["to"]) == _address(original["owner"])
                 and _address(row["sender"]) == _address(original["owner"])
                 and _address(row["to"]) == (market["hook"] if label.startswith("credit-preset-") else market["core"]),
                 "credit fixture governance does not bind the deployed Safe")
+        if label == "credit-global-policy-zero":
+            require(row["calldata"] == _sig("setNonSwapStakerShareBps(uint16)")[:10] + encode(["uint16"], [0]).hex(),
+                    "unrelated non-swap policy did not change")
+        if label in ("credit-policy-change", "credit-policy-restore"):
+            old, new = (DEFAULT_CREDIT_FEE_SPLIT, CUSTOM_CREDIT_FEE_SPLIT)
+            if label.endswith("restore"):
+                old, new = new, old
+            require(row["calldata"] == _sig(CREDIT_FEE_SETTER)[:10] + encode(["uint16"] * 2, new).hex(),
+                    "Safe sent a different credit allocation")
+            log, = _logs(receipt, market["core"], "BasketCreditFeeAllocationSet(uint16,uint16,uint16,uint16)")
+            require(decode(["uint16"] * 4, bytes.fromhex(log["data"][2:])) == (*old, *new),
+                    "credit allocation policy event differs")
+            policy_heights[label] = _number(receipt["blockNumber"])
         if label.startswith("credit-preset-"):
             require(row["calldata"][:10] == _sig("setPreset(bytes32,bool," + CONVERSION_ROUTE + "[])")[:10],
                     "credit preset does not bind the hook setter")
@@ -208,7 +317,7 @@ def _setup(directory, evidence, market, original, opened, size):
                     "credit preset hash differs from the mined hook event")
             commitments[buying] = commitment
     require(_receipt_block(anchors["credit-revoke-distributor"]) == opened, "credit branch setup checkpoint drift")
-    return commitments
+    return commitments, policy_heights
 
 
 def _branch(evidence, size, candidate, original, anchor):
@@ -221,11 +330,11 @@ def _branch(evidence, size, candidate, original, anchor):
             and report["core"] == market["core"] and report["openLoans"] == 0,
             "credit branch baseline, operation coverage or closing loans differ")
     opened = report["openedBlock"]
-    commitments = _setup(evidence.root / case, evidence, market, original, opened, size)
+    commitments, policy_heights = _setup(evidence.root / case, evidence, market, original, opened, size)
     files = sorted((evidence.root / case).glob("[0-9]*.json"))
     require(len(files) == report["receipts"], "credit receipt count differs")
     seq = 0
-    seen, hashes, gas, kinds = set(), set(), {}, set()
+    seen, hashes, gas, kinds, fee_kinds = set(), set(), {}, set(), set()
     latest = opened
     known_blocks = {_block(opened): opened["hash"], _block(anchor): anchor["hash"]}
     for path in files:
@@ -241,6 +350,40 @@ def _branch(evidence, size, candidate, original, anchor):
         known_blocks[height] = receipt["blockHash"]
         label = row["kind"]
         kinds.add(label)
+        custom = size == 4 and policy_heights["credit-policy-change"] < height < policy_heights["credit-policy-restore"]
+        allocation = CUSTOM_CREDIT_FEE_SPLIT if custom else DEFAULT_CREDIT_FEE_SPLIT
+        fee_kind = _fee_execution(row, market, allocation)
+        if fee_kind is not None:
+            fee_kinds.add(fee_kind)
+            fees = row["creditFees"]["assets"]
+            if size == 4 and label in ("quote-borrow", "quote-extend", "recover", "overlapping-borrow"):
+                require(custom == (label == "overlapping-borrow"), "changed credit policy missed its origination")
+                require(all(bool(fee["holderWeight"]) == (label != "quote-borrow")
+                            and fee["stakerEligible"] == (index < 2)
+                            for index, fee in enumerate(fees[asset] for asset in market["assets"])),
+                        "credit matrix does not exercise the independent eligibility paths")
+        if label == "credit-staker-claim":
+            require(size == 4 and receipt["to"].lower() == market["core"] and receipt["from"].lower() == market["holder"]
+                    and row["transaction"]["input"][:10] == _sig("claimRewards(uint256,address[],address,uint256[])")[:10],
+                    "credit staker claim uses a different position or actor")
+            position, assets, payee, amounts = decode(
+                ["uint256", "address[]", "address", "uint256[]"], bytes.fromhex(row["transaction"]["input"][10:]))
+            require(position == market["position"] and assets == (market["assets"][0],)
+                    and payee == market["holder"] and len(amounts) == 1 and amounts[0] > 0,
+                    "credit staker claim does not use the recorded reward position")
+            payouts = [log for log in _logs(receipt, assets[0], "Transfer(address,address,uint256)")
+                       if [int(word, 16) for word in log["topics"][1:]] ==
+                       [int(market["core"], 16), int(payee, 16)]]
+            require(len(payouts) == 1 and int(payouts[0]["data"], 16) == amounts[0],
+                    "credit staker claim does not pay its recorded amount")
+        if label == "credit-policy-not-owner":
+            require(size == 4 and receipt["status"] == "0x0" and receipt["from"].lower() == market["buyer"]
+                    and receipt["to"].lower() == market["core"] and row["expected"] == UNAUTHORIZED_SETTER
+                    and row["transaction"]["input"][:10] == _sig(CREDIT_FEE_SETTER)[:10]
+                    and _revert(row, receipt) == _sig(UNAUTHORIZED_SETTER)[:10]
+                    + encode(["address"] * 2, [market["buyer"], original["owner"]]).hex(),
+                    "credit allocation did not enforce Diamond ownership")
+            continue
         if label not in effects:
             require(receipt["status"] == "0x1", "unexpected credit branch revert")
             continue
@@ -254,7 +397,7 @@ def _branch(evidence, size, candidate, original, anchor):
         if error is None:
             signature = CREDIT_SIGNATURES[operation]
             gas[signature] = max(gas.get(signature, 0), used)
-    require(seen == set(effects) and latest == report["endBlock"] and report["reverted"] == len(failures)
+    require(seen == set(effects) and latest == report["endBlock"] and report["reverted"] == len(failures) + (size == 4)
             and {"borrow", "repay", "redeem"}.issubset(kinds), "credit receipt matrix is incomplete")
     require(effects["third-party-repay"]["actor"] != effects["third-party-repay"]["borrower"],
             "third-party credit payment used the borrower")
@@ -266,9 +409,15 @@ def _branch(evidence, size, candidate, original, anchor):
                 "credit preset cases must exercise multiple hops")
         require(effects["impaired-repay"]["skippedAssets"] == market["assets"][-1:]
                 and effects["impaired-repay"]["poolSwaps"] == direct_pools[:-1]
-                and {"recover", "fund", "claim-direct"}.issubset(kinds), "credit recovery or impaired accounting missing")
+                and {"recover", "extend", "fund", "claim-direct", "credit-staker-claim",
+                     "credit-policy-not-owner"}.issubset(kinds), "credit recovery or impaired accounting missing")
     _check_case_views(evidence, case, report, market["core"], known_blocks)
-    return dict(receipts=len(files), reverted=len(failures), maxGas=gas)
+    policy_view, = [view for view in evidence.rows(f"{case}/observed-views.jsonl")
+                    if view["selector"] == _sig(CREDIT_FEE_VIEW)[:10]]
+    require(policy_view["request"]["data"] == _sig(CREDIT_FEE_VIEW)[:10]
+            and decode(["uint16"] * 2, bytes.fromhex(policy_view["result"][2:])) == DEFAULT_CREDIT_FEE_SPLIT
+            and _receipt_block(policy_view) == opened, "credit allocation default was not observed at branch setup")
+    return dict(receipts=len(files), reverted=report["reverted"], maxGas=gas, feeKinds=sorted(fee_kinds))
 
 
 def check_credit_cases(run, candidate, original, anchor):

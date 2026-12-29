@@ -10,7 +10,8 @@ from eth_abi import encode
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path[:0] = [str(SCRIPTS), str(SCRIPTS / "phase-one-rehearsal/helpers")]
 from credit_evidence import (
-    CONVERSION_REQUEST, CREDIT_SIGNATURES, FAILURES, GAS_CAP, SIZES, USDG, _execution, _matrix, _sig,
+    CONVERSION_REQUEST, CREDIT_FEE_EVENT, CREDIT_SIGNATURES, FAILURES, GAS_CAP, SIZES, USDG,
+    _execution, _fee_execution, _matrix, _sig,
     validate_credit_summary,
 )
 from packed_amounts import pack_amounts
@@ -111,10 +112,42 @@ class CreditEvidenceTest(unittest.TestCase):
             _execution(row, effect, self.market, operation, error)
         self.assertEqual(FAILURES["insufficient-liquidity"], (1, "ConversionBound()"))
 
+    def test_extension_requires_full_underlying_fee_and_independent_fallback(self):
+        word = lambda value: "0x" + f"{value:064x}"
+        fees = dict(gross=111, holders=49, stakers=0, treasury=62, caller=0,
+                    holderWeight=3, stakerEligible=False, loanId=7,
+                    books=dict(indexed=49, holderReserve=49, stakerReserve=0, treasury=62, feeCustody=62,
+                               globalReserved=111, physical=111, vault=0, principal=0))
+        distribution = dict(address=self.core, topics=[_sig(CREDIT_FEE_EVENT), word(7), word(0), word(int(USDG, 16))],
+                            data="0x" + encode(["uint8", "uint256", "uint256", "uint256", "uint256"],
+                                               [1, 111, 49, 0, 62]).hex())
+        payment = dict(address=self.core,
+                       topics=[_sig("LoanExtensionFeePaid(uint256,address,uint256,uint256)"), word(7), word(int(USDG, 16))],
+                       data="0x" + encode(["uint256", "uint256"], [100, 111]).hex())
+        row = dict(kind="quote-extend", receipt=dict(to=self.core, status="0x1", logs=[distribution, payment]),
+                   transaction=dict(input=_sig(CREDIT_SIGNATURES[2])[:10]),
+                   creditFees=dict(kind=1, allocation=[4500, 4500], assets={USDG: fees}))
+        market = self.market | dict(basketId=0)
+        self.assertEqual(_fee_execution(row, market, (4500, 4500)), 1)
+        with self.assertRaisesRegex(ValueError, "operation or policy"):
+            _fee_execution(row, market, (4000, 3000))
+        fees.update(stakerEligible=True)
+        with self.assertRaisesRegex(ValueError, "distribution or rounding"):
+            _fee_execution(row, market, (4500, 4500))
+        fees.update(stakerEligible=False)
+        fees["books"]["feeCustody"] += 1
+        with self.assertRaisesRegex(ValueError, "custody or reserve"):
+            _fee_execution(row, market, (4500, 4500))
+        fees["books"]["feeCustody"] -= 1
+        payment["data"] = "0x" + encode(["uint256", "uint256"], [100, 110]).hex()
+        with self.assertRaisesRegex(ValueError, "full payment"):
+            _fee_execution(row, market, (4500, 4500))
+
     def test_summary_requires_same_checkpoint_and_gas_for_every_size_and_selector(self):
         anchor = dict(number="0x2", hash="0x" + "ab" * 32)
         summary = dict(core=self.core, postUpgradeBlock=anchor, sha256="cd" * 32,
-                       cases={f"credit-{size}": dict(receipts=100, reverted=len(_matrix(size)[1]),
+                       cases={f"credit-{size}": dict(receipts=100, reverted=len(_matrix(size)[1]) + (size == 4),
+                                                    feeKinds=[0, 1, 2] if size == 4 else [0, 1],
                                                     maxGas=dict.fromkeys(CREDIT_SIGNATURES, 200_000))
                               for size in SIZES})
         validate_credit_summary(summary, self.core, anchor)

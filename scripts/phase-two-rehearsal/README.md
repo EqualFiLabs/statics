@@ -122,7 +122,12 @@ recovery after expiry, quarantine, exit-only and impaired-asset repayment, retir
 conversion markets, swap pauses, exhausted liquidity, and reverts after preceding
 swaps. Qualification rechecks evidence on the original Diamond and requires the
 post-upgrade checkpoint, transaction receipts, trace and accounting checks, and
-per-selector gas maxima for each basket size.
+per-selector gas maxima for each basket size. Each credit charge reconciles the
+underlying fee with the basket holder, STATICS staker and Treasury reserves.
+The four-asset branch stakes STATICS in two constituents before shares enter the
+basket wallets. It checks each reward leg's independent fallback, the 20% recovery
+caller payment, and a mined STATICS-staker claim. The existing Safe changes and
+restores the basket credit allocation with the global non-swap share set to zero.
 
 Foundry reads the same post-cut local block for the conversion strategy tests
 and matrix setup. The supplementary receipt matrix imports Foundry fixture
@@ -137,7 +142,7 @@ to agree on the post-upgrade block number and hash. The release has one
 The combined cut setup funds ordinary local actors with real Genesis STATICS and WETH,
 deploys Phase 2 candidates with the release compiler profile, and checks their
 runtime and the basket-token creation code embedded in the factory. It then
-executes the combined Safe upgrade with 52 facets and 362 selectors,
+executes the combined Safe upgrade with 52 facets and 364 selectors,
 creates General pools on the new General V2 hook and baskets on the Basket
 hook, tests the shared distributor registry and settlement boundaries, and
 checks legacy and new accounting. The candidate export records `generalHook`
@@ -341,7 +346,7 @@ The preflight refuses placeholders, omitted cases, changed Safe
 or smoke bytes, expected failures in a mandatory lifecycle action, an outdated
 unqualified cut facets, runtime drift, wrong embedded token creation code,
 changed bindings, topology changes during smoke execution, or anything other than
-the combined 52-facet/362-selector deployment-address routing after the cut. It also recomputes
+the combined 52-facet/364-selector deployment-address routing after the cut. It also recomputes
 the release and artifact digests, binds the exact initializer arguments, and checks
 the Phase 2 deployment phase, zero basket and General creation fees, five-basis-point
 single-asset flash fee, every retained Phase 1 and activated Phase 2 ERC-165

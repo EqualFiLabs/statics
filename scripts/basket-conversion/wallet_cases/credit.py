@@ -8,9 +8,11 @@ import requests
 from eth_abi import decode, encode
 from eth_utils import keccak
 from execution_evidence import block, isolated, save
+from credit_evidence import CUSTOM_CREDIT_FEE_SPLIT, UNAUTHORIZED_SETTER
 from packed_amounts import pack_amounts
 from phase_two_pin import (
-    CONVERSION_REQUEST, CONVERSION_ROUTE, CREDIT_SIGNATURES, USDG_ALLOWANCE_ERROR, conversion_route_bytes,
+    CONVERSION_REQUEST, CONVERSION_ROUTE, CREDIT_FEE_SETTER, CREDIT_SIGNATURES, DEFAULT_CREDIT_FEE_SPLIT,
+    USDG_ALLOWANCE_ERROR, conversion_route_bytes,
 )
 from phase_two_runtime import Q96, ZERO, data
 
@@ -36,6 +38,15 @@ def fixture_for(run, size):
     paths = [zero] if size == 1 else paths[:1] + [zero] if size == 2 else paths[:size]
     assets = [path[0][-1] for path in paths]
     bundles = [QUOTE_BUNDLE if asset == market.USDG else market.BUNDLE for asset in assets]
+    position = None
+    if size == 4:
+        run.govern("credit-global-policy-zero", "setNonSwapStakerShareBps(uint16)", 0)
+        run.approve(run.statics, run.diamond)
+        position = int(run.scalar(run.diamond, "nextPositionId()(uint256)"))
+        fee = int(run.scalar(run.diamond, "positionCreationFee()(uint256)"))
+        run.send("credit-stake-reward-assets", run.diamond,
+                 data("createAndStake(uint256,address,address[])", U, run.alice, assets[:2]), value=fee)
+        run.warp(25 * 3600)
     basket, share = market.create_basket(run, assets, bundles)
     _, pool = market.conversion(run, basket, share)
     holder, buyer = run.alice.lower(), market.BUYER
@@ -157,7 +168,7 @@ class CreditScenarios(WalletModel):
             assert books == after, ("pool, zap or allowance rollback", label)
             assert open_before == {loan_id: tuple(loan) for loan_id, loan in self.loans.items()}
             def invariant(state):
-                return digest({key: value for key, value in state.items() if key[0] not in ("eligible", "eligibility")})
+                return digest({key: value for key, value in state.items() if key[0] not in ("eligible", "eligibility", "stakerEligible")})
 
             result.update(error=self.last_item["expected"], bookBefore=self.book_rows(books),
                           bookAfter=self.book_rows(after), financialBefore=invariant(before),
@@ -227,6 +238,10 @@ class CreditScenarios(WalletModel):
 
     def lifecycle(self, size):
         y, h = self.buyer, self.holder
+        assert self.state["creditPolicy",] == DEFAULT_CREDIT_FEE_SPLIT
+        if size == 4:
+            assert self.num(self.core, "nonSwapStakerShareBps()") == 0
+            assert [self.state["stakerEligible", asset] for asset in self.assets] == [1, 1, 0, 0]
         pending = self.wallet[y][1]
         assert pending > 0 and self.wallet[y][0] == 0
         i = self.credit("quote-borrow", 0, y, 3 * U)
@@ -239,6 +254,8 @@ class CreditScenarios(WalletModel):
         assert self.state["locked", y] == self.loans[i][1] and self.state["locked", h] == 0
         self.approve_assets(y, self.core)
         self.direct(y, False, 3 * U)
+        if size == 4:
+            self.extend(i, y)
         self.repay(i, y)
         assert not self.loans
         if size == 4:
@@ -262,7 +279,13 @@ class CreditScenarios(WalletModel):
         self.credit("aggregate-borrow-bound", 0, y, U, limit=MAX, error=BOUND, swaps=keys)
         self.credit("route-borrow-bound", 0, y, U, limits=[0, 0, 0, MAX], error=BOUND, swaps=keys)
         i = self.credit("preset-borrow", 0, y, 2 * U, preset=presets[False])
+        self.send("credit-policy-not-owner", y, self.core, cd(CREDIT_FEE_SETTER, *CUSTOM_CREDIT_FEE_SPLIT),
+                  UNAUTHORIZED_SETTER)
+        self.configure("credit-policy-change", CREDIT_FEE_SETTER, *CUSTOM_CREDIT_FEE_SPLIT)
+        assert self.state["creditPolicy",] == CUSTOM_CREDIT_FEE_SPLIT and self.num(self.core, "nonSwapStakerShareBps()") == 0
         j = self.credit("overlapping-borrow", 0, y, 2 * U)
+        self.configure("credit-policy-restore", CREDIT_FEE_SETTER, *DEFAULT_CREDIT_FEE_SPLIT)
+        assert self.state["creditPolicy",] == DEFAULT_CREDIT_FEE_SPLIT
         self.credit("third-party-extension", 2, h, i, error="UnauthorizedBorrower(uint256,address)", swaps=[])
         self.credit("expired-extend", 2, y, i, expired=True, error=EXPIRED, swaps=[])
         self.credit("expired-repay", 1, h, i, expired=True, error=EXPIRED, swaps=[])
@@ -287,7 +310,23 @@ class CreditScenarios(WalletModel):
         self.credit("expired-loan-extend", 2, y, j, error="LoanExpired(uint256,uint40)", at=end + 1, swaps=[])
         grace = self.num(self.core, "recoveryGracePeriod()")
         self.recover(j, h, at=end + grace + 1)
+        self.claim_staker(h, assets[0])
         self.restrictions()
+
+    def claim_staker(self, holder, asset):
+        position = self.fixture["position"]
+        assets = (asset,)
+        pending, = decode(["uint256[]"], bytes.fromhex(
+            self.call(self.core, "pendingRewards(uint256,address[])", position, assets)[2:],
+        ))[0]
+        assert pending > 0
+        before = self.state["balance", holder, asset]
+        self.send("credit-staker-claim", holder, self.core,
+                  cd("claimRewards(uint256,address[],address,uint256[])", position, assets, holder, (pending,)))
+        assert self.state["balance", holder, asset] - before == pending
+        assert decode(["uint256[]"], bytes.fromhex(
+            self.call(self.core, "pendingRewards(uint256,address[])", position, assets)[2:],
+        ))[0] == (0,)
 
     def restrictions(self):
         y, h = self.buyer, self.holder

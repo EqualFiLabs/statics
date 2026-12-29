@@ -14,7 +14,8 @@ HELPERS = ROOT / "scripts/phase-one-rehearsal/helpers"
 sys.path.insert(0, str(HELPERS))
 from chain_gas_policy import transaction_limit
 from execution_evidence import append, capture, local_rpc, require, save  # noqa: E402
-from phase_two_pin import (CANDIDATE_ROLES as ROLES, CONVERSION_SIGNATURES, CONVERSION_ZAP_ARGS, CREDIT_SIGNATURES,
+from phase_two_pin import (CANDIDATE_ROLES as ROLES, CONVERSION_SIGNATURES, CONVERSION_ZAP_ARGS, CREDIT_FEE_SETTER,
+                           CREDIT_FEE_VIEW, CREDIT_SIGNATURES, DEFAULT_CREDIT_FEE_SPLIT,
                            FACET_COUNT, SELECTOR_COUNT, BLOCK_ENV, HASH_ENV, CHAIN_ID, fork_pin)
 from wallet_evidence import validate_wallet_summary
 from selector_evidence import totals as selector_totals
@@ -87,7 +88,7 @@ REQUIRED_ACTIVE_INTERFACES = {
     "0x9a5179e3": "IStaticsBasketHolderRewards",
     "0x2f79f7dc": "IStaticsGenesisIntegration",
     "0x7110d828": "IStaticsBorrowLiquidity",
-    "0x8918fecc": "IStaticsLending",
+    "0xe5914112": "IStaticsLending",
     "0xed883f85": "IStaticsFlashLoan",
     "0x7b22dee5": "IStaticsProtocolPools",
     "0x3722fbb1": "IStaticsProtocolRevenue",
@@ -271,6 +272,8 @@ def selector_inventory(simulated):
     require({selected for selected, name in result.items() if name == "BasketCreditConversionFacet"} ==
             {selector(signature) for signature in CREDIT_SIGNATURES},
             "frozen credit conversion selector routing differs")
+    require(all(result.get(selector(signature)) == "LendingFacet" for signature in (CREDIT_FEE_VIEW, CREDIT_FEE_SETTER)),
+            "frozen credit allocation routing differs")
     return result
 
 
@@ -739,6 +742,8 @@ class Preflight:
                 "post-cut basket creation fee drift")
         require(int(self.scalar(self.candidate["diamond"], "singleAssetFlashFeeBps()(uint16)"))
                 == EXPECTED_FLASH_FEE_BPS, "post-cut flash fee drift")
+        require(tuple(map(int, self.call(self.candidate["diamond"], CREDIT_FEE_VIEW + "(uint16,uint16)")))
+                == DEFAULT_CREDIT_FEE_SPLIT, "post-cut credit allocation drift")
         phase_word = self.rpc("eth_getStorageAt", [self.candidate["diamond"], PHASE_STORAGE_POSITION, "latest"])
         require(int(phase_word, 16) & 0xff == 2, "post-cut deployment phase drift")
         self._assert_copied_policy()
