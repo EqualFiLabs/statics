@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 from chain_gas_policy import transaction_limit, validate as validate_gas_policy
-from execution_evidence import view_block, append, calls, capture, local_rpc, require, save, validate_cases
+from execution_evidence import at_path, view_block, append, calls, capture, local_rpc, require, save, validate_cases
 from phase_two_pin import CANDIDATE_ROLES, FACET_COUNT, SELECTOR_COUNT, fork_pin
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -381,7 +381,7 @@ class Rehearsal:
         return state
 
     def send(self, label, target, calldata, sender=None, value=0, error=None, case_target=None,
-             case_data=None, required_calls=(), snapshot=True, gas_limit=None):
+             case_data=None, required_calls=(), snapshot=True, gas_limit=None, exact_error=False):
         sender = sender or self.alice
         before = self.snapshot() if error and snapshot else None
         transaction_gas = transaction_limit(self.root, self.rpc)
@@ -408,6 +408,10 @@ class Rehearsal:
                                sender=row["sender"], calldata=case_data)
             if error:
                 error_data = error if error.startswith("0x") else selector(error)
+                if exact_error:
+                    failed_call, _ = at_path(trace, row["callPath"])
+                    require(failed_call.get("output", "").lower() == error_data.lower(),
+                            "wrong exact EVM revert data: " + label)
                 after = self.snapshot()
                 require(before == after, "financial rollback failed: " + label)
                 state_file = "execution/" + receipt["blockHash"] + "-" + tx_hash + "-state.json"
@@ -423,25 +427,35 @@ class Rehearsal:
         return receipt
 
     def safe(self, label, targets, payloads, values=None, error=None, case_target=None, case_data=None,
-             required_calls=(), gas_limit=None):
+             required_calls=(), gas_limit=None, exact_error=False, safe_account=None):
+        account = safe_account or self.owner
+        owners, threshold = self.owners, self.threshold
+        if account.lower() != self.owner.lower():
+            owners = sorted(self.scalar(account, "getOwners()(address[])"), key=lambda owner: int(owner, 16))
+            threshold = int(self.scalar(account, "getThreshold()(uint256)"))
+            require(0 < threshold <= len(owners), "invalid alternate Safe threshold")
+            for signer in owners[:threshold]:
+                if int(self.rpc("eth_getBalance", [signer, "latest"]), 16) < 10**18:
+                    self.rpc("anvil_setBalance", [signer, hex(10**18)])
         payload = data("execute(address[],uint256[],bytes[])", targets, values or [0] * len(targets), payloads)
-        nonce = self.scalar(self.owner, "nonce()(uint256)")
+        nonce = self.scalar(account, "nonce()(uint256)")
         tx_args = (self.candidate["batch"], 0, payload, 1, 0, 0, 0, ZERO, ZERO)
-        digest = self.scalar(self.owner,
+        digest = self.scalar(account,
             "getTransactionHash(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,uint256)(bytes32)",
             *tx_args, nonce)
         signatures = "0x"
-        for owner in self.owners[:self.threshold]:
-            self.send(None, self.owner, data("approveHash(bytes32)", digest), sender=owner)
+        for owner in owners[:threshold]:
+            self.send(None, account, data("approveHash(bytes32)", digest), sender=owner)
             signatures += owner[2:].rjust(64, "0") + "00" * 32 + "01"
-        return self.send(label, self.owner,
+        return self.send(label, account,
             data("execTransaction(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,bytes)",
                  *tx_args, signatures), sender=self.executor, error=error, case_target=case_target,
-            case_data=case_data, required_calls=required_calls, gas_limit=gas_limit)
+            case_data=case_data, required_calls=required_calls, gas_limit=gas_limit, exact_error=exact_error)
 
-    def govern(self, label, signature, *args, error=None):
+    def govern(self, label, signature, *args, error=None, exact_error=False):
         payload = data(signature, *args)
-        return self.safe(label, [self.diamond], [payload], error=error, case_target=self.diamond, case_data=payload)
+        return self.safe(label, [self.diamond], [payload], error=error, case_target=self.diamond,
+                         case_data=payload, exact_error=exact_error)
 
     def verify_old(self):
         require(self.scalar(self.diamond, "owner()(address)").lower() == self.owner.lower(), "old owner drift")
