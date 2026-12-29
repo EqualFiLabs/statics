@@ -123,11 +123,13 @@ abstract contract BasketConversionTestBase is StaticsTestBase {
             f.routes[i] = _route(quote, assets[i]);
         }
         uint256 creationFee = basketAdmin.creationFee();
-        vm.prank(alice);
+        vm.prank(_fixtureCreator());
         (f.basketId, f.token) =
             baskets.createBasket{value: creationFee}(params, pools, new uint256[](assets.length), block.timestamp);
+        vm.prank(_fixtureOwner());
         basketAdmin.setBasketDistributor(f.basketId, address(conversionZap), true);
         uint256 marketFee = IStaticsProtocolPools(address(diamond)).poolCreationFee();
+        vm.prank(_fixtureOwner());
         f.poolId =
             conversion.createBasketConversionMarket{value: marketFee}(f.basketId, quote, marketFee, block.timestamp);
         f.key = conversion.basketConversionMarket(f.poolId).key;
@@ -136,6 +138,14 @@ abstract contract BasketConversionTestBase is StaticsTestBase {
         IERC20(f.token).approve(address(diamond), type(uint256).max);
         IERC20(f.token).approve(address(liquidityRouter), type(uint256).max);
         vm.stopPrank();
+    }
+
+    function _fixtureCreator() internal view virtual returns (address) {
+        return alice;
+    }
+
+    function _fixtureOwner() internal view virtual returns (address) {
+        return address(this);
     }
 
     function _key(address a, address b, address hook, uint24 fee, int24 spacing)
