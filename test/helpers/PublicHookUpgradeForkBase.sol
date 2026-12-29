@@ -65,10 +65,10 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
             vm.skip(true);
             return;
         }
-        vm.createSelectFork(vm.envString("ROBINHOOD_MAINNET"), BLOCK);
-        assertEq(block.chainid, 4663);
         fixture = vm.readFile("test/fixtures/immutable-hooks-phase-one.json");
         assertEq(vm.parseJsonUint(fixture, ".block"), BLOCK);
+        uint256 selectedBlock = _selectFork(fixture, BLOCK);
+        assertEq(block.chainid, 4663);
         assertEq(vm.parseJsonAddress(fixture, ".diamond"), DIAMOND);
         owner = IERC173(DIAMOND).owner();
         assertEq(owner, vm.parseJsonAddress(fixture, ".owner"));
@@ -89,12 +89,17 @@ abstract contract PublicHookUpgradeForkBase is CanonicalPoolTestBase {
         assetB = new MockERC20("Fork B", "FB", 18);
         vm.deal(address(this), 1_000 ether);
         vm.deal(alice, 1_000 ether);
-        assertEq(pools.poolCreationFee(), 0);
+        if (selectedBlock == BLOCK) assertEq(pools.poolCreationFee(), vm.parseJsonUint(fixture, ".poolCreationFee"));
         assertEq(
             address(0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed).codehash,
             bytes32(0xbd8a7ea8cfca7b4e5f5041d7d4b17bc317c5ce42cfbc42066a00cf26b43eb53f)
         );
         // No etching: the actual fork's pinned CreateX deploys restricted tokens.
+    }
+
+    function _selectFork(string memory, uint256 originalBlock) internal virtual returns (uint256) {
+        vm.createSelectFork(vm.envString("ROBINHOOD_MAINNET"), originalBlock);
+        return originalBlock;
     }
 
     function _checkOldTopology() private view {
