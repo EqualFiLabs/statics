@@ -36,13 +36,27 @@ represents staked STATICS and managed liquidity. BasketToken holder rewards
 continue to use wallet balances.
 
 The guardian and Safe exercise pause, quarantine and recovery controls while
-the position is live. The new owner collects native LP fees, adds and removes
-liquidity, exits and claims. The runner compares the LP receipts against wallet
-movements and checks creator and Treasury distributions, pool retirement and
-fee and gauge custody against the pre-existing books. After the Safe changes
-configuration, the new owner uses an empty position to enroll in rewards and
-stake. The runner checks that opting out and withdrawing during a reward
-restriction returns the principal and preserves existing liabilities.
+the position is live. The Safe changes and restores fee settings for both
+General hook versions. Swaps on V2 check rate overrides, capped and zero POL
+shares, restricted rewards, and resumed accrual. The runner compares each
+fee split with wallet movements, hook balances and the Diamond books.
+A late stake receives none of the earlier fees. Settlement reconciles the
+caller's maintenance tip, creator and Treasury balances, and reward custody.
+The new owner collects LP fees, changes liquidity, exits and claims. A separate
+withdrawal during a reward restriction must return the principal and preserve
+existing liabilities.
+
+The same sequence opens an ETH/STATICS market on General V2. It checks native
+swap and LP refunds after gas, attaches a position minted through the deployed
+v4 PositionManager, and rebalances both managed and protocol-owned liquidity.
+Native POL stays in ETH until settlement. Native staker and Treasury payouts
+use WETH. The runner checks the combined reward payment and reserves at exit.
+
+For the permissioned market the runner checks the deployed controller factory
+runtime and reads the installed periphery from the Diamond. Disposable Anvil
+actors authorize the venue and new terms. The runner checks creator handover,
+controller replacement, swaps, halt, unwind and payments after retirement.
+The Safe changes Treasury and periphery settings only after all markets finish.
 
 One snapshot isolates this sequence, including its time advances and governance
 changes. The receipt journal survives restoration. Qualification requires

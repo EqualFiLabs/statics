@@ -1,12 +1,12 @@
 """Exercise a live WETH/STATICS General V2 position inside the caller's snapshot."""
+import fee_lifecycle
 from execution_evidence import require
 from phase_two_runtime import (
-    ALLOCATIONS, ALLOCATOR_REWARDS, GAUGE_RESERVE, GENERAL, KEY, LP_LEG, LP_REWARDS, MAX, OWNER, POOL,
-    POSITION_STATE, Q96, STAKE_POSITION, ZERO, command, data, event_words, keccak,
+    ALLOCATIONS, ALLOCATOR_REWARDS, DAY, FEE_ACCOUNT, FEES_COLLECTED, GAUGE_RESERVE, GENERAL, KEY,
+    LP_CHANGED, LP_LEG, LP_REWARDS, MAX, OWNER, POL_POSITION, POOL, POSITION_STATE, Q96, RESERVED,
+    REVENUE, STAKE_POSITION, UNFUNDED, UNIT, ZERO, command, data, event_words, keccak,
 )
 
-UNIT = 10**18
-DAY = 86400
 STAKE = 1000 * UNIT
 REWARD_FUNDING = 7 * UNIT
 GAUGE_FUNDING = 100 * UNIT
@@ -15,29 +15,21 @@ ALLOCATOR_STREAM = (
     "gaugeAllocatorReward(bytes32,uint8)((address,bytes32,uint64,uint40,uint40,uint40,"
     "uint256,uint256,uint256,uint256,uint256,bool))"
 )
-POL_POSITION = "protocolPolPosition(uint256)((uint256,bytes32,address,uint256,int24,int24,uint128,bool))"
-REVENUE = "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256))"
-RESERVED = "reservedByAccount(bytes32,address)(uint256)"
-UNFUNDED = "unfundedSwapRewards(address)(uint256)"
 QUOTE = f"quotePool({GENERAL})(({KEY},bytes32,uint160,uint256,uint256,uint256,bytes32))"
 REGISTERED = "isProtocolPool(bytes32)(bool)"
-FEE_ACCOUNT = "feeCustodyAccount()(bytes32)"
 GAUGE_ACCOUNT = "gaugeReserveCustodyAccount()(bytes32)"
 NATIVE_FEES = "previewNativeLpFees(uint256,bytes32)(uint256,uint256)"
-FEES_COLLECTED = "ManagedLiquidityFeesCollected(uint256,bytes32,uint256,address,uint256,uint256)"
-LP_CHANGED = (
-    "ManagedLiquidityChanged(uint256,bytes32,uint256,(uint128,uint128,address,address,uint256,uint256,uint256,uint256))"
-)
 
 OPEN = (
     "composed-pool-create", "composed-stake", "composed-gauge-fund", "composed-gauge-schedule",
     "composed-allocate", "composed-lp-open", "composed-slot-append", "composed-allocator-share",
     "composed-direct-fund", "composed-pol-activate", "composed-staker-checkpoint",
     "composed-swap-currency0", "composed-swap-currency1", "composed-gauge-checkpoint",
-    *(f"composed-{step}-currency{i}" for i in (0, 1) for step in ("pol-settle", "revenue-settle")),
-    "composed-pol-open",
 )
 SETTLE = (
+    *fee_lifecycle.FEES,
+    *(f"composed-{step}-currency{i}" for i in (0, 1) for step in ("pol-settle", "revenue-settle")),
+    "composed-pol-open",
     "composed-creator-propose", "composed-creator-accept",
     "composed-lp-fees", "composed-lp-increase", "composed-lp-decrease",
     "composed-global-fund-currency0", "composed-global-fund-currency1", "composed-deallocate",
@@ -203,8 +195,7 @@ class ComposedLifecycle:
             require(pol > 0 and creator > 0, "composed swap did not accrue POL and creator fees")
             self.send(f"composed-pol-settle-currency{index}", "settleProtocolPoolPol(bytes32,address,uint256)",
                       self.pool, token, 0, sender=run.liquidator)
-            self.send(f"composed-revenue-settle-currency{index}", "settleProtocolPoolRevenue(bytes32,address)",
-                      self.pool, token, sender=run.liquidator)
+            fee_lifecycle.settle_revenue(self, f"composed-revenue-settle-currency{index}", token)
             require(self.amount(RESERVED, self.pol_account, token) == pol and self.creator_credit(token) == creator,
                     "composed pool fee settlement changed the amounts accrued")
             reserves.append(pol)
@@ -454,12 +445,13 @@ def exercise(run, handover):
     lifecycle = ComposedLifecycle(run)
     lifecycle.open()
     lifecycle.accrue()
-    lifecycle.settle_pool_fees()
     require(lifecycle.view(OWNER, lifecycle.position).lower() == run.alice.lower(),
             "composed funded position is not owned by Alice at handover")
     handover(run, lifecycle.position, lifecycle.pool, lifecycle.key)
     require(lifecycle.view(OWNER, lifecycle.position).lower() == run.bob.lower(),
             "composed funded position did not reach Bob at handover")
+    fee_lifecycle.exercise(lifecycle)
+    lifecycle.settle_pool_fees()
     lifecycle.transfer_creator()
     lifecycle.unwind_position()
     lifecycle.finish_pool()

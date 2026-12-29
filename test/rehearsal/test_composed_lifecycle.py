@@ -44,17 +44,19 @@ class ComposedLifecycleTest(unittest.TestCase):
             self.assertIs(run, self.run)
             self.assertEqual((position, pool, key), (cycle.position, cycle.pool, cycle.key))
             self.assertEqual(cycle.method_calls, [
-                call.open(), call.accrue(), call.settle_pool_fees(), call.view(composed.OWNER, cycle.position),
+                call.open(), call.accrue(), call.view(composed.OWNER, cycle.position),
             ])
             owner = self.run.bob
 
         cycle.view.side_effect = lookup
         handover = Mock(side_effect=transfer)
-        with patch.object(composed, "ComposedLifecycle", return_value=cycle):
+        with (patch.object(composed, "ComposedLifecycle", return_value=cycle),
+              patch.object(composed.fee_lifecycle, "exercise", side_effect=lambda active: active.configure_fees())):
             composed.exercise(self.run, handover)
         handover.assert_called_once_with(self.run, cycle.position, cycle.pool, cycle.key)
-        self.assertEqual(cycle.method_calls[-4:], [
-            call.view(composed.OWNER, cycle.position), call.transfer_creator(), call.unwind_position(), call.finish_pool(),
+        self.assertEqual(cycle.method_calls[-6:], [
+            call.view(composed.OWNER, cycle.position), call.configure_fees(), call.settle_pool_fees(),
+            call.transfer_creator(), call.unwind_position(), call.finish_pool(),
         ])
 
     def test_handover_must_deliver_the_funded_position_to_bob(self):

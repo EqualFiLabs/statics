@@ -226,9 +226,10 @@ class ConfigurationLifecycleTests(unittest.TestCase):
         self.assertEqual([args[0] for _, _, sig, args in run.calls if sig == "pause(uint256)"], [32, 64, 128])
         self.assertEqual({sender for _, sender, sig, _ in run.calls if sig.startswith(("pause", "quarantine"))},
                          {run.alice})
+        lifecycle.exercise_reward_policy(run)
         lifecycle.configure(run)
         named = [label for label, _, _, _ in run.calls if label]
-        self.assertEqual(tuple(named), lifecycle.CONTROLS + lifecycle.CONFIGURE)
+        self.assertEqual(tuple(named), lifecycle.CONTROLS + lifecycle.REWARD_POLICY + lifecycle.CONFIGURE)
         self.assertEqual(run.settings["treasury()(address)"], run.bob)
         self.assertEqual(run.settings["maxRewardAssetsPerPosition()(uint256)"], 18)
         self.assertFalse(run.trusted)
@@ -293,7 +294,7 @@ class ConfigurationLifecycleTests(unittest.TestCase):
                 run = LocalRun()
                 setattr(run, field, replacement)
                 with self.assertRaisesRegex(ValueError, "Bob's last issued empty position"):
-                    lifecycle.configure(run)
+                    lifecycle.exercise_reward_policy(run)
                 self.assertFalse(any(label == "config-reward-opt-in" for label, *_ in run.calls))
 
     def test_reward_policy_checks_stake_opt_out_unstake_and_restriction_readbacks(self):
@@ -308,7 +309,7 @@ class ConfigurationLifecycleTests(unittest.TestCase):
                 run = LocalRun()
                 run.writes_ignored.add(signature)
                 with self.assertRaisesRegex(ValueError, message):
-                    lifecycle.configure(run)
+                    lifecycle.exercise_reward_policy(run)
 
     def test_reward_policy_checks_existing_liabilities_after_restoration(self):
         run = LocalRun()
@@ -321,7 +322,7 @@ class ConfigurationLifecycleTests(unittest.TestCase):
 
         with patch.object(run, "govern", side_effect=record_liability_change):
             with self.assertRaisesRegex(ValueError, "changed existing liabilities"):
-                lifecycle.configure(run)
+                lifecycle.exercise_reward_policy(run)
 
     def test_reward_policy_requires_active_accrual_before_and_after_restriction(self):
         for initially_enabled, message in (
@@ -340,4 +341,4 @@ class ConfigurationLifecycleTests(unittest.TestCase):
 
                 with patch.object(run, "scalar", side_effect=disabled_accrual):
                     with self.assertRaisesRegex(ValueError, message):
-                        lifecycle.configure(run)
+                        lifecycle.exercise_reward_policy(run)

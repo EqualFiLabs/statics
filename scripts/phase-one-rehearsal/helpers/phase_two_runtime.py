@@ -28,6 +28,17 @@ ALLOCATOR_REWARDS = "previewGaugeAllocatorRewards(uint256,bytes32,uint8[])((uint
 POSITION_STATE = "positionState(uint256)((bool,uint256,uint256,uint256))"
 OWNER = "ownerOf(uint256)(address)"
 STAKE_POSITION = "stakePosition(uint256)((uint256,uint16,uint256,uint256))"
+UNIT = 10**18
+DAY = 86400
+POL_POSITION = "protocolPolPosition(uint256)((uint256,bytes32,address,uint256,int24,int24,uint128,bool))"
+REVENUE = "pendingFeeDistribution(bytes32,address)((uint256,uint256,uint256,uint256))"
+RESERVED = "reservedByAccount(bytes32,address)(uint256)"
+UNFUNDED = "unfundedSwapRewards(address)(uint256)"
+FEE_ACCOUNT = "feeCustodyAccount()(bytes32)"
+FEES_COLLECTED = "ManagedLiquidityFeesCollected(uint256,bytes32,uint256,address,uint256,uint256)"
+LP_CHANGED = (
+    "ManagedLiquidityChanged(uint256,bytes32,uint256,(uint128,uint128,address,address,uint256,uint256,uint256,uint256))"
+)
 FIELDS = ["topology", "custody", "tokens", "pools", "identities", "positions"]
 
 
@@ -217,6 +228,19 @@ class Rehearsal:
 
     def scalar(self, *args):
         return self.call(*args)[0]
+
+    def approve_permit2(self, token, permit2, spender, *, payer, amount, expiry):
+        token_allowance = "allowance(address,address)(uint256)"
+        # Some tokens expose a fixed unlimited allowance to Permit2.
+        if int(self.scalar(token, token_allowance, payer, permit2)) < amount:
+            self.send(None, token, data("approve(address,uint256)", permit2, amount), sender=payer)
+            require(int(self.scalar(token, token_allowance, payer, permit2)) >= amount,
+                    "ERC-20 allowance to Permit2 is below the requested amount")
+        self.send(None, permit2, data("approve(address,address,uint160,uint48)", token, spender, amount, expiry),
+                  sender=payer)
+        permitted, expiration, _ = self.call(permit2, "allowance(address,address,address)(uint160,uint48,uint48)",
+                                             payer, token, spender)
+        require((int(permitted), int(expiration)) == (amount, expiry), "Permit2 allowance or expiry readback mismatch")
 
     def code(self, address):
         return self.rpc("eth_getCode", [address, "latest"])
