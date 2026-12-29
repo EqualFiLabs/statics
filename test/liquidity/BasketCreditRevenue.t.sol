@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {IStaticsNonSwapRevenue} from "../../src/interfaces/IStaticsNonSwapRevenue.sol";
@@ -8,7 +9,26 @@ import {IStaticsRewardPolicy} from "../../src/interfaces/IStaticsRewardPolicy.so
 import {LibBasketCreditRevenue} from "../../src/libraries/LibBasketCreditRevenue.sol";
 import {LibDiamond} from "../../src/libraries/LibDiamond.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
+import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
+import {MockERC20} from "../mocks/MockERC20.sol";
 import {StaticsTestBase} from "../helpers/StaticsTestBase.sol";
+
+contract RepaymentBonusToken is MockERC20 {
+    address private bonusRecipient;
+
+    constructor() MockERC20("Repayment Bonus", "BONUS", 18) {}
+
+    function setBonusRecipient(address recipient) external {
+        bonusRecipient = recipient;
+    }
+
+    function _update(address from, address to, uint256 amount) internal override {
+        super._update(from, to, amount);
+        if (from != address(0) && to != address(0) && to == bonusRecipient) {
+            super._update(address(0), to, 1 ether);
+        }
+    }
+}
 
 contract BasketCreditRevenueTest is StaticsTestBase {
     struct Revenue {
@@ -46,6 +66,64 @@ contract BasketCreditRevenueTest is StaticsTestBase {
         lending.repay(loanId);
         _assertRevenue(basketId, assets[0], beforeA, 0, 0, 0);
         _assertRevenue(basketId, assets[1], beforeB, 0, 0, 0);
+    }
+
+    function testBorrowerAndOtherHolderClaimUsingPostBurnSharesAndStaticsStakerClaimsUnderlying() public {
+        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
+        _mintBorrowerShares(basketId);
+        _mintSharesFor(basketId, bob, 10 ether);
+        address[] memory assets = _rewardAssets();
+        uint256 positionId = _stake(assets);
+        vm.warp(block.timestamp + 25 hours);
+        vm.prank(alice);
+        (uint256 loanId,) = lending.borrow(basketId, 5 ether, alice);
+        uint256 aliceShares = IERC20(token).balanceOf(alice);
+        uint256 bobShares = IERC20(token).balanceOf(bob);
+        assertEq(aliceShares, 19.95 ether);
+        assertEq(bobShares, 10 ether);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 4.95 ether);
+        assertEq(StaticsBasketToken(token).rewardLedger().effectiveEligibleShares(), aliceShares + bobShares);
+
+        uint256 vaultBefore = baskets.vaultBalance(basketId, assets[0]);
+        uint256 alicePaid = _claimHolder(basketId, alice, assets[0]);
+        uint256 bobPaid = _claimHolder(basketId, bob, assets[0]);
+        assertApproxEqAbs(alicePaid, Math.mulDiv(0.045 ether, aliceShares, aliceShares + bobShares), 1);
+        assertApproxEqAbs(bobPaid, Math.mulDiv(0.045 ether, bobShares, aliceShares + bobShares), 1);
+        assertEq(holderRewards.basketHolderRewardReserve(basketId, assets[0]), 0.045 ether - alicePaid - bobPaid);
+
+        uint256 bobBefore = assetA.balanceOf(bob);
+        vm.prank(bob);
+        uint256[] memory paid = globalRewards.claimRewards(positionId, assets, bob, new uint256[](2));
+        assertEq(paid[0], 0.045 ether);
+        assertEq(assetA.balanceOf(bob) - bobBefore, paid[0]);
+        assertEq(baskets.vaultBalance(basketId, assets[0]), vaultBefore);
+        assertEq(lending.loan(loanId).principals[0], 9.405 ether);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 4.95 ether);
+        assertEq(custody.globalReservedByToken(assets[0]), assetA.balanceOf(address(diamond)));
+    }
+
+    function testRepaymentSurplusFollowsNonSwapAllocation() public {
+        RepaymentBonusToken bonus = new RepaymentBonusToken();
+        assetA = bonus;
+        (uint256 basketId,) = _createDefaultBasket(0, 0);
+        _mintBorrowerShares(basketId);
+        address[] memory assets = _rewardAssets();
+        uint256 positionId = _stake(assets);
+        lending.setBasketCreditFeeAllocation(10_000, 0);
+        IStaticsNonSwapRevenue(address(diamond)).setNonSwapStakerShareBps(6_000);
+        vm.warp(block.timestamp + 25 hours);
+        vm.prank(alice);
+        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 5 ether, alice);
+        uint256 vaultBefore = baskets.vaultBalance(basketId, assets[0]);
+
+        Revenue memory beforeA = _revenue(basketId, assets[0]);
+        bonus.setBonusRecipient(address(diamond));
+        vm.prank(alice);
+        lending.repay(loanId);
+        _assertRevenue(basketId, assets[0], beforeA, 0, 0.6 ether, 0.4 ether);
+        assertEq(globalRewards.pendingRewards(positionId, assets)[0], 0.6 ether);
+        assertEq(baskets.vaultBalance(basketId, assets[0]) - vaultBefore, principals[0]);
+        assertEq(lending.outstandingPrincipal(basketId, assets[0]), 0);
     }
 
     function testRevenueFallbackIsIndependentPerAssetAndRestrictedAssetFundsOnlyTreasury() public {
@@ -150,10 +228,21 @@ contract BasketCreditRevenueTest is StaticsTestBase {
     }
 
     function _mintBorrowerShares(uint256 basketId) private {
-        uint256[] memory inputs = baskets.quoteMint(basketId, 20 ether);
-        _fundAndApprove(alice, inputs[0], inputs[1]);
-        vm.prank(alice);
-        baskets.mint(basketId, 20 ether, alice, LibPackedAmounts.pack(inputs));
+        _mintSharesFor(basketId, alice, 20 ether);
+    }
+
+    function _mintSharesFor(uint256 basketId, address wallet, uint256 shares) private {
+        uint256[] memory inputs = baskets.quoteMint(basketId, shares);
+        _fundAndApprove(wallet, inputs[0], inputs[1]);
+        vm.prank(wallet);
+        baskets.mint(basketId, shares, wallet, LibPackedAmounts.pack(inputs));
+    }
+
+    function _claimHolder(uint256 basketId, address wallet, address asset) private returns (uint256 paid) {
+        uint256 balanceBefore = IERC20(asset).balanceOf(wallet);
+        vm.prank(wallet);
+        paid = holderRewards.claimBasketHolderRewards(basketId, 2)[1];
+        assertEq(IERC20(asset).balanceOf(wallet) - balanceBefore, paid);
     }
 
     function _rewardAssets() private view returns (address[] memory assets) {

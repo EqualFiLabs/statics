@@ -172,8 +172,10 @@ contract BasketWalletHandler is Test {
         uint256 cap = Math.min(token.spendableBalanceOf(actor), 1 ether);
         if (cap < 1e12) return;
         uint256 shares = bound(rawShares, 1e12, cap);
+        vm.recordLogs();
         vm.prank(actor);
         (uint256 loanId,) = lending.borrow(basketId, shares, actor);
+        _recordRewards();
         openLoans.push(loanId);
     }
 
@@ -190,8 +192,10 @@ contract BasketWalletHandler is Test {
         uint256 index = loanSeed % openLoans.length;
         uint256 id = openLoans[index];
         if (block.timestamp <= lending.quoteRecovery(id).recoverableAt) return;
+        vm.recordLogs();
         vm.prank(_actor(callerSeed));
         lending.recover(id);
+        _recordRewards();
         _forgetLoan(index);
     }
 
@@ -381,15 +385,19 @@ contract BasketWalletStateInvariantTest is CanonicalPoolTestBase {
         handler.settle(1, true);
         assertGt(handler.acceptedRewards(address(assetA)), acceptedConstituent);
         assertGt(handler.acceptedRewards(address(token)), acceptedShares);
+        acceptedConstituent = handler.acceptedRewards(address(assetA));
         handler.borrow(0, 1 ether);
         handler.borrow(1, 1 ether);
+        assertGt(handler.acceptedRewards(address(assetA)), acceptedConstituent);
         assertEq(handler.loanCount(), 2);
         handler.repay(0, 2);
         handler.redeem(2, 1 ether);
         handler.claim(0, 1, 0);
         assertGt(handler.paidRewards(address(assetA)), 0);
         handler.advance(35 days);
+        acceptedConstituent = handler.acceptedRewards(address(assetA));
         handler.recover(0, 2);
+        assertGt(handler.acceptedRewards(address(assetA)), acceptedConstituent);
         assertEq(handler.loanCount(), 0);
 
         for (uint256 i; i < actors.length; ++i) {

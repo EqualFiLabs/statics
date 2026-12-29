@@ -48,6 +48,8 @@ contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
 
     function testSingleAssetBorrowMintsUserOwnedV4PositionWithoutManagerResidue() public {
         _createReadyBasket(1);
+        basketAdmin.setBasketMintRedemptionStakerShareBps(basketId, 0);
+        vm.warp(block.timestamp + 25 hours);
         IStaticsBorrowLiquidity.LiquidityParams[] memory params = _poolParams(5 ether);
         IStaticsLending.BorrowQuote memory expected = lending.quoteBorrow(basketId, 20 ether);
         uint256 supplyBefore = IERC20(basketToken).totalSupply();
@@ -62,6 +64,7 @@ contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
         IStaticsLending.LoanView memory loan = lending.loan(loanId);
         assertEq(loan.borrower, alice);
         assertEq(loan.feeShares, expected.feeShares);
+        assertEq(holderRewards.basketHolderRewardReserve(basketId, basketAssets[0]), 0.09 ether);
         assertEq(loan.collateralShares, expected.collateralShares);
         assertEq(loan.principals, expected.principals);
         assertGt(IERC20(basketToken).totalSupply(), supplyBefore - expected.feeShares);
