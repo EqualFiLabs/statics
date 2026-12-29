@@ -216,7 +216,7 @@ class Acceptance(unittest.TestCase):
     def test_symbolic_results_require_exact_successful_paths(self):
         retained = {contract: expected for contract, expected in replay.SYMBOLIC.items()
                     if contract != "ProductionAccountingFV"}
-        self.assertEqual(sum(map(len, retained.values())), 59)
+        self.assertEqual(sum(map(len, retained.values())), 60)
         for contract, expected in retained.items():
             suite = f".tooling/proof/{contract}.t.sol:{contract}"
             cases = [dict(name=name, exitcode=0, num_models=0, num_bounded_loops=0, num_paths=[count, count, 0])
@@ -661,12 +661,12 @@ class Acceptance(unittest.TestCase):
     def test_required_inventories_keep_all_groups(self):
         self.assertEqual({key: len(rules) for key, rules in replay.MODEL_RULES.items()},
                          {"history": 41, "encoding": 113, "masks": 7, "credit": 28, "accrual": 33, "claims": 14,
-                          "isolation": 30, "settlement": 26, "conversion": 30, "quote_credit": 16, "credit_revenue": 10})
+                          "isolation": 30, "settlement": 26, "conversion": 30, "quote_credit": 16, "credit_revenue": 13})
         self.assertEqual(replay.REACH_QUERY_MODELS,
                          {"accrual", "claims", "isolation", "settlement", "conversion", "quote_credit", "credit_revenue"})
         self.assertLessEqual({"creditBackingRepayThenRecover", "creditBackingRecoverThenRepay"},
                              replay.MODEL_RULES["credit"])
-        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 62)
+        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 63)
         self.assertEqual(sum(map(len, replay.REWARD_FLOWS.values())), 8)
         self.assertEqual(sum(map(len, replay.REWARD_WITNESSES.values())), 14)
         self.assertEqual(sum(map(len, replay.SETTLEMENT_FLOWS.values())), 8)
@@ -1160,6 +1160,20 @@ class Acceptance(unittest.TestCase):
                 replay.check_quote_credit_refinement(result)
             values[index] = original
 
+    def test_credit_revenue_witnesses_require_named_full_width_fuzz_count(self):
+        signature = replay.CREDIT_REVENUE_FUZZ
+        log = passing_forge_log(replay.CREDIT_REVENUE_WITNESSES)
+        complete = log.replace(f"{signature} (gas: 100)", f"{signature} (runs: 1024, μ: 100, ~: 100)")
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            with patch.object(replay, "run", return_value=complete) as executed:
+                self.assertEqual(replay.credit_revenue_witnesses(directory, ["forge", "test"], {}), {signature: 1024})
+            command = executed.call_args.args[2]
+            self.assertEqual(command[command.index("--fuzz-runs") + 1], "1024")
+            with patch.object(replay, "run", return_value=complete.replace("runs: 1024", "runs: 1023")):
+                with self.assertRaises(RuntimeError):
+                    replay.credit_revenue_witnesses(directory, ["forge", "test"], {})
+
     def test_credit_revenue_requires_exact_evidence_and_artifacts(self):
         model_rules = [
             dict(rule=name, reach="sat", negated="unsat") for name in sorted(replay.MODEL_RULES["credit_revenue"])
@@ -1181,11 +1195,14 @@ class Acceptance(unittest.TestCase):
             "foundryInventories": inventory,
             "bytecodes": bounded,
             "quoteCreditFlowBytecodes": artifacts,
+            "creditRevenueFuzz": {replay.CREDIT_REVENUE_FUZZ: 1024},
         }}
-        self.assertEqual(len(replay.check_credit_revenue_refinement(result)["evidence"]), 23)
+        self.assertEqual(len(replay.check_credit_revenue_refinement(result)["evidence"]), 28)
         for values, key, replacement in (
             (model_rules, 0, dict(model_rules[0], negated="unknown")),
             (symbolic, 0, "check_Unrelated()"),
+            (result["evm"]["creditRevenueFuzz"], replay.CREDIT_REVENUE_FUZZ, 1023),
+            (result["evm"]["creditRevenueFuzz"], replay.CREDIT_REVENUE_FUZZ, 1024.0),
             (inventory["creditRevenueWitnesses"], witness_suite, sorted(witnesses)[1:]),
             (inventory, "creditFlows", {}),
             (inventory, "productionFlows", {}),

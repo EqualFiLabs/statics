@@ -23,6 +23,25 @@ obligation(
     z.And(amount == 11, holder_rate == 4500, staker_rate == 4500),
 )
 
+# The same bound covers the uint16 custom amount and the uint64 default amount.
+# EVM low-word multiplication and mulmod by MAX agree on the exact product.
+MAX_WORD = 2**256 - 1
+MAX_NARROW_PRODUCT = (2**64 - 1) * BPS
+obligation(
+    "creditRevenueLowWordProductBound",
+    z.And(amount >= 0, amount < 2**64, holder_rate >= 0, holder_rate <= BPS),
+    z.And(amount * holder_rate >= 0, amount * holder_rate <= MAX_NARROW_PRODUCT,
+          amount * holder_rate < MAX_WORD),
+    z.And(amount == 2**64 - 1, holder_rate == BPS),
+)
+bounded_product = z.Int("bounded_product")
+obligation(
+    "creditRevenueLowWordMulmod",
+    z.And(bounded_product >= 0, bounded_product <= MAX_NARROW_PRODUCT),
+    z.And(bounded_product % MAX_WORD == bounded_product, bounded_product % (MAX_WORD + 1) == bounded_product),
+    bounded_product == MAX_NARROW_PRODUCT,
+)
+
 gross, holder_numerator, staker_numerator = z.Ints("gross holder_numerator staker_numerator")
 holders, stakers = z.Bools("holders stakers")
 holder_floor = holder_numerator / BPS
@@ -34,6 +53,14 @@ rounding = gross - holder_floor - staker_floor
 domain = z.And(gross >= 0, holder_numerator >= 0, staker_numerator >= 0,
                holder_numerator + staker_numerator <= gross * BPS)
 example = z.And(gross == 11, holder_numerator == 11 * 4500, staker_numerator == 11 * 4500)
+
+obligation(
+    "creditRevenueFloorSumFitsGross",
+    z.And(domain, gross <= MAX_WORD),
+    z.And(holder_floor >= 0, staker_floor >= 0, holder_floor + staker_floor <= gross,
+          holder_floor + staker_floor <= MAX_WORD),
+    example,
+)
 
 for label, eligible_holders, eligible_stakers in (
     ("BothEligible", True, True),

@@ -356,6 +356,7 @@ MODEL_RULES = {
         "creditRevenueNeitherEligible", "creditRevenueOriginationFrame", "creditRevenueExtensionFrame",
         "creditRevenueRecoveryFrame", "creditRevenueBasisPointProducts",
         "creditRevenueHealthyRepaymentFrame", "creditRevenueImpairedRepaymentFrame",
+        "creditRevenueLowWordProductBound", "creditRevenueLowWordMulmod", "creditRevenueFloorSumFitsGross",
     },
     "quote_credit": {
         "quoteCreditBorrowBooks", "quoteCreditRepayBooks", "quoteCreditBorrowRepayMixed",
@@ -1042,13 +1043,17 @@ SETTLEMENT_SYMBOLIC = {
 
 
 CREDIT_REVENUE_SYMBOLIC = {
-    "CreditRevenueFV": {"check_CreditRevenueSplit(uint16,uint16,uint16,bool,bool)": 4},
+    "CreditRevenueFV": {
+        "check_CreditRevenueSplit(uint16,uint16,uint16,bool,bool)": 4,
+        "check_DefaultCreditRevenueSplit(uint64,bool,bool)": 4,
+    },
 }
+CREDIT_REVENUE_FUZZ = "testFuzz_FullWidthCreditRevenue(uint256,uint16,uint16,bool,bool)"
 CREDIT_REVENUE_WITNESSES = {
     ".tooling/proof/CreditRevenueFV.t.sol:CreditRevenueFV": cases("""
         test_BothEligibleWithDust test_OnlyHolderEligible test_OnlyStakerEligible test_NeitherEligible
         test_FullWidthAmount
-    """),
+    """) | {CREDIT_REVENUE_FUZZ},
 }
 
 QUOTE_CREDIT_ABI = {
@@ -1541,21 +1546,29 @@ def check_credit_revenue_refinement(results):
         "creditRevenueNeitherEligible", "creditRevenueOriginationFrame", "creditRevenueExtensionFrame",
         "creditRevenueRecoveryFrame", "creditRevenueBasisPointProducts",
         "creditRevenueHealthyRepaymentFrame", "creditRevenueImpairedRepaymentFrame",
+        "creditRevenueLowWordProductBound", "creditRevenueLowWordMulmod", "creditRevenueFloorSumFitsGross",
     }
     check_inventory([rule["rule"] for rule in results.get("model", {}).get("credit_revenue", [])],
                     required_rules, "Credit revenue model")
     evidence = [f"model|credit_revenue|{rule}" for rule in sorted(required_rules)]
-    signature = "check_CreditRevenueSplit(uint16,uint16,uint16,bool,bool)"
+    expected_checks = {
+        "check_CreditRevenueSplit(uint16,uint16,uint16,bool,bool)": 4,
+        "check_DefaultCreditRevenueSplit(uint64,bool,bool)": 4,
+    }
     evm_results = results.get("evm", {})
-    check_inventory(evm_results.get("halmos", {}).get("CreditRevenueFV", []), {signature}, identity)
-    require(CREDIT_REVENUE_SYMBOLIC == {"CreditRevenueFV": {signature: 4}}, "Credit revenue eligibility paths")
-    evidence.append(f"halmos|CreditRevenueFV|{signature}")
+    check_inventory(evm_results.get("halmos", {}).get("CreditRevenueFV", []), expected_checks, identity)
+    require(CREDIT_REVENUE_SYMBOLIC == {"CreditRevenueFV": expected_checks}, "Credit revenue eligibility paths")
+    evidence.extend(f"halmos|CreditRevenueFV|{name}" for name in sorted(expected_checks))
+    fuzz = "testFuzz_FullWidthCreditRevenue(uint256,uint16,uint16,bool,bool)"
+    fuzz_runs = evm_results.get("creditRevenueFuzz", {})
+    require(isinstance(fuzz_runs, dict) and fuzz_runs == {fuzz: 1024} and type(fuzz_runs[fuzz]) is int,
+            "Missing full-width credit revenue fuzz campaign")
 
     witnesses = {
         ".tooling/proof/CreditRevenueFV.t.sol:CreditRevenueFV": cases("""
             test_BothEligibleWithDust test_OnlyHolderEligible test_OnlyStakerEligible test_NeitherEligible
             test_FullWidthAmount
-        """),
+        """) | {fuzz},
     }
     inventories = evm_results.get("foundryInventories", {})
     observed = inventories.get("creditRevenueWitnesses", {})
@@ -1590,7 +1603,8 @@ def check_credit_revenue_refinement(results):
     }
     for key, value in bindings.items():
         require(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value), (identity, key))
-    return dict(evidence=evidence, status="passed within documented bounds", artifacts=bindings)
+    return dict(evidence=evidence, status="passed within documented bounds", artifacts=bindings,
+                fullWidthFuzzRuns=fuzz_runs[fuzz])
 
 
 def check_diagnostic_dispositions(results, rows=None):
@@ -1922,7 +1936,8 @@ def run_symbolic_contract(directory, contract, expected, env, diagnostic=False):
     # property behind another. Every raw report is checked before aggregation.
     production = contract in PRODUCTION_SYMBOLIC
     accounting = contract == "ProductionAccountingFV"
-    groups = [{name: expected[name]} for name in sorted(expected)] if production else [expected]
+    separate_reports = production or contract in CREDIT_REVENUE_SYMBOLIC
+    groups = [{name: expected[name]} for name in sorted(expected)] if separate_reports else [expected]
     command = (shlex.join([sys.executable, "-B", str(KIT / "solver_portfolio.py")]) if accounting
                else "cvc5 --lang=smt2 --produce-models")
     solver = (["--solver-command", command] if production else ["--solver", "z3"])
@@ -1930,7 +1945,7 @@ def run_symbolic_contract(directory, contract, expected, env, diagnostic=False):
     for index, selected in enumerate(groups):
         names = (re.escape(signature.split("(", 1)[0]) for signature in sorted(selected))
         pattern = r"^(?:" + "|".join(names) + r")(?:\(|$)"
-        label = f"{contract}-{index:02d}" if production else contract
+        label = f"{contract}-{index:02d}" if separate_reports else contract
         path = directory / (label + ".json")
         log = run(directory, label, ["halmos", "--root", directory, "--contract", contract, "--match-test", pattern,
                                    "--storage-layout", "solidity" if accounting else "generic",
@@ -1946,7 +1961,7 @@ def run_symbolic_contract(directory, contract, expected, env, diagnostic=False):
         part_paths.append(path.name)
     combined = dict(exitcode=0, test_results={f".tooling/proof/{contract}.t.sol:{contract}": tests})
     check_symbolic(contract, combined, expected, diagnostic=diagnostic)
-    if production:
+    if separate_reports:
         combined["checkedReports"] = part_paths
         (directory / (contract + ".json")).write_text(json.dumps(combined, indent=2))
     return combined, log
@@ -1974,6 +1989,15 @@ def run_funding_arithmetic_matrix(directory, tests, env):
     return log, coverage
 
 
+def credit_revenue_witnesses(directory, tests, env):
+    log, _ = forge_named(
+        directory, "credit-revenue-witnesses", CREDIT_REVENUE_WITNESSES,
+        tests + ["--fuzz-runs", "1024", "--fuzz-seed", "0x876abc"], env,
+    )
+    check_fuzz_runs(log, [CREDIT_REVENUE_FUZZ], 1024)
+    return {CREDIT_REVENUE_FUZZ: 1024}
+
+
 def quote_credit_evm(out, env, *, revenue=False):
     flow, default, forge = flow_environment(out, env)
     flow_artifacts = quote_credit_flows(flow, forge, default)
@@ -1993,11 +2017,15 @@ def quote_credit_evm(out, env, *, revenue=False):
     tests = ["forge", "test", "--threads", "2", "-vv"]
     forge_named(d, "quote-credit-witnesses", QUOTE_CREDIT_WITNESSES, tests, concrete)
     selection = dict(QUOTE_CREDIT_SYMBOLIC)
+    fuzz = {}
     if revenue:
+        fuzz = credit_revenue_witnesses(d, tests, concrete)
+        inventories["creditRevenueWitnesses"] = {
+            suite: sorted(names) for suite, names in CREDIT_REVENUE_WITNESSES.items()
+        }
         selection.update({contract: SYMBOLIC[contract]
                           for contract in ("CreditRevenueFV", "CreditFV", "CreditBackingFV", "PackedSettlementFV")})
         for group, suites in (
-            ("creditRevenueWitnesses", CREDIT_REVENUE_WITNESSES),
             ("creditWitnesses", CREDIT_WITNESSES),
             ("basicCreditWitnesses", {suite: names for suite, names in WALLET_WITNESSES.items()
                                       if suite.endswith(":CreditFV")}),
@@ -2016,6 +2044,7 @@ def quote_credit_evm(out, env, *, revenue=False):
     return {
         "halmos": checks,
         "bytecodes": rows,
+        "creditRevenueFuzz": fuzz,
         "quoteCreditFlowBytecodes": flow_artifacts,
         "foundryInventories": inventories,
     }
@@ -2059,7 +2088,7 @@ def evm(out, env, only):
     forge_named(d, "reward-witnesses", REWARD_WITNESSES, tests, concrete)
     forge_named(d, "settlement-witnesses", SETTLEMENT_WITNESSES, tests, concrete)
     forge_named(d, "quote-credit-witnesses", QUOTE_CREDIT_WITNESSES, tests, concrete)
-    forge_named(d, "credit-revenue-witnesses", CREDIT_REVENUE_WITNESSES, tests, concrete)
+    credit_revenue_fuzz = credit_revenue_witnesses(d, tests, concrete)
     forge_named(d, "funding-arithmetic-witnesses", FUNDING_ARITHMETIC_WITNESSES, tests, concrete)
     _, production_witnesses = forge_named(d, "production-witnesses", PRODUCTION_WITNESSES, tests, concrete)
     claim_partition_coverage = check_claim_partition_coverage(production_witnesses)
@@ -2141,6 +2170,7 @@ def evm(out, env, only):
         "fundingArithmeticEvidence": funding_evidence,
         "bytecodes": rows,
         "quoteCreditFlowBytecodes": json.loads((out / "flows/quote-credit-bytecodes.json").read_text()),
+        "creditRevenueFuzz": credit_revenue_fuzz,
         "diagnosticSweeps": diagnostic_sweeps,
         "rewardTransitionWitnesses": {
             contract: {check: sorted(witnesses) for check, witnesses in checks.items()}
