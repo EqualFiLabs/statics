@@ -20,13 +20,10 @@ contract CreditRevenueFV is Test {
         _proveSplit(gross, 4500, 4500, holdersAvailable, stakersAvailable);
     }
 
-    function _proveSplit(
-        uint64 gross,
-        uint16 holderBps,
-        uint16 stakerBps,
-        bool holdersAvailable,
-        bool stakersAvailable
-    ) private pure {
+    function _proveSplit(uint64 gross, uint16 holderBps, uint16 stakerBps, bool holdersAvailable, bool stakersAvailable)
+        private
+        pure
+    {
         uint256 holderProduct = _lowWord(gross, holderBps);
         uint256 stakerProduct = _lowWord(gross, stakerBps);
         // creditRevenueFloorSumFitsGross proves this bound even before eligibility.
@@ -119,8 +116,7 @@ contract CreditRevenueFV is Test {
 
     function test_FullWidthAmount() public pure {
         uint256 gross = type(uint256).max;
-        (uint256 holder, uint256 staker, uint256 treasury) =
-            LibBasketCreditRevenue.split(gross, 3333, 6667, true, true);
+        (uint256 holder, uint256 staker, uint256 treasury) = LibBasketCreditRevenue.split(gross, 3333, 6667, true, true);
         assert(holder == _fullWidthReference(gross, 3333));
         assert(staker == _fullWidthReference(gross, 6667));
         assert(treasury == 1);

@@ -151,8 +151,7 @@ contract CreditFV is Test {
         uint256 routedRewards = _holderPart(first.fee) + _holderPart(sibling.fee);
         uint256 fees = first.fee + sibling.fee - routedRewards;
         uint256 balance = INITIAL_SHARES - first.fee - sibling.fee;
-        uint256 scaledOwed = INITIAL_REWARD * RAY
-            + _scaledReward(_holderPart(first.fee), INITIAL_SHARES - first.fee)
+        uint256 scaledOwed = INITIAL_REWARD * RAY + _scaledReward(_holderPart(first.fee), INITIAL_SHARES - first.fee)
             + _scaledReward(_holderPart(sibling.fee), balance);
         assert(token.lockedBalanceOf(HOLDER) == first.collateral + sibling.collateral);
         assert(token.spendableBalanceOf(HOLDER) == balance - first.collateral - sibling.collateral);
