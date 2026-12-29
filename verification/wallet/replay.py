@@ -366,7 +366,9 @@ MODEL_RULES = {
                             "CurrencySettlement", "LegFoldStart", "LegFold", "WalletSettlement",
                             "ExistingAllowance", "LateLimitRollback")} |
         {"conversionRoutedSellExactPrefund", "conversionRoutedSellPrefundRefund",
-         "conversionRoutedSellPrefundRefundUnavailable", "conversionRoutedSellQuoteLimitRollback"}
+         "conversionRoutedSellPrefundRefundUnavailable", "conversionRoutedSellQuoteLimitRollback",
+         "conversionRoutedSellPreservesOpeningBudget", "conversionRoutedSellUnderprefundRollback",
+         "conversionExternalSellSettlementPermission", "conversionBuySettlementPermission"}
     ),
     "isolation": (
         {f"isolation{transition}{basket}"
@@ -625,7 +627,17 @@ SETTLEMENT_FLOWS = {
     """),
     "test/liquidity/ConversionCustodyFlowFV.t.sol:ConversionCustodyFlowFV": cases("""
         test_ZapBuyMultihopCustodyAndLateRollback test_ZapSellMultihopCustodyAndLateRollback
-        test_RoutedSellMultihopCustodyAndLateRollback
+        test_RoutedSellMultihopCustodyAndLateRollback test_RepeatedRoutedSellsPreserveSettlementState
+    """),
+}
+
+ROUTER_REGRESSIONS = {
+    "test/liquidity/BasketConversion.t.sol:BasketConversionTest": cases("""
+        testRealHookBuyPrefundedSellAndBacking
+        testThirdPartySellSettlesBasketInputAfterSwap
+        testRouterPartiallyPrefundedSellNetsOrdinaryPoolBuy
+        testRouterRejectsNegativeFinalBasketDeltaWithPoolInventory
+        testMintSellArbitrageWithNoQuoteAllowance testBuyRedeemArbitrageWithNoQuoteAllowance
     """),
 }
 
@@ -879,6 +891,9 @@ def flows(out, env):
     forge_named(d, "credit-flows", CREDIT_FLOWS, forge, default)
     forge_named(d, "reward-flows", REWARD_FLOWS, forge, default)
     forge_named(d, "settlement-flows", SETTLEMENT_FLOWS, forge, default)
+    router_tests = sorted(signature.split("(")[0] for tests in ROUTER_REGRESSIONS.values() for signature in tests)
+    router_pattern = r"^(?:" + "|".join(map(re.escape, router_tests)) + r")(?:\(\))?$"
+    forge_named(d, "router-regressions", ROUTER_REGRESSIONS, forge + ["--match-test", router_pattern], default)
 
     rows = {}
     companions = ("StaticsBasketToken StaticsBasketRewardLedger ProtocolPoolMaintenanceFacet "
@@ -1093,6 +1108,7 @@ def evm(out, env, only):
         "rewardWitnesses": REWARD_WITNESSES,
         "settlementFlows": SETTLEMENT_FLOWS,
         "settlementWitnesses": SETTLEMENT_WITNESSES,
+        "routerRegressions": ROUTER_REGRESSIONS,
     }
     return {
         "halmos": results,

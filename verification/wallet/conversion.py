@@ -304,6 +304,13 @@ def wallet(buying):
     )
 
 
+def conversion_grants(shares, buying, routed):
+    # The v4 callback sender and active market have already been authenticated.
+    inbound = z.If(z.Or(buying, routed), 0, shares)
+    outbound = z.If(buying, shares, 0)
+    return inbound, outbound
+
+
 def routed_sell():
     shares, prefund, allowance, wallet, manager, hook, budget, outbound = z.Ints(
         "shares prefund diamondAllowance walletShares managerShares hookShares inbound outbound"
@@ -314,17 +321,16 @@ def routed_sell():
     weight_after_prefund = system_weight + z.If(manager_excluded, 0, prefund)
     weight_after_claim = weight_after_prefund - z.If(manager_excluded, 0, shares) + z.If(hook_excluded, 0, shares)
     weight_after_burn = weight_after_claim - z.If(hook_excluded, 0, shares)
-    # Facet prefunds via an inbound grant consumed by physical transfer.
-    # Receiver-specific hook claim is then consumed by take; the hook burns
-    # those shares. Its settlement authorization adds the negative basket
-    # delta to the inbound budget. Netting the prefund against that delta
-    # performs no second transfer. The manager is locked at return. Inbound
-    # budget remains transient in the current transaction and cannot be
-    # treated as reset at unlock return. Later unlocks in the same transaction
-    # are outside this wallet refinement.
+    # The prefund grants and consumes the same inbound amount. The hook
+    # authorizes a receiver-specific claim, takes and burns shares, and
+    # adds no inbound budget for a sell by the configured router.
     allowance_after = z.If(allowance == MAX_UINT, allowance, allowance - prefund)
-    after_prefund = budget + prefund - prefund
+    sale_grant, sale_outbound_grant = conversion_grants(shares, buying=False, routed=True)
+    inbound_after = budget + prefund - prefund + sale_grant
+    outbound_after = outbound + sale_outbound_grant
     basket_delta = prefund - shares
+    accepted = z.And(proceeds >= minimum, basket_delta >= 0)
+    final_basket_pull = z.If(z.And(accepted, basket_delta < 0), -basket_delta, 0)
     manager_after = manager + prefund - shares
     quote_after, pm_quote_after = quote + proceeds, pm_quote - proceeds
     quote_delta_after = proceeds - (pm_quote - pm_quote_after)
@@ -335,7 +341,7 @@ def routed_sell():
         uint(shares, prefund, allowance, wallet, manager, hook, budget, outbound, proceeds, quote, pm_quote, minimum, locked, supply),
         shares > 0,
         shares <= MAX_INT128,
-        prefund >= shares,
+        prefund > 0,
         prefund <= MAX_INT128,
         wallet - locked >= prefund,
         allowance >= prefund,
@@ -346,13 +352,15 @@ def routed_sell():
         system_weight == 0,
         wallet + manager + hook <= supply,
         pm_quote >= proceeds,
-        uint(manager + prefund, hook + shares, budget + prefund, after_prefund + shares, quote_after, pm_quote_after),
+        uint(manager + prefund, manager_after, hook + shares, budget + prefund, quote_after, pm_quote_after),
     )
     obligation(
         "conversionRoutedSellExactPrefund",
         z.And(before, prefund == shares, proceeds >= minimum),
         z.And(
+            accepted,
             basket_delta == 0,
+            final_basket_pull == 0,
             quote_delta_after == 0,
             quote_after - quote == pm_quote - pm_quote_after,
             manager_after == manager,
@@ -363,25 +371,26 @@ def routed_sell():
             weight_after_claim == 0,
             weight_after_burn == 0,
             z.Implies(z.And(allowance != MAX_UINT, allowance == prefund), allowance_after == 0),
-            after_prefund + shares == budget + shares,
+            inbound_after == budget,
+            outbound_after == outbound,
         ),
         z.And(minimum == proceeds, allowance == prefund, budget == 0, outbound == 0, hook > 0, manager > 0),
     )
-    # A positive basket delta is taken as a refund using independent outbound
-    # authority. A sell grants only inbound budget; it cannot itself authorize
-    # refund of an over-prefund at a fresh transaction's zero outbound budget.
+    # An over-prefund can be refunded only under independent outbound
+    # authority. The routed sell grants neither directional permission.
     refund = prefund - shares
     obligation(
         "conversionRoutedSellPrefundRefund",
         z.And(before, prefund > shares, proceeds >= minimum),
         z.And(
-            z.Implies(outbound >= refund, z.And(
+            z.Implies(outbound_after >= refund, z.And(
                 manager_after - refund == manager,
                 wallet - prefund + refund == wallet - shares,
                 basket_delta - refund == 0,
-                outbound - refund < outbound,
+                outbound_after - refund < outbound,
+                inbound_after == budget,
             )),
-            z.Implies(outbound == 0, refund > outbound),
+            z.Implies(outbound == 0, refund > outbound_after),
         ),
         z.And(allowance == prefund, outbound == refund, refund > 0),
     )
@@ -389,7 +398,7 @@ def routed_sell():
         "conversionRoutedSellPrefundRefundUnavailable",
         z.And(before, proceeds >= minimum, prefund > shares, outbound == 0),
         z.And(
-            basket_delta > outbound,
+            basket_delta > outbound_after,
             # Settlement aborts before the basket refund. Revert the staged
             # exact wallet pull and the preceding quote settlement.
             wallet - prefund + prefund == wallet,
@@ -408,11 +417,118 @@ def routed_sell():
             allowance_after + z.If(allowance == MAX_UINT, 0, prefund) == allowance,
             hook_after == hook,
             manager_after == manager,
-            after_prefund + shares - shares == budget,
+            inbound_after == budget,
+            outbound_after == outbound,
             proceeds + (0 - proceeds) == 0,
             claim_after == 0,
         ),
         z.And(allowance == prefund, budget == 0, outbound == 0, hook > 0, manager > 0),
+    )
+    # The exact claim can be funded by manager inventory before the router
+    # checks the final delta. The bound still rejects the remaining basket debt.
+    obligation(
+        "conversionRoutedSellUnderprefundRollback",
+        z.And(before, prefund < shares, proceeds >= minimum),
+        z.And(
+            basket_delta < 0,
+            z.Not(accepted),
+            final_basket_pull == 0,
+            manager_after - basket_delta == manager,
+            wallet - prefund + prefund == wallet,
+            allowance_after + z.If(allowance == MAX_UINT, 0, prefund) == allowance,
+            hook_after == hook,
+            supply - shares + shares == supply,
+            inbound_after == budget,
+            outbound_after == outbound,
+            claim_after == 0,
+        ),
+        z.And(
+            prefund + 1 == shares, manager >= shares, wallet - locked >= shares,
+            allowance >= shares, budget > 0, proceeds == minimum,
+        ),
+    )
+
+
+def routed_sell_hook_budget():
+    shares, prefund, other_delta, minimum = z.Ints("shares prefund otherBasketDelta minimumBasketOut")
+    inbound, outbound, manager_shares = z.Ints("openingInbound openingOutbound managerSharesAtClaim")
+    quote_bound_met = z.Bool("quoteBoundMet")
+    # Opening budgets include permissions from steps preceding this sale.
+    # The signed sum of other steps feeds the router's final basket bound.
+    # Grants, transfers and refunds attributable to those steps are separate.
+    inbound_grant, outbound_grant = conversion_grants(shares, buying=False, routed=True)
+    final_delta = prefund + other_delta - shares
+    accepted = z.And(quote_bound_met, final_delta >= 0, final_delta >= minimum)
+    final_pull = z.If(z.And(accepted, final_delta < 0), -final_delta, 0)
+    obligation(
+        "conversionRoutedSellPreservesOpeningBudget",
+        z.And(
+            uint(shares, prefund, minimum, inbound, outbound, manager_shares),
+            shares > 0,
+            shares <= MAX_INT128,
+            prefund <= MAX_INT128,
+            other_delta >= -3 * (MAX_INT128 + 1),
+            other_delta <= 3 * MAX_INT128,
+            manager_shares >= shares,
+        ),
+        z.And(
+            inbound + inbound_grant == inbound,
+            outbound + outbound_grant == outbound,
+            accepted == z.And(quote_bound_met, final_delta >= minimum),
+            final_pull == 0,
+        ),
+        z.And(
+            inbound > 0, outbound > 0, prefund > 0, prefund < shares,
+            other_delta == shares - prefund, outbound >= other_delta,
+            minimum == 0, accepted,
+        ),
+    )
+
+
+def direct_settlement_permissions():
+    shares, inbound, outbound = z.Ints("shares openingInbound openingOutbound")
+    sender, router = z.Ints("v4Sender configuredRouter")
+    is_router = sender == router
+    guard = z.And(
+        uint(shares, inbound, outbound, sender, router),
+        shares > 0,
+        shares <= MAX_INT128,
+        sender > 0,
+        sender < 2**160,
+        router > 0,
+        router < 2**160,
+    )
+
+    inbound_grant, outbound_grant = conversion_grants(shares, buying=False, routed=is_router)
+    after_inbound = inbound + inbound_grant
+    after_outbound = outbound + outbound_grant
+    obligation(
+        "conversionExternalSellSettlementPermission",
+        z.And(guard, z.Not(is_router), uint(after_inbound, after_outbound)),
+        z.And(
+            inbound_grant == shares,
+            outbound_grant == 0,
+            after_inbound >= shares,
+            after_inbound - shares == inbound,
+            after_outbound == outbound,
+        ),
+        z.And(inbound == 0, outbound == 0, shares > 1),
+    )
+
+    inbound_grant, outbound_grant = conversion_grants(shares, buying=True, routed=is_router)
+    after_inbound = inbound + inbound_grant
+    after_outbound = outbound + outbound_grant
+    obligation(
+        "conversionBuySettlementPermission",
+        z.And(guard, uint(after_inbound, after_outbound)),
+        z.And(
+            inbound_grant == 0,
+            outbound_grant == shares,
+            after_outbound >= shares,
+            after_inbound == inbound,
+            after_outbound - shares == outbound,
+        ),
+        z.And(is_router, inbound > 0, outbound == 0, shares > 1),
     )
 
 
@@ -423,4 +539,6 @@ for buy in (True, False):
     currency_settlement(buy)
     wallet(buy)
 routed_sell()
+routed_sell_hook_budget()
+direct_settlement_permissions()
 finish()

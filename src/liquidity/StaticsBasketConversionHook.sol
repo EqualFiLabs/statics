@@ -93,7 +93,7 @@ contract StaticsBasketConversionHook is BaseHook, IStaticsBasketConversionRoutes
         revert NoConversionLiquidity();
     }
 
-    function _beforeSwap(address, PoolKey calldata key, SwapParams calldata params, bytes calldata data)
+    function _beforeSwap(address sender, PoolKey calldata key, SwapParams calldata params, bytes calldata data)
         internal
         override
         returns (bytes4, BeforeSwapDelta, uint24)
@@ -107,12 +107,24 @@ contract StaticsBasketConversionHook is BaseHook, IStaticsBasketConversionRoutes
         uint256 shares = uint256(buying ? params.amountSpecified : -params.amountSpecified);
         int128 s = LibBasketConversion.signed(shares);
         int128 q = _convert(c, buying, shares, data);
-        BalanceDelta callerDelta = Currency.unwrap(key.currency0) == c.market.basketToken
-            ? toBalanceDelta(buying ? s : -s, buying ? -q : q)
-            : toBalanceDelta(buying ? -q : q, buying ? s : -s);
-        IStaticsBasketSettlement(address(core)).authorizeBasketPoolSettlement(key.toId(), callerDelta, 0);
+        _authorizeSettlement(c, sender, buying, s, q);
         LibBasketConversion.exit();
         return (IHooks.beforeSwap.selector, toBeforeSwapDelta(buying ? -s : s, buying ? q : -q), 0);
+    }
+
+    function _authorizeSettlement(LibBasketConversion.Context memory c, address sender, bool buying, int128 s, int128 q)
+        private
+    {
+        IStaticsBasketSettlement settlement = IStaticsBasketSettlement(address(core));
+        if (!buying && sender == IStaticsBasketConversion(address(core)).basketConversionConfiguration().router) {
+            // The router requires a nonnegative final basket delta. The Diamond authorizes any physical prefund.
+            settlement.validateBasketPool(c.poolId, 0, sender);
+            return;
+        }
+        BalanceDelta callerDelta = Currency.unwrap(c.market.key.currency0) == c.market.basketToken
+            ? toBalanceDelta(buying ? s : -s, buying ? -q : q)
+            : toBalanceDelta(buying ? -q : q, buying ? s : -s);
+        settlement.authorizeBasketPoolSettlement(c.poolId, callerDelta, 0);
     }
 
     function _convert(LibBasketConversion.Context memory c, bool buying, uint256 shares, bytes calldata data)

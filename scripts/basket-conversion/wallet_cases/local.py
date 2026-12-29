@@ -1,6 +1,29 @@
 """Capture execution evidence and control impersonation on the rehearsal fork."""
 
 from contextlib import ExitStack, contextmanager
+from time import sleep
+
+
+# At most six seconds of retry delays; each RPC retains its own timeout.
+MINED_TRANSACTION_ATTEMPTS = 120
+
+
+def _mined_transaction(rpc, tx_hash, receipt):
+    fields = ("blockHash", "blockNumber", "transactionIndex")
+    if receipt.get("transactionHash") != tx_hash or any(receipt.get(field) is None for field in fields):
+        raise ValueError("wallet receipt has no matching mined identity")
+    expected = {"hash": tx_hash, **{field: receipt[field] for field in fields}}
+    for attempt in range(MINED_TRANSACTION_ATTEMPTS):
+        transaction = rpc("eth_getTransactionByHash", [tx_hash])
+        if isinstance(transaction, dict) and all(transaction.get(field) == value for field, value in expected.items()):
+            return transaction
+        pending = (isinstance(transaction, dict) and transaction.get("hash") == tx_hash
+                   and all(field in transaction and transaction[field] is None for field in fields))
+        if transaction is not None and not pending:
+            raise ValueError("wallet transaction differs from the receipt's mined identity")
+        if attempt + 1 < MINED_TRANSACTION_ATTEMPTS:
+            sleep(0.05)
+    raise ValueError("wallet transaction did not match the receipt's mined identity")
 
 
 @contextmanager
@@ -14,12 +37,13 @@ def impersonated(run, actors):
 
 def mined_evidence(rpc, tx_hash, request, receipt, block=None):
     """Capture each trace once before the wallet case snapshot is reverted."""
-    transaction = rpc("eth_getTransactionByHash", [tx_hash])
+    transaction = _mined_transaction(rpc, tx_hash, receipt)
     if block is None:
-        block = rpc("eth_getBlockByNumber", [receipt["blockNumber"], False])
+        block = rpc("eth_getBlockByHash", [receipt["blockHash"], False])
+    if (not isinstance(block, dict) or block.get("hash") != receipt["blockHash"]
+            or block.get("number") != receipt["blockNumber"]):
+        raise ValueError("wallet block differs from mined receipt")
     trace = rpc("debug_traceTransaction", [tx_hash, {"tracer": "callTracer"}])
-    if receipt["transactionHash"] != tx_hash or transaction["hash"] != tx_hash:
-        raise ValueError("wallet transaction hash differs")
     return {
         "tx": request,
         "receipt": receipt,

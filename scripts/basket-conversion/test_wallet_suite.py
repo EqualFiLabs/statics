@@ -4,8 +4,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
+from wallet_cases import local
 from wallet_cases.local import ViewRecorder, impersonated, mined_evidence
 from wallet_cases.model import WalletModel
 from wallet_cases.suite import isolated, run_cases
@@ -118,8 +119,9 @@ class WalletCaptureTest(TestCase):
 
     def test_mined_evidence_keeps_raw_trace_and_uses_available_block(self):
         tx_hash = "0x" + "44" * 32
-        transaction = {"hash": tx_hash, "to": self.core}
-        receipt = {"transactionHash": tx_hash, "blockNumber": self.header["number"], "status": "0x1"}
+        identity = {"blockHash": self.header["hash"], "blockNumber": self.header["number"], "transactionIndex": "0x0"}
+        transaction = {"hash": tx_hash, "to": self.core, **identity}
+        receipt = {"transactionHash": tx_hash, "status": "0x1", **identity}
         trace = {"type": "CALL", "calls": [{"type": "DELEGATECALL"}]}
         rpc = Mock(side_effect=[transaction, trace])
         request = {"to": self.core, "data": self.payload}
@@ -128,5 +130,70 @@ class WalletCaptureTest(TestCase):
             call("eth_getTransactionByHash", [tx_hash]),
             call("debug_traceTransaction", [tx_hash, {"tracer": "callTracer"}]),
         ])
+        self.assertIs(row["transaction"], transaction)
+        self.assertIs(row["receipt"], receipt)
         self.assertIs(row["trace"], trace)
         self.assertEqual(row["block"], self.header)
+
+    def mined_transaction(self):
+        return {"hash": "0x" + "44" * 32, "blockHash": self.header["hash"],
+                "blockNumber": self.header["number"], "transactionIndex": "0x0", "to": self.core}
+
+    def test_mined_evidence_retries_missing_and_pending_transaction_without_changing_rpc_fields(self):
+        transaction = self.mined_transaction()
+        pending = transaction | dict.fromkeys(("blockHash", "blockNumber", "transactionIndex"))
+        receipt = {"transactionHash": transaction["hash"], **{key: transaction[key] for key in
+                   ("blockHash", "blockNumber", "transactionIndex")}}
+        trace = {"type": "CALL", "calls": [{"type": "DELEGATECALL"}]}
+        rpc = Mock(side_effect=[None, pending, transaction, self.header, trace])
+        with patch.object(local, "sleep") as sleep:
+            row = mined_evidence(rpc, transaction["hash"], {}, receipt)
+        self.assertEqual(rpc.call_args_list, [call("eth_getTransactionByHash", [transaction["hash"]])] * 3 + [
+            call("eth_getBlockByHash", [receipt["blockHash"], False]),
+            call("debug_traceTransaction", [transaction["hash"], {"tracer": "callTracer"}]),
+        ])
+        self.assertEqual(sleep.call_args_list, [call(0.05), call(0.05)])
+        self.assertIs(row["transaction"], transaction)
+        self.assertIs(row["receipt"], receipt)
+        self.assertIs(row["trace"], trace)
+        self.assertEqual({key: pending[key] for key in ("blockHash", "blockNumber", "transactionIndex")},
+                         dict.fromkeys(("blockHash", "blockNumber", "transactionIndex")))
+
+    def test_mined_evidence_rejects_permanently_missing_or_pending_transaction(self):
+        transaction = self.mined_transaction()
+        receipt = {"transactionHash": transaction["hash"], **{key: transaction[key] for key in
+                   ("blockHash", "blockNumber", "transactionIndex")}}
+        for response in (None, transaction | dict.fromkeys(("blockHash", "blockNumber", "transactionIndex"))):
+            rpc = Mock(return_value=response)
+            with self.subTest(response=response), patch.object(local, "sleep") as sleep:
+                with self.assertRaisesRegex(ValueError, "mined identity"):
+                    mined_evidence(rpc, transaction["hash"], {}, receipt, block=self.header)
+            self.assertEqual(rpc.call_args_list,
+                             [call("eth_getTransactionByHash", [transaction["hash"]])] * local.MINED_TRANSACTION_ATTEMPTS)
+            self.assertEqual(sleep.call_count, local.MINED_TRANSACTION_ATTEMPTS - 1)
+
+    def test_mined_evidence_rejects_wrong_mined_identity_without_retrying(self):
+        transaction = self.mined_transaction()
+        receipt = {"transactionHash": transaction["hash"], **{key: transaction[key] for key in
+                   ("blockHash", "blockNumber", "transactionIndex")}}
+        for key, value in (("hash", "0xwrong"), ("blockHash", "0xwrong"), ("blockNumber", "0x16"),
+                           ("transactionIndex", "0x1"), ("blockNumber", None)):
+            rpc = Mock(return_value=transaction | {key: value})
+            with self.subTest(field=key, value=value), patch.object(local, "sleep") as sleep:
+                with self.assertRaisesRegex(ValueError, "differs.*mined identity"):
+                    mined_evidence(rpc, transaction["hash"], {}, receipt, block=self.header)
+            rpc.assert_called_once_with("eth_getTransactionByHash", [transaction["hash"]])
+            sleep.assert_not_called()
+
+    def test_mined_evidence_rejects_unbound_block_before_capturing_trace(self):
+        transaction = self.mined_transaction()
+        receipt = {"transactionHash": transaction["hash"], **{key: transaction[key] for key in
+                   ("blockHash", "blockNumber", "transactionIndex")}}
+        for header in (None, self.header | {"hash": "0xwrong"}, self.header | {"number": "0x16"}):
+            rpc = Mock(side_effect=[transaction, header])
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, "block differs"):
+                mined_evidence(rpc, transaction["hash"], {}, receipt)
+            self.assertEqual(rpc.call_args_list, [
+                call("eth_getTransactionByHash", [transaction["hash"]]),
+                call("eth_getBlockByHash", [receipt["blockHash"], False]),
+            ])

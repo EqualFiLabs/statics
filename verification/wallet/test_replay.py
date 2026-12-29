@@ -405,6 +405,60 @@ class Acceptance(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 replay.check_model(query, {"sample"})
 
+    def test_conversion_router_requires_named_model_obligations_and_reach_queries(self):
+        expected = replay.MODEL_RULES["conversion"]
+        route_rules = {
+            "conversionRoutedSellPreservesOpeningBudget",
+            "conversionRoutedSellUnderprefundRollback",
+            "conversionExternalSellSettlementPermission",
+            "conversionBuySettlementPermission",
+        }
+        self.assertLessEqual(route_rules, expected)
+        rules = [{"rule": name, "reach": "sat", "negated": "unsat"} for name in sorted(expected)]
+        with tempfile.TemporaryDirectory() as temporary:
+            query = Path(temporary) / "queries"
+            write_model_results(query, rules, independent_reach=True)
+            replay.check_model(query, expected, independent_reach=True)
+            for name in sorted(route_rules):
+                target = query / "reach" / f"{name}.smt2"
+                original = target.read_text()
+                for substitute in ("", original.replace(name, "otherConversionRule")):
+                    with self.subTest(rule=name, substitute=substitute), self.assertRaises(RuntimeError):
+                        if substitute:
+                            target.write_text(substitute)
+                        else:
+                            target.unlink()
+                        replay.check_model(query, expected, independent_reach=True)
+                    target.write_text(original)
+                altered = [rule | {"negated": "sat"} if rule["rule"] == name else rule for rule in rules]
+                with self.subTest(rule=name, status="counterexample"), self.assertRaises(RuntimeError):
+                    (query / "rules.json").write_text(json.dumps(altered))
+                    replay.check_model(query, expected, independent_reach=True)
+                (query / "rules.json").write_text(json.dumps(rules))
+
+    def test_conversion_router_requires_named_route_regressions(self):
+        flow_suite = "test/liquidity/ConversionCustodyFlowFV.t.sol:ConversionCustodyFlowFV"
+        repeated = "test_RepeatedRoutedSellsPreserveSettlementState()"
+        self.assertIn(repeated, replay.SETTLEMENT_FLOWS[flow_suite])
+        regression_suite = "test/liquidity/BasketConversion.t.sol:BasketConversionTest"
+        required = {
+            "testRealHookBuyPrefundedSellAndBacking()",
+            "testThirdPartySellSettlesBasketInputAfterSwap()",
+            "testRouterPartiallyPrefundedSellNetsOrdinaryPoolBuy()",
+            "testRouterRejectsNegativeFinalBasketDeltaWithPoolInventory()",
+            "testMintSellArbitrageWithNoQuoteAllowance()",
+            "testBuyRedeemArbitrageWithNoQuoteAllowance()",
+        }
+        self.assertEqual(replay.ROUTER_REGRESSIONS, {regression_suite: required})
+        for inventory, names in ((replay.SETTLEMENT_FLOWS, {repeated}), (replay.ROUTER_REGRESSIONS, required)):
+            log = passing_forge_log(inventory)
+            replay.check_forge_inventory(log, inventory)
+            for name in sorted(names):
+                line = f"[PASS] {name} (gas: 100)"
+                for substitute in ("", "[PASS] testOtherConversion() (gas: 100)", line.replace("[PASS]", "[SKIP]")):
+                    with self.subTest(name=name, substitute=substitute), self.assertRaises(RuntimeError):
+                        replay.check_forge_inventory(log.replace(line, substitute), inventory)
+
     def test_abi_checks_nested_types_returns_and_legacy_overloads(self):
         expected = {"buy(bytes32,(bytes,address[])[])": ("uint256[]",)}
         actual = {
@@ -426,15 +480,16 @@ class Acceptance(unittest.TestCase):
     def test_required_inventories_keep_all_groups(self):
         self.assertEqual({key: len(rules) for key, rules in replay.MODEL_RULES.items()},
                          {"history": 41, "encoding": 113, "masks": 7, "credit": 28, "accrual": 33, "claims": 14,
-                          "isolation": 30, "settlement": 26, "conversion": 26})
+                          "isolation": 30, "settlement": 26, "conversion": 30})
         self.assertEqual(replay.REACH_QUERY_MODELS, {"accrual", "claims", "isolation", "settlement", "conversion"})
         self.assertLessEqual({"creditBackingRepayThenRecover", "creditBackingRecoverThenRepay"},
                              replay.MODEL_RULES["credit"])
         self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 51)
         self.assertEqual(sum(map(len, replay.REWARD_FLOWS.values())), 8)
         self.assertEqual(sum(map(len, replay.REWARD_WITNESSES.values())), 14)
-        self.assertEqual(sum(map(len, replay.SETTLEMENT_FLOWS.values())), 7)
+        self.assertEqual(sum(map(len, replay.SETTLEMENT_FLOWS.values())), 8)
         self.assertEqual(sum(map(len, replay.SETTLEMENT_WITNESSES.values())), 9)
+        self.assertEqual(sum(map(len, replay.ROUTER_REGRESSIONS.values())), 6)
         self.assertEqual(sum(map(len, replay.BASELINE_REGRESSIONS.values())), 28)
         self.assertEqual(sum(map(len, replay.WALLET_FLOWS.values())), 20)
         self.assertEqual(sum(map(len, replay.WALLET_WITNESSES.values())), 45)

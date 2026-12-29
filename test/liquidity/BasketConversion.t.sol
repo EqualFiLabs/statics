@@ -5,6 +5,7 @@ import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
+import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
 import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
@@ -23,14 +24,117 @@ contract BasketConversionTest is BasketConversionTestBase {
     using PoolIdLibrary for PoolKey;
 
     function testRealHookBuyPrefundedSellAndBacking() public {
+        this.exerciseRealHookBuyPrefundedSellAndBacking();
+    }
+
+    function testThirdPartySellSettlesBasketInputAfterSwap() public {
+        this.exerciseThirdPartySellSettlesBasketInputAfterSwap();
+    }
+
+    function testRouterPartiallyPrefundedSellNetsOrdinaryPoolBuy() public {
+        this.exerciseRouterPartiallyPrefundedSellNetsOrdinaryPoolBuy();
+    }
+
+    function testRouterRejectsNegativeFinalBasketDeltaWithPoolInventory() public {
+        this.exerciseRouterRejectsNegativeFinalBasketDeltaWithPoolInventory();
+    }
+
+    // Each external self-call keeps the unlocks and transient budget checks in a single transaction frame.
+    function exerciseRealHookBuyPrefundedSellAndBacking() external {
+        require(msg.sender == address(this));
         Fixture memory f = _fixture(false);
         int256 paid = _trade(f, true, 10 ether, false, false);
         assertLt(paid, 0);
         assertEq(IERC20(f.token).balanceOf(alice), 10 ether);
+        _assertNoConversionSettlementBudget(f.token);
         _assertBacking(f);
         assertGt(_trade(f, false, 5 ether, true, false), 0);
+        _assertNoConversionSettlementBudget(f.token);
         assertEq(IERC20(f.token).balanceOf(alice), 5 ether);
         _assertBacking(f);
+    }
+
+    function exerciseThirdPartySellSettlesBasketInputAfterSwap() external {
+        require(msg.sender == address(this));
+        Fixture memory f = _fixture(true);
+        _seedBasketQuotePool(f);
+        IERC20 token = IERC20(f.token);
+        uint256 shares = 1 ether;
+        uint256 walletBasket = token.balanceOf(alice);
+        uint256 managerBasket = token.balanceOf(address(pm));
+        uint256 walletQuote = IERC20(quoteToken).balanceOf(alice);
+        assertGe(managerBasket, shares);
+
+        PoolSwapTest caller = new PoolSwapTest(pm);
+        BasketConversionStep memory step = _step(f.key, f.token, -int256(shares), abi.encode(_request(f, false, false)));
+        vm.startPrank(alice);
+        token.approve(address(caller), shares);
+        caller.swap(step.key, step.params, PoolSwapTest.TestSettings(false, false), step.data);
+        vm.stopPrank();
+
+        assertEq(token.balanceOf(alice), walletBasket - shares);
+        assertEq(token.balanceOf(address(pm)), managerBasket);
+        assertEq(token.allowance(alice, address(caller)), 0);
+        assertGt(IERC20(quoteToken).balanceOf(alice), walletQuote);
+        _assertNoConversionSettlementBudget(f.token);
+        _assertBacking(f);
+    }
+
+    function exerciseRouterPartiallyPrefundedSellNetsOrdinaryPoolBuy() external {
+        require(msg.sender == address(this));
+        Fixture memory f = _fixture(true);
+        PoolKey memory ordinary = _seedBasketQuotePool(f);
+        uint256 walletBasket = IERC20(f.token).balanceOf(alice);
+        uint256 walletQuote = IERC20(quoteToken).balanceOf(alice);
+        uint256 prefund = 1 ether;
+        uint256 ordinaryBuy = 1 ether;
+        BasketConversionStep[] memory steps = new BasketConversionStep[](2);
+        steps[0] = _step(ordinary, quoteToken, int256(ordinaryBuy), "");
+        steps[1] = _step(f.key, f.token, -int256(prefund + ordinaryBuy), abi.encode(_request(f, false, false)));
+
+        vm.prank(alice);
+        int256 quoteDelta =
+            conversionRouter.execute(f.poolId, steps, prefund, BasketConversionBounds(2 ether, 0, 0, block.timestamp));
+        assertLt(quoteDelta, 0);
+        assertEq(IERC20(quoteToken).balanceOf(alice), walletQuote - uint256(-quoteDelta));
+        assertEq(IERC20(f.token).balanceOf(alice), walletBasket - prefund);
+        (uint256 inbound, uint256 outbound) = IStaticsBasketToken(f.token).settlementBudgets();
+        assertEq(inbound, 0, "unexpected basket inbound settlement budget");
+        // The ordinary pool's exact output nets internally, leaving its outbound budget unused.
+        assertEq(outbound, ordinaryBuy);
+        _assertBacking(f);
+    }
+
+    function exerciseRouterRejectsNegativeFinalBasketDeltaWithPoolInventory() external {
+        require(msg.sender == address(this));
+        Fixture memory f = _fixture(true);
+        _seedBasketQuotePool(f);
+        uint256 shares = 2 ether;
+        assertGe(IERC20(f.token).balanceOf(address(pm)), shares);
+        bytes32 beforeState = _conversionBooks(f);
+        BasketConversionStep[] memory steps = new BasketConversionStep[](1);
+        steps[0] = _step(f.key, f.token, -int256(shares), abi.encode(_request(f, false, false)));
+
+        vm.expectRevert(LibBasketConversion.ConversionBound.selector);
+        vm.prank(alice);
+        conversionRouter.execute(f.poolId, steps, 1 ether, BasketConversionBounds(0, 0, 0, block.timestamp));
+
+        assertEq(_conversionBooks(f), beforeState);
+        _assertNoConversionSettlementBudget(f.token);
+        _assertBacking(f);
+    }
+
+    function _seedBasketQuotePool(Fixture memory f) private returns (PoolKey memory ordinary) {
+        _trade(f, true, 10 ether, false, false);
+        ordinary = _key(f.token, quoteToken, address(_localBasketHook), 3000, 10);
+        vm.prank(alice);
+        liquidityRouter.modifyLiquidity(ordinary, ModifyLiquidityParams(-887270, 887270, 4 ether, bytes32(0)));
+    }
+
+    function _assertNoConversionSettlementBudget(address basketToken) private view {
+        (uint256 inbound, uint256 outbound) = IStaticsBasketToken(basketToken).settlementBudgets();
+        assertEq(inbound, 0, "unexpected basket inbound settlement budget");
+        assertEq(outbound, 0, "unexpected basket outbound settlement budget");
     }
 
     function testLedgerFollowsSettledRouterAndZapBalances() public {

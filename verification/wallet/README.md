@@ -103,19 +103,23 @@ bytecode hashes, individual reports and logs. A full run must exit zero and
 write `passed.json` with **certora**, **model** and **evm** sections. A partial
 run with `--only cvl`, `--only model` or `--only evm` covers only that section.
 A failed run can leave useful logs but never qualifies as a complete pass.
+Use the model stage to replay the signed conversion deltas, directional
+permissions and positive premises. Use the EVM stage for the composed
+conversion custody flows and named router regressions. Run the acceptance
+tests before either stage to check that replay rejects missing evidence.
 
 ## Expected coverage and limits
 
 | Stage | Required evidence |
 | --- | --- |
 | Local Certora | 22 rules across ten specifications. The ledger spec checks dust separation, funding accounting and isolation of earned amounts on claim. A separate bounded claim rule checks isolation of stored unpaid credit. Assertions, positive witnesses and basic non-vacuity checks must all resolve. |
-| Mathematical models | 41 reward history, 113 packed-format, 7 bitmap, 28 credit, backing and custody, 33 accrual, 14 claim composition, 30 cross-basket isolation, 26 fee settlement and 26 conversion custody obligations. Each requires a satisfiable witness and an unsatisfiable negation in Z3, followed by independent cvc5 validation of the negation. Accrual, claim composition, cross-basket isolation, fee settlement and conversion custody also replay each positive premise in cvc5 with the named scalar assignments from the Z3 witness. The bitmap model also enumerates the 131,071 valid masks at 17 reward positions. |
+| Mathematical models | 41 reward history, 113 packed-format, 7 bitmap, 28 credit, backing and custody, 33 accrual, 14 claim composition, 30 cross-basket isolation, 26 fee settlement and 30 conversion custody obligations. Each requires a satisfiable witness and an unsatisfiable negation in Z3, followed by independent cvc5 validation of the negation. Accrual, claim composition, cross-basket isolation, fee settlement and conversion custody also replay each positive premise in cvc5 with the named scalar assignments from the Z3 witness. The bitmap model also enumerates the 131,071 valid masks at 17 reward positions. |
 | Halmos | 51 bounded checks, including 10 compact checks, three credit and backing checks, four accrual checks, two claim composition checks, two cross-basket isolation checks, three fee settlement checks and two conversion custody checks. The collection harness also executes the pinned PoolManager bytecode. Its runtime may differ from the compiler artifact only at the declared immutable slot. |
 | Foundry wallet suite | 28 existing integration tests, 20 wallet flow tests, 45 concrete witnesses and 64 custody matrix tests covering 65,536 ordered deposit pairs. The flow suite includes 16 bilateral matrix sections covering 128 fixed seed cases. It also runs two 1,024-case fuzz campaigns and a 256-run invariant campaign at depth 50 with zero reverts. |
 | Foundry compact suite | 46 existing regression tests, including unrestricted and restricted production arbitrage, six new composed flows and 16 additional concrete witnesses. The production codec suite checks two independent-reference vectors for each of the 512 supported count and width combinations, all 16 zero-vector counts, 1,520 malformed payloads across the shape matrix and separate header and count boundaries. The compact regressions use 64 cases per fuzz test. The batch history uses 1,024. |
 | Foundry credit and backing suite | Five concrete witnesses for the bounded credit checks and two Diamond flows for the close orders with healthy and impaired redemption. |
 | Foundry reward history suite | Fourteen concrete witnesses for the bounded accrual, claim and isolation checks and eight composed Diamond flow tests. |
-| Foundry fee settlement and conversion custody suite | Nine named witnesses for the bounded checks and seven composed Diamond and PoolManager flows. |
+| Foundry fee settlement and conversion custody suite | Nine named witnesses for the bounded checks, eight composed Diamond and PoolManager flows and six named router regressions. |
 
 - Solidity uses Cancun, 200 optimizer runs and IPFS metadata with CBOR.
   Statics uses solc 0.8.33. Dependency compilation follows the repository's
@@ -281,19 +285,36 @@ A failed run can leave useful logs but never qualifies as a complete pass.
   and 16 constituents. Market prices, complete fills, liquidity and exact
   transfers are premises. The custody transitions cover buy delivery, sell
   redemption, prefund and residual refunds, terminal custody and atomic
-  rollback with a failed bound. The bounded zap fixture executes a
+  rollback with a failed bound. A single routed sale with a physically
+  fundable hook claim and negative final BasketToken delta reverts even
+  when the wallet could cover the gap. Ordinary conversion sells grant
+  inbound settlement permission to the v4 flow, and conversion buys
+  grant outbound permission.
+- The configured router's conversion sell preserves the BasketToken
+  directional budgets at the hook, including nonzero opening values.
+  The model includes representable exact transfers, zero or partial
+  prefunds, a signed sum from up to three other basket steps, and a
+  nonnegative minimum basket output. Its positive witness includes a
+  partial prefund and a basket credit from another route leg. The final
+  router bound excludes a negative basket delta before settlement. A
+  positive residual requires independent outbound permission for its
+  refund. Mixed routes can carry directional budgets from other legs.
+- The bounded zap fixture executes a
   direct-quote constituent through the production zap and conversion and
   redemption facets with a modeled manager. It covers fixed trade sizes of
   32 and 64 raw shares, late aggregate buy and sell failures with retries,
   exact allowances, donated balances, excluded weight and repeated callback
   rejection using the original parameters.
 - The real conversion flows use a Diamond, PoolManager, two-hop routes with a
-  shared intermediate and a direct quote leg. They check both zap directions
-  and a prefunded routed sell. The zap paths leave zero directional
-  BasketToken budget in the fixture. The routed wallet sell can leave the
-  observed inbound budget in transient storage after the manager relocks.
-  The fixture checks the closed manager and zero remaining currency deltas.
-  The unused inbound budget expires at the end of the transaction.
+  shared intermediate and a direct quote leg. They check both zap directions, a
+  prefunded routed sell with late rollback and retry, and two successive
+  prefunded routed sells under one finite allowance in the same transaction.
+  They reconcile backing, rewards, adapter balances, and terminal currency
+  deltas and claims, with a closed manager and the fixture's zero opening
+  budget preserved. The named router regressions cover router buy and sale,
+  settlement by a third-party v4 caller, a partial prefund netted against an
+  ordinary pool buy, a negative final basket delta with physical inventory,
+  and the two arbitrage directions.
 - The replay pins each required Foundry suite and test signature, the CVL
   identities and positive expressions, the model witness names, the identity
   of each independently replayed reach query, and the required count of
