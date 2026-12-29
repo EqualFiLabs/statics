@@ -80,6 +80,7 @@ contract CreditFV is Test {
     address private constant KEEPER = address(0xCA12);
     uint256 private constant INITIAL_SHARES = 1_000;
     uint256 private constant INITIAL_REWARD = 1_000;
+    uint256 private constant RAY = 1e27;
     uint256 private constant START = 1 hours;
     uint256 private constant MATURE = START + 24 hours;
 
@@ -149,19 +150,20 @@ contract CreditFV is Test {
         ExpectedLoan memory sibling = _borrow(100);
         uint256 routedRewards = _holderPart(first.fee) + _holderPart(sibling.fee);
         uint256 fees = first.fee + sibling.fee - routedRewards;
-        uint256 balance = INITIAL_SHARES - fees;
+        uint256 balance = INITIAL_SHARES - first.fee - sibling.fee;
+        uint256 scaledOwed = INITIAL_REWARD * RAY
+            + _scaledReward(_holderPart(first.fee), INITIAL_SHARES - first.fee)
+            + _scaledReward(_holderPart(sibling.fee), balance);
         assert(token.lockedBalanceOf(HOLDER) == first.collateral + sibling.collateral);
         assert(token.spendableBalanceOf(HOLDER) == balance - first.collateral - sibling.collateral);
-        assert(_earned() >= INITIAL_REWARD);
-        _checkWeightAndEarned(balance, _earned());
+        _checkWeightAndEarned(balance, scaledOwed / RAY);
         _checkAccounting(balance, first.principal + sibling.principal, fees, INITIAL_REWARD + routedRewards);
 
         // One reward unit per eligible share. Locked shares participate in the denominator.
         _fund(balance);
         uint256 funded = INITIAL_REWARD + routedRewards + balance;
-        uint256 owed = _earned();
-        assert(owed >= INITIAL_REWARD + balance && owed <= funded);
-        _checkWeightAndEarned(balance, owed);
+        scaledOwed += balance * RAY;
+        _checkWeightAndEarned(balance, scaledOwed / RAY);
         vm.warp(MATURE + 2 hours + 1);
 
         vm.prank(KEEPER);
@@ -177,8 +179,8 @@ contract CreditFV is Test {
         balance -= first.principal + first.penalty;
         assert(token.lockedBalanceOf(HOLDER) == sibling.collateral);
         assert(token.spendableBalanceOf(HOLDER) == balance - sibling.collateral);
-        assert(_earned() >= owed && _earned() <= owed + holderPart + 1);
-        owed = _earned();
+        scaledOwed += _scaledReward(holderPart, balance);
+        uint256 owed = scaledOwed / RAY;
         _checkWeightAndEarned(balance, owed);
         _checkAccounting(balance, sibling.principal, fees, funded);
 
@@ -249,8 +251,11 @@ contract CreditFV is Test {
         assert(paid == owed && asset.balanceOf(HOLDER) == holderBefore + owed);
     }
 
-    function _earned() private view returns (uint256) {
-        return protocol.basketHolderEarned(0, HOLDER, address(asset));
+    // The sole mature wallet receives the index increment at the post-burn
+    // weight. Individual burns clear the book remainder before the next fee,
+    // while the wallet carries its fraction across each denominator change.
+    function _scaledReward(uint256 gross, uint256 weight) private pure returns (uint256) {
+        return weight * (gross * RAY / weight);
     }
 
     function _holderPart(uint256 gross) private pure returns (uint256) {
@@ -261,7 +266,7 @@ contract CreditFV is Test {
         (uint256 eligible, uint256 pending,,) = ledger.walletEligibility(HOLDER);
         assert(eligible == weight && pending == 0);
         assert(ledger.effectiveEligibleShares() == weight);
-        assert(_earned() == owed);
+        assert(protocol.basketHolderEarned(0, HOLDER, address(asset)) == owed);
     }
 
     function _checkAccounting(uint256 supply, uint256 principal, uint256 fees, uint256 reward) private view {
