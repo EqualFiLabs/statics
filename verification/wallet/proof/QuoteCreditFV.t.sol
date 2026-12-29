@@ -57,7 +57,9 @@ contract QuoteCreditFV is Test {
         host = new QuoteCreditHostFV();
         quote = new CustodyFVAsset();
         manager = new QuoteManagerFV();
-        zap = new StaticsBasketConversionZap(IPoolManager(address(manager)), IStaticsBasket(address(host)), address(this));
+        zap = new StaticsBasketConversionZap(
+            IPoolManager(address(manager)), IStaticsBasket(address(host)), address(this)
+        );
         (id, token) = host.install(address(quote), address(manager), address(zap), address(this));
         host.setTerms(true);
         quote.mint(address(manager), 1000);

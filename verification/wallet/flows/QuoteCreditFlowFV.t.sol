@@ -425,8 +425,11 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
         IERC20 token = IERC20(asset);
         return keccak256(
             abi.encode(
-                token.balanceOf(alice), token.balanceOf(bob), token.balanceOf(address(conversionZap)),
-                token.balanceOf(address(pm)), token.allowance(alice, address(conversionZap)),
+                token.balanceOf(alice),
+                token.balanceOf(bob),
+                token.balanceOf(address(conversionZap)),
+                token.balanceOf(address(pm)),
+                token.allowance(alice, address(conversionZap)),
                 token.allowance(bob, address(conversionZap))
             )
         );
