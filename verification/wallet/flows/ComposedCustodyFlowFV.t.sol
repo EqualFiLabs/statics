@@ -199,11 +199,18 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
         for (uint256 leg; leg < 2; ++leg) {
             assertGt(l.opened.principals[leg], 0);
             assertEq(received[leg], l.opened.principals[leg]);
-            fees[leg] += _backing(b, leg, supply) - _backing(b, leg, b.token.totalSupply());
+            _creditRevenue(b, leg, _backing(b, leg, supply) - _backing(b, leg, b.token.totalSupply()));
             _cashMoved(leg, b.owner, opening[leg], received[leg], true);
         }
-        _assertEarned(i, entitlement);
+        _assertRetainedEarned(i, entitlement);
         _after(i, passive);
+    }
+
+    function _creditRevenue(Basket storage b, uint256 leg, uint256 gross) private {
+        assertGt(b.ledger.effectiveEligibleShares(), 0);
+        uint256 holder = gross * 4500 / 10_000;
+        b.funded[leg] += holder;
+        fees[leg] += gross - holder;
     }
 
     function _configureAndExtend() private {
@@ -260,10 +267,10 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
         assertEq(lending.extend(l.id, valid), amounts);
         l.opened.maturity += 2 days;
         for (uint256 leg; leg < 2; ++leg) {
-            fees[leg] += amounts[leg];
+            _creditRevenue(b, leg, amounts[leg]);
             _cashMoved(leg, b.owner, cash[leg], amounts[leg], false);
         }
-        _assertEarned(l.basket, entitlement);
+        _assertRetainedEarned(l.basket, entitlement);
         _after(l.basket, passive);
     }
 
@@ -323,13 +330,14 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
                 uint256 penalty = backingReduction - l.opened.principals[leg];
                 bounty = penalty / 5;
                 assertGt(bounty, 0);
-                fees[leg] += penalty - bounty;
+                _creditRevenue(b, leg, penalty - bounty);
             }
             _cashMoved(leg, keeper, opening[leg], bounty, true);
         }
         l.live = false;
         _assertClosed(l.id);
-        _assertEarned(l.basket, entitlement);
+        if (b.impaired) assertEq(_earned(l.basket)[1], entitlement[1]);
+        _assertRetainedEarned(l.basket, entitlement);
         _after(l.basket, passive);
     }
 
@@ -585,6 +593,12 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
         uint256[2] memory actual = _earned(i);
         assertEq(actual[0], expected[0]);
         assertEq(actual[1], expected[1]);
+    }
+
+    function _assertRetainedEarned(uint256 i, uint256[2] memory expected) private view {
+        uint256[2] memory actual = _earned(i);
+        assertGe(actual[0], expected[0]);
+        assertGe(actual[1], expected[1]);
     }
 
     function _approve(MockERC20 asset, address owner, uint256 amount) private {

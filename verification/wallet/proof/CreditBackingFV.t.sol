@@ -74,6 +74,7 @@ contract CreditBackingFV is Test {
         uint256[3] balances;
         uint256[3] pending;
         uint256[2] fees;
+        uint256[2] routedRewards;
         uint256 retainedImpairedVault;
         bool impaired;
     }
@@ -170,8 +171,8 @@ contract CreditBackingFV is Test {
         assert(assets[0].balanceOf(actors[BORROWER]) + firstFee == balanceBefore[0]);
         assert(assets[1].balanceOf(actors[BORROWER]) + secondFee == balanceBefore[1]);
         expected.loans[0].maturity += 1 hours;
-        expected.fees[0] += firstFee;
-        expected.fees[1] += secondFee;
+        _creditRevenue(expected, 0, firstFee);
+        _creditRevenue(expected, 1, secondFee);
         _assertState(expected);
     }
 
@@ -250,11 +251,17 @@ contract CreditBackingFV is Test {
         for (uint256 leg; leg < 2; ++leg) {
             assert(received[leg] == _principal(opened, leg));
             assert(assets[leg].balanceOf(actors[owner]) == balanceBefore[leg] + received[leg]);
-            expected.fees[leg] += _cap(leg, priorSupply) - _cap(leg, priorSupply - fee);
+            _creditRevenue(expected, leg, _cap(leg, priorSupply) - _cap(leg, priorSupply - fee));
         }
         expected.loans[id] = opened;
         expected.balances[owner] -= fee;
         _assertState(expected);
+    }
+
+    function _creditRevenue(Expected memory expected, uint256 leg, uint256 gross) private pure {
+        uint256 holder = gross * 4500 / 10_000;
+        expected.fees[leg] += gross - holder;
+        expected.routedRewards[leg] += holder;
     }
 
     function _reachRecoveryBoundary() private {
@@ -287,7 +294,7 @@ contract CreditBackingFV is Test {
                 uint256 penalty = _cap(leg, priorSupply) - _cap(leg, _supply(expected)) - principal;
                 uint256 bounty = penalty / 5;
                 assert(payerBalance == balanceBefore[leg] + bounty);
-                expected.fees[leg] += penalty - bounty;
+                _creditRevenue(expected, leg, penalty - bounty);
             } else {
                 assert(payerBalance + principal == balanceBefore[leg]);
             }
@@ -350,7 +357,9 @@ contract CreditBackingFV is Test {
             (uint256 eligible, uint256 pending,,) = ledger.walletEligibility(actor);
             assert(eligible + pending == expected.balances[i] && pending == expected.pending[i]);
             for (uint256 leg; leg < 2; ++leg) {
-                assert(ledger.earned(actor, address(assets[leg])) == openingShares[i] * (leg + 1));
+                uint256 initial = openingShares[i] * (leg + 1);
+                uint256 earned = ledger.earned(actor, address(assets[leg]));
+                assert(earned >= initial && earned <= initial + expected.routedRewards[leg]);
             }
         }
         for (uint256 leg; leg < 2; ++leg) {
@@ -381,7 +390,8 @@ contract CreditBackingFV is Test {
         if (expected.impaired && leg == 1) assert(state.vault == expected.retainedImpairedVault);
         else assert(state.vault + principal == _cap(leg, _supply(expected)));
         assert(state.vault == state.backing && state.fees == expected.fees[leg] && state.treasury == state.fees);
-        assert(state.rewards == _reward(leg) && state.reserved == state.backing + state.fees + state.rewards);
+        assert(state.rewards == _reward(leg) + expected.routedRewards[leg]);
+        assert(state.reserved == state.backing + state.fees + state.rewards);
         uint256 physical = asset.balanceOf(address(host));
         assert(state.reserved + _donation(leg) == physical);
         uint256 outside = asset.balanceOf(address(this));

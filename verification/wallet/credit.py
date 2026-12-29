@@ -471,6 +471,12 @@ def reward_frame(before, after):
                  after.dust == before.dust, after.unassigned == before.unassigned)
 
 
+def credit_reward_frame(before, after, holder):
+    return z.And(after.reward_reserve == before.reward_reserve + holder,
+                 after.claims == before.claims, after.dust == before.dust,
+                 after.unassigned == before.unassigned + holder)
+
+
 def custody_frame(before, after):
     return z.And(shared_frame(before, after), reward_frame(before, after),
                  after.physical == before.physical, after.fee_reserve == before.fee_reserve,
@@ -494,15 +500,15 @@ def settle_backing(leg, vault_delta=0, inbound=0, outbound=0, protocol=0, staker
     )
 
 
-def borrow_asset(leg, which, fee_shares, lock, debt, penalty, staker_fee):
+def borrow_asset(leg, which, fee_shares, lock, debt, penalty, staker_fee, holder_fee):
     origin_fee = backing(leg.supply) - backing(leg.supply - fee_shares)
     principal = floor(debt, SCALE)
     ready = z.And(leg.active, getattr(leg, which).lock == 0, fee_shares >= 0, debt > 0,
                   penalty >= 0, debt + penalty <= lock,
                   fee_shares + lock <= leg.supply - total_locks(leg),
-                  staker_fee >= 0, staker_fee <= origin_fee)
+                  holder_fee >= 0, staker_fee >= 0, holder_fee + staker_fee <= origin_fee)
     advanced = settle_backing(leg, vault_delta=-origin_fee - principal, outbound=principal,
-                              protocol=origin_fee, staker=staker_fee)
+                              protocol=origin_fee - holder_fee, staker=staker_fee, holder=holder_fee)
     # This projection chooses the borrower as the principal receiver.
     advanced = advanced._replace(supply=leg.supply - fee_shares, outstanding=leg.outstanding + principal,
                                  borrower_cash=leg.borrower_cash + principal,
@@ -552,35 +558,38 @@ leg_step("backingMint",
 # A basket-wide all-zero principal vector must be rejected. A positive example
 # covers that check here. A legitimate zero-principal leg projects as zero.
 borrow_ready, advanced, origin_fee, principal = borrow_asset(
-    leg, "selected", fee_shares, share_lock, debt_shares, penalty_shares, staker_fee,
+    leg, "selected", fee_shares, share_lock, debt_shares, penalty_shares, staker_fee, holder_fee,
 )
 leg_step("backingBorrow", borrow_ready, advanced,
-         z.And(leg_loan_equal(advanced.sibling, leg.sibling), reward_frame(leg, advanced),
+         z.And(leg_loan_equal(advanced.sibling, leg.sibling), credit_reward_frame(leg, advanced, holder_fee),
+               advanced.fee_reserve == leg.fee_reserve + origin_fee - holder_fee,
                shared_frame(leg, advanced), advanced.physical == leg.physical - principal,
                advanced.outstanding == leg.outstanding + principal,
                origin_fee + principal <= leg.vault),
          z.And(positive_books, leg.supply == 4_991 * EXAMPLE_BUNDLE,
-               fee_shares == 10 * EXAMPLE_BUNDLE, share_lock == 990 * EXAMPLE_BUNDLE,
+               fee_shares == 40 * EXAMPLE_BUNDLE, share_lock == 990 * EXAMPLE_BUNDLE,
                debt_shares == 693 * EXAMPLE_BUNDLE, penalty_shares == 70 * EXAMPLE_BUNDLE,
-               origin_fee > 0, principal > 0, debt_shares % SCALE != 0))
+               origin_fee > 0, principal > 0, debt_shares % SCALE != 0,
+               holder_fee == floor(origin_fee * 4500, BPS), staker_fee == floor(origin_fee * 4500, BPS)))
 
 
 # Extension fees use the ceiling of principal times configured BPS. The
 # numerator overapproximates the product within the configured BPS range.
 # The wallet projection checks borrower identity, active loan and maturity.
 extension_fee = ceil(extension_numerator, BPS)
-asset_extended = settle_backing(leg, inbound=amount, protocol=amount, staker=staker_fee)
+asset_extended = settle_backing(leg, inbound=amount, protocol=amount - holder_fee,
+                                staker=staker_fee, holder=holder_fee)
 leg_step("backingExtend",
          z.And(leg.active, leg.selected.lock > 0, extension_numerator >= 0,
                extension_numerator <= leg.selected.principal * BPS,
-               amount >= extension_fee, staker_fee >= 0, staker_fee <= amount),
+               amount >= extension_fee, holder_fee >= 0, staker_fee >= 0, holder_fee + staker_fee <= amount),
          asset_extended,
-         z.And(loan_frame(leg, asset_extended), reward_frame(leg, asset_extended),
+         z.And(loan_frame(leg, asset_extended), credit_reward_frame(leg, asset_extended, holder_fee),
                shared_frame(leg, asset_extended), asset_extended.vault == leg.vault,
                asset_extended.physical == leg.physical + amount,
-               asset_extended.fee_reserve == leg.fee_reserve + amount),
+               asset_extended.fee_reserve == leg.fee_reserve + amount - holder_fee),
          z.And(positive_books, selected_example, extension_numerator == leg.selected.principal * 50,
-               extension_numerator % BPS != 0, extension_fee > 0, amount > extension_fee))
+               extension_numerator % BPS != 0, extension_fee > 0, amount > extension_fee, holder_fee > 0))
 
 def repay_asset(leg, which, amount, payer_is_borrower, staker_fee):
     current = getattr(leg, which)
@@ -610,17 +619,16 @@ leg_step("backingRepay", asset_repay_ready, asset_repaid,
          z.And(positive_books, selected_example, z.Not(payer_is_borrower),
                amount == leg.selected.principal, amount > 0))
 
-def recover_asset(leg, which, caller_is_borrower, staker_fee):
+def recover_asset(leg, which, caller_is_borrower, staker_fee, holder_fee):
     current = getattr(leg, which)
     supply = leg.supply - current.debt - current.penalty
     penalty = backing(leg.supply) - backing(supply) - current.principal
     caller_part = floor(penalty * 2_000, BPS)
     protocol_part = penalty - caller_part
-    # The clamp covers every valid fee split without assuming nonnegative fees.
-    split = z.If(staker_fee <= protocol_part, staker_fee, protocol_part)
-    ready = z.And(z.Not(leg.impaired), current.lock > 0, staker_fee >= 0)
+    ready = z.And(z.Not(leg.impaired), current.lock > 0, holder_fee >= 0, staker_fee >= 0,
+                  holder_fee + staker_fee <= protocol_part)
     recovered = settle_backing(leg, vault_delta=-penalty, outbound=caller_part,
-                                protocol=protocol_part, staker=split)
+                                protocol=protocol_part - holder_fee, staker=staker_fee, holder=holder_fee)
     recovered = recovered._replace(
         supply=supply, outstanding=leg.outstanding - current.principal,
         borrower_cash=leg.borrower_cash + z.If(caller_is_borrower, caller_part, 0),
@@ -635,18 +643,20 @@ new_supply = leg.supply - removed_shares
 gross_reduction = backing(leg.supply) - backing(new_supply)
 recovery_caller_is_borrower = z.Bool("recovery_caller_is_borrower")
 asset_recover_ready, asset_recovered, penalty_underlying, caller_part, protocol_part = recover_asset(
-    leg, "selected", recovery_caller_is_borrower, staker_fee,
+    leg, "selected", recovery_caller_is_borrower, staker_fee, holder_fee,
 )
 leg_step("backingRecover", asset_recover_ready, asset_recovered,
          z.And(penalty_underlying >= 0, penalty_underlying <= leg.vault, caller_part >= 0, protocol_part >= 0,
-               leg_loan_equal(asset_recovered.sibling, leg.sibling), reward_frame(leg, asset_recovered),
+               leg_loan_equal(asset_recovered.sibling, leg.sibling),
+               credit_reward_frame(leg, asset_recovered, holder_fee),
                shared_frame(leg, asset_recovered), asset_recovered.physical == leg.physical - caller_part,
-               asset_recovered.fee_reserve == leg.fee_reserve + protocol_part,
+               asset_recovered.fee_reserve == leg.fee_reserve + protocol_part - holder_fee,
                z.Implies(z.Not(recovery_caller_is_borrower),
                          z.And(asset_recovered.borrower_cash == leg.borrower_cash,
                                asset_recovered.payer_cash == leg.payer_cash + caller_part))),
          z.And(positive_books, selected_example, z.Not(recovery_caller_is_borrower),
-               staker_fee == floor(protocol_part * 9_000, BPS),
+               holder_fee == floor(protocol_part * 4500, BPS),
+               staker_fee == floor(protocol_part * 4500, BPS),
                leg.selected.lock > removed_shares, penalty_underlying > 0, caller_part > 0,
                protocol_part > 0, leg.selected.debt % SCALE != 0, new_supply % SCALE != 0))
 
@@ -775,6 +785,8 @@ leg_step("custodySharedReservation",
 # Each raw share contributes 17/100 of a raw asset unit on this leg. The
 # init state supplies the funded, previously accrued reward position and
 # other custody classes. Both loans are created by the transition functions.
+# The exact historic claim checks below use the all-treasury credit projection.
+# The individual backing steps above separately include both reward allocations.
 def linked(wallet, asset):
     return z.And(
         credit_invariant(wallet), leg_invariant(asset),
@@ -805,10 +817,10 @@ asset_seed = empty_leg._replace(
     other_reserve=trace_other, physical=seed_reservations + trace_donation, payer_cash=trace_payer_cash,
 )
 asset_seed_ready, first_asset, first_origin_fee, first_principal = borrow_asset(
-    asset_seed, "selected", *(qty * EXAMPLE_BUNDLE for qty in selected_quote), 0,
+    asset_seed, "selected", *(qty * EXAMPLE_BUNDLE for qty in selected_quote), 0, 0,
 )
 asset_sibling_ready, both_assets, second_origin_fee, second_principal = borrow_asset(
-    first_asset, "sibling", *(qty * EXAMPLE_BUNDLE for qty in sibling_quote), 0,
+    first_asset, "sibling", *(qty * EXAMPLE_BUNDLE for qty in sibling_quote), 0, 0,
 )
 
 
@@ -820,7 +832,7 @@ def close_linked(wallet, asset, which, at, terminal):
         payer_delta = -principal
         fee_delta = 0
     else:
-        asset_ready, after_asset, _, caller_amount, fee_delta = recover_asset(asset, which, False, 0)
+        asset_ready, after_asset, _, caller_amount, fee_delta = recover_asset(asset, which, False, 0, 0)
         payer_delta = caller_amount
     return z.And(shares_ready, asset_ready), after_wallet, after_asset, payer_delta, fee_delta
 

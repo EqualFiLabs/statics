@@ -168,8 +168,9 @@ contract PackedSettlementFV is Test {
         uint256[] memory actual = credit.extend(loanId, _fees(first, 50));
         assert(actual.length == 2 && actual[0] == first && actual[1] == 50);
         _loan(credit, loanId, maturity + 1 hours);
-        _account(0, 750, 12 + first, 0, 762 + first, 912 + first);
-        _account(1, 1250, 70, 0, 1320, 1570);
+        uint256 holder = first * 4500 / 10_000;
+        _account(0, 750, 12 + first - holder, holder, 762 + first, 912 + first);
+        _account(1, 1250, 48, 22, 1320, 1570);
     }
 
     function test_ExactWidthPackedMint() public {

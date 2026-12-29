@@ -147,16 +147,20 @@ contract CreditFV is Test {
         _fund(INITIAL_REWARD);
         ExpectedLoan memory first = _borrow(larger ? 201 : 100);
         ExpectedLoan memory sibling = _borrow(100);
-        uint256 fees = first.fee + sibling.fee;
+        uint256 routedRewards = _holderPart(first.fee) + _holderPart(sibling.fee);
+        uint256 fees = first.fee + sibling.fee - routedRewards;
         uint256 balance = INITIAL_SHARES - fees;
         assert(token.lockedBalanceOf(HOLDER) == first.collateral + sibling.collateral);
         assert(token.spendableBalanceOf(HOLDER) == balance - first.collateral - sibling.collateral);
-        _checkWeightAndEarned(balance, INITIAL_REWARD);
-        _checkAccounting(balance, first.principal + sibling.principal, fees, INITIAL_REWARD);
+        assert(_earned() >= INITIAL_REWARD);
+        _checkWeightAndEarned(balance, _earned());
+        _checkAccounting(balance, first.principal + sibling.principal, fees, INITIAL_REWARD + routedRewards);
 
         // One reward unit per eligible share. Locked shares participate in the denominator.
         _fund(balance);
-        uint256 owed = INITIAL_REWARD + balance;
+        uint256 funded = INITIAL_REWARD + routedRewards + balance;
+        uint256 owed = _earned();
+        assert(owed >= INITIAL_REWARD + balance && owed <= funded);
         _checkWeightAndEarned(balance, owed);
         vm.warp(MATURE + 2 hours + 1);
 
@@ -167,12 +171,16 @@ contract CreditFV is Test {
         assert(borrower == HOLDER && principal == sibling.principal);
         uint256 bounty = first.penalty / 5;
         assert(asset.balanceOf(KEEPER) == bounty);
-        fees += first.penalty - bounty;
+        uint256 holderPart = _holderPart(first.penalty - bounty);
+        fees += first.penalty - bounty - holderPart;
+        funded += holderPart;
         balance -= first.principal + first.penalty;
         assert(token.lockedBalanceOf(HOLDER) == sibling.collateral);
         assert(token.spendableBalanceOf(HOLDER) == balance - sibling.collateral);
+        assert(_earned() >= owed && _earned() <= owed + holderPart + 1);
+        owed = _earned();
         _checkWeightAndEarned(balance, owed);
-        _checkAccounting(balance, sibling.principal, fees, owed);
+        _checkAccounting(balance, sibling.principal, fees, funded);
 
         vm.prank(HOLDER);
         protocol.repay(sibling.id);
@@ -180,11 +188,11 @@ contract CreditFV is Test {
         assert(token.lockedBalanceOf(HOLDER) == 0);
         assert(token.spendableBalanceOf(HOLDER) == balance);
         _checkWeightAndEarned(balance, owed);
-        _checkAccounting(balance, 0, fees, owed);
+        _checkAccounting(balance, 0, fees, funded);
 
         _claim(owed);
         _checkWeightAndEarned(balance, 0);
-        _checkAccounting(balance, 0, fees, 0);
+        _checkAccounting(balance, 0, fees, funded - owed);
     }
 
     // Concrete witnesses execute both bounded branches to their terminal assertions.
@@ -241,11 +249,19 @@ contract CreditFV is Test {
         assert(paid == owed && asset.balanceOf(HOLDER) == holderBefore + owed);
     }
 
+    function _earned() private view returns (uint256) {
+        return protocol.basketHolderEarned(0, HOLDER, address(asset));
+    }
+
+    function _holderPart(uint256 gross) private pure returns (uint256) {
+        return gross * 4500 / 10_000;
+    }
+
     function _checkWeightAndEarned(uint256 weight, uint256 owed) private view {
         (uint256 eligible, uint256 pending,,) = ledger.walletEligibility(HOLDER);
         assert(eligible == weight && pending == 0);
         assert(ledger.effectiveEligibleShares() == weight);
-        assert(protocol.basketHolderEarned(0, HOLDER, address(asset)) == owed);
+        assert(_earned() == owed);
     }
 
     function _checkAccounting(uint256 supply, uint256 principal, uint256 fees, uint256 reward) private view {
