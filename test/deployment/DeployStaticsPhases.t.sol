@@ -109,9 +109,9 @@ contract StagedQuoterMock {
 
 contract DeployStaticsPhasesTest is Test {
     uint256 private constant PHASE_ONE_SELECTORS = 229;
-    uint256 private constant PHASE_TWO_SELECTORS = 353;
-    uint256 private constant PHASE_THREE_SELECTORS = 411;
-    uint256 private constant PHASE_FOUR_SELECTORS = 438;
+    uint256 private constant PHASE_TWO_SELECTORS = 355;
+    uint256 private constant PHASE_THREE_SELECTORS = 413;
+    uint256 private constant PHASE_FOUR_SELECTORS = 440;
     bytes32 private constant PHASE_STORAGE_POSITION = keccak256("statics.storage.deployment.phases.v1");
 
     struct Fixture {
@@ -237,6 +237,8 @@ contract DeployStaticsPhasesTest is Test {
         assertEq(loupe.facetAddress(IStaticsBasket.redeem.selector), parts.basketRedemption);
         assertEq(loupe.facetAddress(IStaticsBasketImpairment.redeemImpaired.selector), parts.basketRedemption);
         assertEq(loupe.facetAddress(IStaticsLending.recover.selector), parts.lending);
+        assertEq(loupe.facetAddress(IStaticsLending.basketCreditFeeAllocation.selector), parts.lending);
+        assertEq(loupe.facetAddress(IStaticsLending.setBasketCreditFeeAllocation.selector), parts.lending);
         assertEq(loupe.facetAddress(IStaticsBorrowLiquidity.borrowAndProvideLiquidity.selector), parts.borrowLiquidity);
         assertEq(
             loupe.facetAddress(IStaticsBasketSettlement.authorizeBasketPoolSettlement.selector), parts.basketSettlement
@@ -272,7 +274,7 @@ contract DeployStaticsPhasesTest is Test {
         IERC165 erc165 = IERC165(address(loupe));
         assertEq(type(IStaticsBasket).interfaceId, bytes4(0x5cf6b5a8));
         assertEq(type(IStaticsBasketImpairment).interfaceId, bytes4(0xd993a8f8));
-        assertEq(type(IStaticsLending).interfaceId, bytes4(0x8918fecc));
+        assertEq(type(IStaticsLending).interfaceId, bytes4(0xe5914112));
         assertTrue(erc165.supportsInterface(type(IStaticsBasket).interfaceId));
         assertTrue(erc165.supportsInterface(type(IStaticsBasketImpairment).interfaceId));
         assertTrue(erc165.supportsInterface(type(IStaticsLending).interfaceId));
