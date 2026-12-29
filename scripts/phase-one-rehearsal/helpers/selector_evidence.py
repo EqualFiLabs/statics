@@ -82,9 +82,7 @@ class Observations:
                 continue
             # A proxy call counts once. Prove which installed facet actually handled it.
             if source != "installation":
-                require(any(child["type"] == "DELEGATECALL" and
-                            child.get("to", "").lower() == item["facetAddress"] and child.get("input") == payload
-                            for child in call.get("calls", [])), "Diamond selector dispatched to unexpected facet")
+                _installed_dispatch(call, item)
             # A completed child rolled back by its parent is neither a success nor a child rejection.
             if call.get("error"):
                 outcome = "reverted"
@@ -339,16 +337,25 @@ def _verify_abi(types, encoded):
         raise ValueError("selector coverage ABI witness drift") from error
 
 
+def _installed_dispatch(frame, item):
+    matches = [delegate for delegate in frame.get("calls", [])
+               if delegate["type"] == "DELEGATECALL" and delegate.get("to", "").lower() == item["facetAddress"]
+               and delegate.get("input") == frame["input"]]
+    require(len(matches) == 1, "Diamond selector dispatched to an unexpected facet or dispatched more than once")
+    delegate = matches[0]
+    require(bool(delegate.get("error")) == bool(frame.get("error")),
+            "selector coverage facet outcome differs from the Diamond call")
+    return delegate
+
+
 def _verify_frame(frame, diamond, selected, item):
     allowed = ("CALL", "STATICCALL") if item["mutability"] in ("view", "pure") else ("CALL",)
-    require(frame["type"] in allowed and frame["to"].lower() == diamond and frame["input"][:10].lower() == selected
-            and any(delegate["type"] == "DELEGATECALL"
-                    and delegate["to"].lower() == item["facetAddress"]
-                    and delegate["input"] == frame["input"] for delegate in frame.get("calls", [])),
-            "selector coverage call did not dispatch to the installed facet: " + selected)
+    require(frame["type"] in allowed and frame["to"].lower() == diamond and frame["input"][:10].lower() == selected,
+            "selector coverage Diamond call does not match the requested selector: " + selected)
+    return _installed_dispatch(frame, item)
 
 
-def _verify_rejection(witness, row, receipt, frame, ancestors, ref, selected, owner, diamond, cut_hash):
+def _verify_rejection(witness, row, receipt, frame, delegate, ancestors, ref, selected, owner, diamond, cut_hash):
     names = {selector(signature): (case, selector(error)) for case, signature, error in INSTALLERS}
     case, error = names[selected]
     state = witness["state"]
@@ -358,6 +365,8 @@ def _verify_rejection(witness, row, receipt, frame, ancestors, ref, selected, ow
             and frame["from"].lower() == owner and frame["type"] == "CALL"
             and frame.get("error") and frame.get("output", "").lower() == error,
             "selector coverage rejection did not reach the exact already-installed guard: " + case)
+    require(delegate.get("output", "").lower() == error,
+            "selector coverage installed facet returned different revert data: " + case)
     require(row["case"] == ref["case"] == case and row["status"] == "0x0"
             and row["transactionHash"] == receipt["transactionHash"] != cut_hash
             and row["blockHash"] == receipt["blockHash"] and row["blockNumber"] == receipt["blockNumber"]
@@ -419,11 +428,12 @@ def validate_coverage(destination, checked, original, coverage, witnesses):
         receipt, trace = _bound_transaction(sample, ref, require_block=source != "conversion")
         require(int(receipt["blockNumber"], 16) > cut_height, "selector coverage receipt predates installation")
         frame, ancestors = _frame_at(trace, ref["callPath"])
-        _verify_frame(frame, diamond, selected, rows[selected])
+        delegate = _verify_frame(frame, diamond, selected, rows[selected])
         if outcome == "reverted":
             _verify_abi(schemas[selected][0], frame["input"][10:])
             rejection = rejections[ref["case"]]
-            _verify_rejection(rejection, rejection["row"], receipt, frame, ancestors, ref, selected, owner, diamond, cut_hash)
+            _verify_rejection(rejection, rejection["row"], receipt, frame, delegate, ancestors, ref, selected, owner,
+                              diamond, cut_hash)
         else:
             require(receipt["status"] == "0x1" and not any(call.get("error") for call in [frame, *ancestors])
                     and bool(ancestors) == (outcome == "nested"),

@@ -600,7 +600,13 @@ class ProductionPreflightInputTest(unittest.TestCase):
         reject(lambda report, proof: proof["rejections"][case]["state"]["after"].update(tokens={}),
                "rollback evidence drift")
         reject(lambda report, proof: proof["observations"][write_file]["trace"]["calls"][0].update(to=self.owner),
-               "dispatch to the installed facet")
+               "unexpected facet")
+        reject(lambda report, proof: proof["observations"][write_file]["trace"]["calls"][0].update(error="reverted"),
+               "facet outcome differs")
+        reject(lambda report, proof: proof["observations"][rejected_file]["trace"]["calls"][0]["calls"][0].update(
+            output="0x" + "00" * 4), "installed facet returned different revert data")
+        reject(lambda report, proof: proof["observations"][rejected_file]["trace"]["calls"][0]["calls"][0].pop("error"),
+               "facet outcome differs")
         reject(lambda report, proof: report["selectors"][write]["evidence"]["main"]["direct"].update(callPath=[-1]),
                "invalid trace path")
         reject(lambda report, proof: proof["observations"][read_file]["row"].update(result="0x01"), "ABI witness drift")

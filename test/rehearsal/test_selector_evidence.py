@@ -30,6 +30,8 @@ class SelectorEvidenceTests(unittest.TestCase):
 
     def call(self, key, **kwargs):
         delegate = dict(to=self.facet, input=key, type="DELEGATECALL")
+        if "error" in kwargs:
+            delegate["error"] = kwargs["error"]
         return dict(to=self.diamond, input=key, type="CALL", calls=[delegate]) | kwargs
 
     def counts(self):
@@ -162,6 +164,7 @@ def qualified_fixture(root, original, simulated, anchor):
         if error:
             trace.update(error="reverted", output=error)
             diamond_call.update(error="reverted", output=error)
+            delegate[0].update(error="reverted", output=error)
         return dict(receipt=receipt, transaction=tx, trace=trace, block=block)
 
     cut = transaction(1, evidence.selector("diamondCut((address,uint8,bytes4[])[],address,bytes)"), safe=True)
