@@ -8,7 +8,9 @@ from eth_utils import keccak
 
 from execution_evidence import calls, require
 from packed_amounts import unpack_amounts
-from phase_two_pin import CONVERSION_REQUEST, CREDIT_SIGNATURES, ROOT
+from phase_two_pin import (
+    CONVERSION_REQUEST, CONVERSION_ROUTE, CREDIT_SIGNATURES, ROOT, conversion_route_bytes,
+)
 from wallet_evidence import (
     _Evidence, _address, _block, _case_anchor, _check_case_views, _check_mined, _hash, _natural,
     _number, _receipt_block, _revert,
@@ -102,7 +104,7 @@ def _fixture(market, candidate, original, size):
     return direct_pool
 
 
-def _execution(row, effect, market, operation, error):
+def _execution(row, effect, market, operation, error, *, inline=None, commitment=None):
     receipt, tx, trace = (row[key] for key in ("receipt", "transaction", "trace"))
     signature = CREDIT_SIGNATURES[operation]
     require(receipt["to"].lower() == market["core"] and tx["input"][:10] == _sig(signature)[:10]
@@ -113,6 +115,11 @@ def _execution(row, effect, market, operation, error):
         ["bytes32", "uint256", CONVERSION_REQUEST], bytes.fromhex(tx["input"][10:]))
     require("0x" + pool.hex() == market["conversionPool"], "credit called a different conversion market")
     unpack_amounts(limits, len(market["assets"]))
+    if inline is not None:
+        require(preset == bytes(32) and routes == conversion_route_bytes(inline),
+                "credit inline route or hook data differs from the fixture")
+    if commitment is not None:
+        require(preset == commitment and not routes, "credit request differs from the mined directional preset")
     actual_swaps = ["0x" + keccak(bytes.fromhex(call["input"][10:330])).hex() for _, call, _ in calls(trace)
                     if call.get("to", "").lower() == REAL_POOL_MANAGER and call.get("input", "")[:10] == _sig(SWAP)[:10]]
     require(effect["poolSwaps"] == actual_swaps, "credit swap evidence differs from mined trace")
@@ -176,6 +183,7 @@ def _setup(directory, evidence, market, original, opened, size):
     anchors = _case_anchor(branch.root, labels, branch)
     for name, checksum in branch.files.items():
         evidence.files[directory.name + "/setup/" + name] = checksum
+    commitments = {}
     for label, row in anchors.items():
         if label.startswith("credit-seed-"):
             require(_address(row["to"]) == market["zap"], "credit shares were not acquired through the real zap")
@@ -185,7 +193,23 @@ def _setup(directory, evidence, market, original, opened, size):
                 and _address(row["sender"]) == _address(original["owner"])
                 and _address(row["to"]) == (market["hook"] if label.startswith("credit-preset-") else market["core"]),
                 "credit fixture governance does not bind the deployed Safe")
+        if label.startswith("credit-preset-"):
+            require(row["calldata"][:10] == _sig("setPreset(bytes32,bool," + CONVERSION_ROUTE + "[])")[:10],
+                    "credit preset does not bind the hook setter")
+            pool, buying, routes = decode(
+                ["bytes32", "bool", CONVERSION_ROUTE + "[]"], bytes.fromhex(row["calldata"][10:]))
+            require("0x" + pool.hex() == market["conversionPool"] and buying == label.endswith("-buy"),
+                    "credit preset market or direction differs")
+            commitment = keccak(encode([CONVERSION_ROUTE + "[]"], [routes]))
+            topic = _sig("BasketConversionPresetSet(bytes32,bool,bytes32)")
+            logs = [log for log in receipt["logs"] if log["address"].lower() == market["hook"]
+                    and log["topics"][0] == topic]
+            require(len(logs) == 1 and logs[0]["topics"][1] == market["conversionPool"]
+                    and int(logs[0]["topics"][2], 16) == buying and bytes.fromhex(logs[0]["data"][2:]) == commitment,
+                    "credit preset hash differs from the mined hook event")
+            commitments[buying] = commitment
     require(_receipt_block(anchors["credit-revoke-distributor"]) == opened, "credit branch setup checkpoint drift")
+    return commitments
 
 
 def _branch(evidence, size, candidate, original, anchor):
@@ -198,7 +222,7 @@ def _branch(evidence, size, candidate, original, anchor):
             and report["core"] == market["core"] and report["openLoans"] == 0,
             "credit branch baseline, operation coverage or closing loans differ")
     opened = report["openedBlock"]
-    _setup(evidence.root / case, evidence, market, original, opened, size)
+    commitments = _setup(evidence.root / case, evidence, market, original, opened, size)
     files = sorted((evidence.root / case).glob("[0-9]*.json"))
     require(len(files) == report["receipts"], "credit receipt count differs")
     seq = 0
@@ -225,7 +249,9 @@ def _branch(evidence, size, candidate, original, anchor):
         seen.add(label)
         operation, error = failures[label] if label in failures else (successes[label], None)
         effect = effects[label]
-        used = _execution(row, effect, market, operation, error)
+        inline = market["routes"] if label in COMMON else None
+        commitment = commitments[operation != 0] if label in ("preset-borrow", "preset-extend", "preset-repay") else None
+        used = _execution(row, effect, market, operation, error, inline=inline, commitment=commitment)
         if error is None:
             signature = CREDIT_SIGNATURES[operation]
             gas[signature] = max(gas.get(signature, 0), used)

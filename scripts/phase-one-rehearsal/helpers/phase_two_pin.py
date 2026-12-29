@@ -27,7 +27,8 @@ CANDIDATE_ROLES = {
     **CONVERSION_ROLES,
     "basketCreditConversionFacet": "BasketCreditConversionFacet",
 }
-CONVERSION_REQUEST = "(uint256,uint256,bytes,bytes32,(address[],(address,address,uint24,int24,address)[],bytes[])[])"
+CONVERSION_ROUTE = "(address[],(address,address,uint24,int24,address)[],bytes[])"
+CONVERSION_REQUEST = "(uint256,uint256,bytes,bytes32," + CONVERSION_ROUTE + "[])"
 CREDIT_ARGS = "(bytes32,uint256," + CONVERSION_REQUEST + ")"
 CREDIT_SIGNATURES = tuple(name + CREDIT_ARGS for name in ("borrowToQuote", "repayWithQuote", "extendWithQuote"))
 CONVERSION_ZAP_ARGS = "(bytes32,uint256,address," + CONVERSION_REQUEST + ")"
@@ -39,6 +40,14 @@ CONVERSION_SIGNATURES = (
     "mintBasketConversion(bytes32,uint256,address,uint256[])",
     "prefundBasketConversion(bytes32,address,uint256)",
 )
+
+
+def conversion_route_bytes(routes):
+    """Convert the JSON and Cast route representation into decoded ABI tuples."""
+    return tuple(
+        (tuple(currencies), tuple(tuple(key) for key in pools), tuple(bytes.fromhex(data[2:]) for data in hooks))
+        for currencies, pools, hooks in routes
+    )
 
 
 def historical_pin():

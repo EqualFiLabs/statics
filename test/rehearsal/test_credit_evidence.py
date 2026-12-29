@@ -58,6 +58,22 @@ class CreditEvidenceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             _execution(bad, self.effect, self.market, 1, None)
 
+    def test_inline_paths_and_directional_commitment_match_the_request(self):
+        self.assertEqual(_execution(self.row, self.effect, self.market, 1, None,
+                                    inline=[([USDG], [], [])]), 200_000)
+        with self.assertRaisesRegex(ValueError, "inline route"):
+            _execution(self.row, self.effect, self.market, 1, None, inline=[([self.zap], [], [])])
+
+        commitment = bytes.fromhex("07" * 32)
+        preset_call = deepcopy(self.row)
+        preset_call["transaction"]["input"] = _sig(CREDIT_SIGNATURES[1])[:10] + encode(
+            ["bytes32", "uint256", CONVERSION_REQUEST], [self.pool, 7, (*self.request[:3], commitment, [])]).hex()
+        effect = self.effect | {"preset": True}
+        self.assertEqual(_execution(preset_call, effect, self.market, 1, None,
+                                    commitment=commitment), 200_000)
+        with self.assertRaisesRegex(ValueError, "mined directional preset"):
+            _execution(preset_call, effect, self.market, 1, None, commitment=bytes.fromhex("08" * 32))
+
     def test_reverted_payment_requires_raw_error_and_unchanged_books(self):
         error = "ConversionBound()"
         row = deepcopy(self.row)

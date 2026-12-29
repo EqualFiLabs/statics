@@ -9,7 +9,7 @@ from eth_abi import decode, encode
 from eth_utils import keccak
 from execution_evidence import block, isolated, save
 from packed_amounts import pack_amounts
-from phase_two_pin import CONVERSION_REQUEST, CREDIT_SIGNATURES
+from phase_two_pin import CONVERSION_REQUEST, CONVERSION_ROUTE, CREDIT_SIGNATURES, conversion_route_bytes
 from phase_two_runtime import Q96, ZERO, data
 
 from . import market
@@ -25,7 +25,6 @@ ALLOWANCE_ERRORS = ("ERC20InsufficientAllowance(address,uint256,uint256)", "Erro
                     "SafeERC20FailedOperation(address)")
 EXPIRED = "ConversionExpired()"
 SWAP = selector("swap(" + B + ",(bool,int256,uint160),bytes)")
-ROUTE = "(address[]," + B + "[],bytes[])"
 NULL_HASH = bytes(32)
 QUOTE_BUNDLE = 10**6
 MAX_QUOTE = 1_000 * QUOTE_BUNDLE
@@ -105,12 +104,12 @@ class CreditScenarios(WalletModel):
 
     def set_preset(self, buying, paths):
         pool = self.fixture["conversionPool"]
-        payload = data("setPreset(bytes32,bool," + ROUTE + "[])", pool, buying, paths)
+        payload = data("setPreset(bytes32,bool," + CONVERSION_ROUTE + "[])", pool, buying, paths)
         hook = self.fixture["hook"]
         self.run.safe("credit-preset-buy" if buying else "credit-preset-sell", [hook], [payload],
                       case_target=hook, case_data=payload)
         self.synchronize()
-        encoded = encode([ROUTE + "[]"], [paths])
+        encoded = encode([CONVERSION_ROUTE + "[]"], [conversion_route_bytes(paths)])
         query = selector("preset(bytes32,bool)") + encode(["bytes32", "bool"], [bytes.fromhex(pool[2:]), buying]).hex()
         assert bytes.fromhex(self.views.call(hook, query)[2:]) == encoded
         self.preset_routes[buying] = paths
@@ -140,7 +139,7 @@ class CreditScenarios(WalletModel):
         if limits is None:
             limits = [MAX_QUOTE if buying else 0] * len(self.assets)
         deadline = self.stamp if expired else (at or self.stamp + 1) + 3600
-        request = (deadline, limit, pack_amounts(limits), preset, [] if preset != NULL_HASH else routes)
+        request = (deadline, limit, pack_amounts(limits), preset, () if preset != NULL_HASH else conversion_route_bytes(routes))
         args = (bytes.fromhex(pool[2:]), value, request)
         payload = selector(CREDIT_SIGNATURES[operation]) + encode(["bytes32", "uint256", CONVERSION_REQUEST], args).hex()
         before = self.state
