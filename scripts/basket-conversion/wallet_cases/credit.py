@@ -9,7 +9,9 @@ from eth_abi import decode, encode
 from eth_utils import keccak
 from execution_evidence import block, isolated, save
 from packed_amounts import pack_amounts
-from phase_two_pin import CONVERSION_REQUEST, CONVERSION_ROUTE, CREDIT_SIGNATURES, conversion_route_bytes
+from phase_two_pin import (
+    CONVERSION_REQUEST, CONVERSION_ROUTE, CREDIT_SIGNATURES, USDG_ALLOWANCE_ERROR, conversion_route_bytes,
+)
 from phase_two_runtime import Q96, ZERO, data
 
 from . import market
@@ -21,8 +23,6 @@ EVENTS = ("LoanBorrowedToQuote", "LoanRepaidWithQuote", "LoanExtendedWithQuote")
 BOUND = "ConversionBound()"
 UNAVAILABLE = "ConversionUnavailable()"
 INACTIVE = "BasketNotActive(uint256,uint8)"
-ALLOWANCE_ERRORS = ("ERC20InsufficientAllowance(address,uint256,uint256)", "Error(string)",
-                    "SafeERC20FailedOperation(address)")
 EXPIRED = "ConversionExpired()"
 SWAP = selector("swap(" + B + ",(bool,int256,uint160),bytes)")
 NULL_HASH = bytes(32)
@@ -268,7 +268,7 @@ class CreditScenarios(WalletModel):
         self.credit("expired-repay", 1, h, i, expired=True, error=EXPIRED, swaps=[])
         self.send("clear-quote-allowance", h, self.quote,
                   cd("approve(address,uint256)", self.fixture["zap"], 0))
-        self.credit("quote-allowance", 1, h, i, error=ALLOWANCE_ERRORS, swaps=keys)
+        self.credit("quote-allowance", 1, h, i, error=USDG_ALLOWANCE_ERROR, swaps=keys)
         self.send("set-quote-allowance", h, self.quote,
                   cd("approve(address,uint256)", self.fixture["zap"], MAX_QUOTE))
         self.credit("aggregate-repay-bound", 1, h, i, limit=0, error=BOUND, swaps=keys)

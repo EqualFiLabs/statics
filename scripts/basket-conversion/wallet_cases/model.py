@@ -379,14 +379,11 @@ class WalletModel:
         trace = mined["trace"]
         if not ok or err:
             reason = trace.get("output", "")[:10]
-            acceptable = (err,) if isinstance(err, str) else err or ()
-            matched = next((expected for expected in acceptable if reason == selector(expected)), None)
-            if ok or matched is None:
+            if not (err and not ok and reason == selector(err)):
                 failure = {"kind": op, **mined, "expected": err}
                 (self.output / "failure.json").write_text(json.dumps(failure, indent=2) + "\n")
                 raise AssertionError((self.seq, op, err, reason, trace.get("output", "")[:200], ok))
             assert not r["logs"]
-            err = matched
             self.errors[op] += 1
         else:
             self.counts[op] += 1

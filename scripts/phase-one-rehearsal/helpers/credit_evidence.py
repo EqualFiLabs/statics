@@ -9,7 +9,7 @@ from eth_utils import keccak
 from execution_evidence import calls, require
 from packed_amounts import unpack_amounts
 from phase_two_pin import (
-    CONVERSION_REQUEST, CONVERSION_ROUTE, CREDIT_SIGNATURES, ROOT, conversion_route_bytes,
+    CONVERSION_REQUEST, CONVERSION_ROUTE, CREDIT_SIGNATURES, ROOT, USDG_ALLOWANCE_ERROR, conversion_route_bytes,
 )
 from wallet_evidence import (
     _Evidence, _address, _block, _case_anchor, _check_case_views, _check_mined, _hash, _natural,
@@ -34,8 +34,7 @@ FAILURES = {
     "aggregate-borrow-bound": (0, "ConversionBound()"), "route-borrow-bound": (0, "ConversionBound()"),
     "aggregate-repay-bound": (1, "ConversionBound()"), "route-extend-bound": (2, "ConversionBound()"),
     "insufficient-liquidity": (1, "ConversionBound()"), "stale-preset": (0, "InvalidConversionPreset()"),
-    "quote-allowance": (1, ("ERC20InsufficientAllowance(address,uint256,uint256)", "Error(string)",
-                            "SafeERC20FailedOperation(address)")),
+    "quote-allowance": (1, USDG_ALLOWANCE_ERROR),
     "third-party-extension": (2, "UnauthorizedBorrower(uint256,address)"),
     "expired-loan-extend": (2, "LoanExpired(uint256,uint40)"),
 }
@@ -126,12 +125,12 @@ def _execution(row, effect, market, operation, error, *, inline=None, commitment
     gas = _number(receipt["gasUsed"])
     require(0 < gas < GAS_CAP, "credit transaction exceeds gas headroom")
     if error:
-        if isinstance(error, tuple):
-            require(effect["error"] in error and any(
+        if error == USDG_ALLOWANCE_ERROR:
+            require(any(
                 call.get("to", "").lower() == USDG and call.get("from", "").lower() == market["zap"]
                 and call.get("input", "")[:10] == _sig("transferFrom(address,address,uint256)")[:10]
-                for _, call, _ in calls(trace)), "allowance rejection did not reach real USDG payment")
-            error = effect["error"]
+                and call.get("error") and call.get("output") == _sig(error)[:10]
+                for _, call, _ in calls(trace)), "allowance rejection did not originate from real USDG payment")
         require(receipt["status"] == "0x0" and row["expected"] == effect["error"] == error
                 and row["actual"] == _revert(row, receipt)[:10] == _sig(error)[:10],
                 "credit transaction missed the required revert")

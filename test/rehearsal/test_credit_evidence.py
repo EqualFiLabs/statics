@@ -10,7 +10,7 @@ from eth_abi import encode
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path[:0] = [str(SCRIPTS), str(SCRIPTS / "phase-one-rehearsal/helpers")]
 from credit_evidence import (
-    CONVERSION_REQUEST, CREDIT_SIGNATURES, GAS_CAP, SIZES, USDG, _execution, _matrix, _sig,
+    CONVERSION_REQUEST, CREDIT_SIGNATURES, FAILURES, GAS_CAP, SIZES, USDG, _execution, _matrix, _sig,
     validate_credit_summary,
 )
 from packed_amounts import pack_amounts
@@ -87,6 +87,29 @@ class CreditEvidenceTest(unittest.TestCase):
         for change in ({"bookAfter": []}, {"financialAfter": "b" * 64}, {"error": "ConversionExpired()"}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 _execution(row, effect | change, self.market, 1, error)
+
+    def test_allowance_failure_binds_usdg_revert_in_root_and_nested_transfer(self):
+        operation, error = FAILURES["quote-allowance"]
+        self.assertEqual((operation, error), (1, "InsufficientAllowance()"))
+        selector = "0x13be252b"
+        transfer = dict(to=USDG, input="0x23b872dd", error="execution reverted", output=selector,
+                        **{"from": self.zap})
+        row = deepcopy(self.row)
+        row["expected"] = error
+        row["actual"] = selector
+        row["trace"] = dict(error="execution reverted", output=selector, calls=[transfer])
+        row["receipt"].update(status="0x0", logs=[])
+        effect = self.effect | dict(error=error, bookBefore=[[["allowance"], [0]]],
+                                    bookAfter=[[["allowance"], [0]]], financialBefore="a" * 64,
+                                    financialAfter="a" * 64)
+        self.assertEqual(_execution(row, effect, self.market, operation, error), 200_000)
+        row["trace"]["calls"] = []
+        with self.assertRaisesRegex(ValueError, "real USDG payment"):
+            _execution(row, effect, self.market, operation, error)
+        row["trace"]["calls"] = [transfer | {"output": "0x08c379a0"}]
+        with self.assertRaisesRegex(ValueError, "real USDG payment"):
+            _execution(row, effect, self.market, operation, error)
+        self.assertEqual(FAILURES["insufficient-liquidity"], (1, "ConversionBound()"))
 
     def test_summary_requires_same_checkpoint_and_gas_for_every_size_and_selector(self):
         anchor = dict(number="0x2", hash="0x" + "ab" * 32)

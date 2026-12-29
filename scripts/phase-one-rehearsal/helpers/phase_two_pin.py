@@ -8,6 +8,7 @@ from rehearsal_rpc import upstream_url
 
 ROOT = Path(__file__).resolve().parents[3]
 CHAIN_ID = 4663
+USDG_ALLOWANCE_ERROR = "InsufficientAllowance()"
 BLOCK_ENV = "STATICS_REHEARSAL_FORK_BLOCK"
 HASH_ENV = "STATICS_REHEARSAL_FORK_HASH"
 FACET_COUNT = 52
