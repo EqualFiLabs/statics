@@ -19,7 +19,7 @@ def healthy_books():
     required, origination_fee = z.Ints("required_backing origination_fee")
     opening = backing + reward + fee + other
     held = opening + surplus
-    good = z.And(backing >= 0, sibling > 0, principal > 0, reward >= 0,
+    good = z.And(backing >= 0, sibling > 0, principal >= 0, reward >= 0,
                  fee >= 0, other >= 0, surplus >= 0)
     funded = z.And(reward == 5, fee == 3, other == 29, surplus == 7,
                    sibling == 17, principal == 11)
@@ -68,7 +68,7 @@ def healthy_books():
     direct_fee_book = fee + direct_receipt
     obligation(
         "quoteCreditExtendBooks",
-        z.And(good, backing + sibling + principal == required, extension > 0, direct_receipt == extension),
+        z.And(good, backing + sibling + principal == required, extension >= 0, direct_receipt == extension),
         z.And(quote_fee_book == direct_fee_book, backing + sibling + principal == required,
               held + extension - (backing + reward + quote_fee_book + other) == surplus,
               quote_fee_book - fee == extension),
@@ -77,14 +77,38 @@ def healthy_books():
 
     # For an impaired constituent no receipt, transfer or reservation change
     # occurs. Closing removes only the selected loan's recorded principal.
-    outstanding = z.Int("impaired_outstanding")
+    outstanding, quote_cost, route_cost, prefix = z.Ints("impaired_outstanding quote_cost route_cost prefix")
+    impaired = z.Bool("impaired")
+    required_receipt = z.If(impaired, 0, principal)
+    cost = z.If(required_receipt == 0, 0, route_cost)
+    after = backing + actual
     obligation(
         "quoteCreditRepayImpairedWriteOff",
-        z.And(good, outstanding == principal + sibling, actual == 0),
-        z.And(outstanding - principal == sibling, backing + actual == backing,
-              held + actual - (opening + actual) == surplus),
-        z.And(funded, backing == 46),
+        z.And(good, outstanding == principal + sibling, actual == required_receipt,
+              quote_cost == prefix + cost, route_cost > 0, prefix > 0, impaired),
+        z.And(outstanding - principal == sibling, after == backing, quote_cost == prefix,
+              held + actual == held, after + reward + fee + other == opening),
+        z.And(funded, backing == 46, route_cost == 13, prefix == 21),
     )
+
+    # For zero principal or a zero extension rate the relevant payment has
+    # a zero ceiling, no delivery and no debit even with a positive prefix.
+    numerator, extension_rate = z.Ints("extension_numerator extension_rate")
+    is_extension = z.Bool("extension_operation")
+    required_fee = (numerator + 9_999) / 10_000
+    zero_payment = z.If(is_extension, required_fee, principal)
+    zero_cost = z.If(zero_payment == 0, 0, route_cost)
+    for operation, guard in (
+        ("Repay", z.And(z.Not(is_extension), principal == 0)),
+        ("Extend", z.And(is_extension, extension_rate == 0, numerator == principal * extension_rate)),
+    ):
+        obligation(
+            f"quoteCreditZero{operation}Payment",
+            z.And(good, guard, route_cost > 0, prefix > 0, actual == zero_payment),
+            z.And(actual == 0, prefix + zero_cost == prefix, held + actual == held),
+            z.And(sibling == 17, backing == 46, route_cost == 13, prefix == 21,
+                  principal == (11 if operation == "Extend" else 0)),
+        )
 
 
 def loan_frames():
@@ -99,12 +123,16 @@ def loan_frames():
                     payer_quote >= paid, borrower_quote >= 0, quote > 0, paid > 0)
     example = z.And(shares == 80, selected == 23, sibling == 11, payer_lock == 3, pending == 7,
                     payer_quote == 89, borrower_quote == 37, quote == 13, paid == 15)
+    new_collateral, requested, received = z.Ints("new_collateral requested_shares received_quote")
+    post_shares = shares - fee
+    post_lock = locked + new_collateral
     obligation(
         "quoteCreditBorrowerReceivesAndLocks",
-        z.And(funding, fee > 0, selected + fee <= spendable),
-        z.And(shares - fee - (locked + selected) == spendable - selected - fee,
-              borrower_quote + quote > borrower_quote, locked + selected > locked),
-        z.And(example, fee == 4),
+        z.And(funding, fee > 0, requested > fee, new_collateral == requested - fee,
+              requested <= spendable, received == borrower_quote + quote),
+        z.And(post_shares >= post_lock, post_shares - post_lock == spendable - requested,
+              post_lock - locked == new_collateral, received - borrower_quote == quote),
+        z.And(example, fee == 4, requested == 17),
     )
     # Model a distinct payer. The selected borrower's spendability increases by
     # exactly this loan's lock and no existing recipient or payer lock moves.
@@ -142,18 +170,28 @@ def conversion_folds():
         z.And(aggregate - prefix == amount, aggregate >= prefix),
         z.And(witness, amount > 0, routed != amount),
     )
+    prefix_limits = z.Int("prefix_leg_limits")
+    obligation(
+        "quoteCreditBoundFoldBase",
+        z.And(fold, index == 0, prefix == 0, prefix_limits == 0),
+        z.And(aggregate <= prefix_limits + route_limit, aggregate >= prefix_limits + route_limit)
+        == (transfer == route_limit),
+        z.And(count == 1, identity, amount == 7, route_limit == 7),
+    )
     obligation(
         "quoteCreditBuyBound",
-        z.And(fold, transfer <= route_limit, aggregate <= request_limit),
-        z.And(prefix <= request_limit, aggregate - prefix <= route_limit,
-              aggregate - transfer == prefix, aggregate >= transfer),
-        z.And(witness, z.Not(identity), request_limit == 22, route_limit == 9),
+        z.And(fold, prefix_limits >= prefix, transfer <= route_limit, aggregate <= request_limit),
+        z.And(aggregate <= prefix_limits + route_limit, prefix <= request_limit,
+              aggregate - prefix <= route_limit, aggregate >= transfer),
+        z.And(witness, z.Not(identity), request_limit == 22, route_limit == 9, prefix_limits == 14),
     )
     obligation(
         "quoteCreditSellBound",
-        z.And(fold, transfer >= route_limit, aggregate >= request_limit),
-        z.And(aggregate >= route_limit, aggregate - prefix >= route_limit, aggregate >= transfer),
-        z.And(witness, identity, request_limit == 20, route_limit == 7),
+        z.And(fold, prefix >= prefix_limits, prefix_limits >= 0,
+              transfer >= route_limit, aggregate >= request_limit),
+        z.And(aggregate >= prefix_limits + route_limit, aggregate - prefix >= route_limit,
+              aggregate >= transfer, aggregate >= route_limit),
+        z.And(witness, identity, request_limit == 20, route_limit == 7, prefix_limits == 12),
     )
 
     # Constituent delivery and zap inventory frame. Required physical transfers
