@@ -116,14 +116,13 @@ class WalletModel:
         self.wallets = [self.holder, self.buyer] + ["0x" + format(61696 + i, "040x") for i in range(4)]
         self.assets = [t.lower() for t in self.fixture["assets"]]
         self.reward_assets = self.assets + [self.share]
-        assert (
-            len(set(self.reward_assets)) == 17
-            and self.quote not in self.reward_assets
-            and (self.fixture["basketId"] == 0)
-        )
-        self.pool_key = decode(ET, bytes.fromhex(self.fixture["hookData"][10:]))[1][1][0]
-        self.pool_id = keccak(encode([B], [self.pool_key]))
-        assert "0x" + self.pool_id.hex() == self.fixture["gaugePool"]
+        assert 1 <= len(self.assets) <= 16
+        assert len(set(self.reward_assets)) == len(self.assets) + 1 and self.fixture["basketId"] == 0
+        if "hookData" in self.fixture:
+            assert len(self.reward_assets) == 17 and self.quote not in self.reward_assets
+            self.pool_key = decode(ET, bytes.fromhex(self.fixture["hookData"][10:]))[1][1][0]
+            self.pool_id = keccak(encode([B], [self.pool_key]))
+            assert "0x" + self.pool_id.hex() == self.fixture["gaugePool"]
         self.market_router = self.fixture["marketRouter"].lower()
         self.views = ViewRecorder(self.output, self.core, lambda method, params: self.rpc(method, *params))
         self.initialize()
@@ -172,6 +171,7 @@ class WalletModel:
 
     def initialize(self):
         self.loans = {}
+        self.written_off = Counter()
         self.counts = Counter()
         self.errors = Counter()
         self.peaks = Counter()
@@ -273,6 +273,12 @@ class WalletModel:
                 )
                 assert i not in self.loans
                 self.loans[i] = [owner, lock, fee, debt, penalty, end]
+            if t[0] == topic("LoanImpairedPrincipalWrittenOff(uint256,uint256,address,uint256)"):
+                asset = addr(t[3])
+                assert int(t[2], 16) == self.fixture["basketId"]
+                principal = self.loans[int(t[1], 16)][3]
+                assert x == (self.fixture["bundleAmounts"][self.assets.index(asset)] * principal // U,)
+                self.written_off[asset] += x[0]
             if t[0] == topic("LoanExtended(uint256,uint40)"):
                 i = int(t[1], 16)
                 self.loans[i][-1] += 30 * DAY
@@ -309,8 +315,9 @@ class WalletModel:
         for i, (u, lock, fee, debt, penalty, end) in self.loans.items():
             entry = s["loan", i]
             assert entry[1:8] == (int(u, 16), 0, lock, fee, debt, penalty, end)
-            assert entry[11:27] == tuple(int(a, 16) for a in self.assets)
-            assert entry[28:] == tuple(b * debt // U for b in self.fixture["bundleAmounts"])
+            assert entry[10] == len(self.assets)
+            assert entry[11:11 + len(self.assets)] == tuple(int(a, 16) for a in self.assets)
+            assert entry[12 + len(self.assets):] == tuple(b * debt // U for b in self.fixture["bundleAmounts"])
         for a, b in zip(self.assets, self.fixture["bundleAmounts"]):
             assert s["principal", a] == sum(b * entry[3] // U for entry in self.loans.values()), (
                 "debt",
@@ -318,7 +325,7 @@ class WalletModel:
                 s["principal", a],
                 self.loans,
             )
-            assert s["custody", a] == s["vault", a] == (supply * b + U - 1) // U - s["principal", a], (
+            assert s["custody", a] == s["vault", a] == (supply * b + U - 1) // U - s["principal", a] - self.written_off[a], (
                 "backing",
                 a,
                 s["vault", a],
@@ -372,11 +379,14 @@ class WalletModel:
         trace = mined["trace"]
         if not ok or err:
             reason = trace.get("output", "")[:10]
-            if not (err and not ok and reason == selector(err)):
+            acceptable = (err,) if isinstance(err, str) else err or ()
+            matched = next((expected for expected in acceptable if reason == selector(expected)), None)
+            if ok or matched is None:
                 failure = {"kind": op, **mined, "expected": err}
                 (self.output / "failure.json").write_text(json.dumps(failure, indent=2) + "\n")
                 raise AssertionError((self.seq, op, err, reason, trace.get("output", "")[:200], ok))
             assert not r["logs"]
+            err = matched
             self.errors[op] += 1
         else:
             self.counts[op] += 1
@@ -392,8 +402,8 @@ class WalletModel:
         if ok and op == "fund":
             assert ev == Counter({amount[0]: amount[1]})
         if ok and op in ("mint", "redeem", "buy", "sell"):
-            for a in self.assets:
-                fee = 10**12
+            for a, bundle in zip(self.assets, self.fixture["bundleAmounts"]):
+                fee = (bundle * 10**15 + U - 1) // U
                 if op in ("sell", "redeem"):
                     fee = min(fee, prev["vault", a] - self.state["vault", a])
                 expected = fee * 3 // 4 if self.weight() else 0
@@ -417,6 +427,8 @@ class WalletModel:
             "openLoans": len(self.loans),
         }
         (self.output / f"{self.seq:05}.json").write_text(json.dumps(item, separators=(",", ":")))
+        self.last_receipt = r
+        self.last_item = item
         return trace
 
     def zap(self, u, buy, size, at=None):

@@ -14,7 +14,7 @@ import configuration_lifecycle
 import native_lifecycle
 import permissioned_lifecycle
 import position_lifecycle
-from phase_two_pin import CONVERSION_ZAP_ARGS, FACET_COUNT, SELECTOR_COUNT
+from phase_two_pin import CONVERSION_ZAP_ARGS, CREDIT_SIGNATURES, FACET_COUNT, SELECTOR_COUNT
 
 PREPARE = "prepareBasketToken(" + BASKET + "," + LAUNCH + ",uint256[],uint256,uint256)"
 STAGED = "createBasketStaged(" + BASKET + "," + LAUNCH + ",uint256[],uint256,bytes32,uint256)"
@@ -200,6 +200,8 @@ class PhaseTwo(Rehearsal):
                     safeNonce=self.scalar(self.owner, "nonce()(uint256)"),
                     conversionFacet=self.scalar(self.diamond, "facetAddress(bytes4)(address)",
                                                 selector("basketConversionConfiguration()")),
+                    creditFacets=[self.scalar(self.diamond, "facetAddress(bytes4)(address)", selector(signature))
+                                  for signature in CREDIT_SIGNATURES],
                     pools=legacy_pools, hooks=hooks)
 
     def upgrade(self):
@@ -217,7 +219,8 @@ class PhaseTwo(Rehearsal):
         require(len(expected_routes) == sum(len(selectors) for _, _, selectors in cut) == SELECTOR_COUNT,
                 "combined cut selectors are incomplete or duplicated")
         old_hooks = self.upgrade_hook_state()
-        require(old_hooks["conversionFacet"] == ZERO and int(old_hooks["phaseWord"], 16) & 0xff == 1,
+        require(old_hooks["conversionFacet"] == ZERO and old_hooks["creditFacets"] == [ZERO] * len(CREDIT_SIGNATURES)
+                and int(old_hooks["phaseWord"], 16) & 0xff == 1,
                 "fork is already past Phase 1")
         self.observe_upgrade_rollback = True
         forged = data("unlockCallback(bytes)", "0x")
@@ -278,6 +281,10 @@ class PhaseTwo(Rehearsal):
                 "combined cut conversion configuration drift")
         require(self.scalar(self.diamond, "facetAddress(bytes4)(address)", selector("basketConversionConfiguration()")).lower()
                 == self.candidate["conversionFacet"].lower(), "conversion selector routed to another deployment")
+        for signature in CREDIT_SIGNATURES:
+            require(self.scalar(self.diamond, "facetAddress(bytes4)(address)", selector(signature)).lower()
+                    == self.candidate["basketCreditConversionFacet"].lower(),
+                    "credit conversion selector routed to another deployment")
         for role in roles:
             adapter = self.candidate[role]
             require(self.scalar(adapter, "poolManager()(address)").lower() == self.pool_manager.lower()
@@ -1239,8 +1246,12 @@ if __name__ == "__main__":
     lifecycle_start = retained_lifecycle(run)
     sys.path.insert(0, str(run.repo / "scripts/basket-conversion"))
     from wallet_cases.suite import run_cases
+    from wallet_cases.credit import run_cases as run_credit_cases
+    from credit_evidence import check_credit_cases
     from wallet_evidence import check_wallet_cases
     from release import run_matrix
+    run_credit_cases(run, run.root / "credit-cases")
+    run.credit_evidence = check_credit_cases(run.root, run.candidate, run.fixture, lifecycle_start)
     run_matrix(run, Path(os.environ["STATICS_REHEARSAL_RELEASE_DIR"]))
     run_cases(run, run.root / "wallet-cases")
     run.wallet_evidence = check_wallet_cases(run.root, run.candidate, run.fixture)

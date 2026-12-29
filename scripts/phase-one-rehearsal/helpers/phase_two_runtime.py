@@ -522,5 +522,5 @@ class Rehearsal:
             phase=2, facetCount=FACET_COUNT, selectorCount=SELECTOR_COUNT, mandatoryCases=len(self.required),
             candidateFile="candidate.json", candidateRuntimeChecks="candidate-runtime-checks.json",
             selectorInventory="phase-two-selector-inventory.json", gasEvidence="gas-evidence.jsonl",
-            laterMorpho="later-morpho/summary.json", walletCases=self.wallet_evidence,
+            laterMorpho="later-morpho/summary.json", walletCases=self.wallet_evidence, creditCases=self.credit_evidence,
             status="pass"))

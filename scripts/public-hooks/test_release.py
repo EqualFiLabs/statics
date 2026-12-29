@@ -102,9 +102,11 @@ class PreDeploymentGateTest(unittest.TestCase):
         diamond, weth, pool = "0x" + "aB" * 20, "0x" + "03" * 20, "0x" + "04" * 32
         cut_selector = selector("diamondCut((address,uint8,bytes4[])[],address,bytes)")
         candidate = dict(diamond=diamond, weth=weth, generalHook="0x" + "05" * 20, generalHookV2="0x" + "06" * 20,
-                         basketHook="0x" + "07" * 20, conversionFacet="0x" + "08" * 20)
+                         basketHook="0x" + "07" * 20, conversionFacet="0x" + "08" * 20,
+                         basketCreditConversionFacet="0x" + "09" * 20)
         fixture = {"legacyPools": [{"poolId": pool}]}
         before = dict(phaseWord="0x01", safeNonce=5, conversionFacet=ZERO, poolCreationFee=10,
+                      creditFacets=[ZERO] * 3,
                       pools={pool: [pool, [ZERO, weth]]}, hooks={
                           role: dict(address=candidate[role], rates=[0, 0], basketAllocation=[0, 0, 0, 0],
                                      generalAllocation=[] if role == "basketHook" else [0, 0, 0],
@@ -112,7 +114,8 @@ class PreDeploymentGateTest(unittest.TestCase):
                                      books={currency: dict(pending=0, liability=0, claims=0) for currency in (ZERO, weth)})
                           for role in ("generalHook", "generalHookV2", "basketHook")})
         after = dict(deepcopy(before), phaseWord="0x02", safeNonce=6, poolCreationFee=0,
-                     conversionFacet=candidate["conversionFacet"])
+                     conversionFacet=candidate["conversionFacet"],
+                     creditFacets=[candidate["basketCreditConversionFacet"]] * 3)
         cases = {"upgrade-cut": dict(to=diamond.lower(), selector=cut_selector, status="0x1", transactionHash="0x10"),
                  "upgrade-late-rollback": dict(status="0x0", requiredState=["upgradeHooks"], stateFile="state.json",
                                                requiredCalls=[dict(to=diamond, selector=cut_selector)])}

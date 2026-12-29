@@ -188,6 +188,16 @@ def report(destination, rehearsal, conversion, original):
             item = read_inside(root, ref)
             obs.transaction(item["receipt"], item["trace"], "wallet", ref)
         obs.views(directory, "wallet", f"wallet-cases/{case}/")
+    for case, summary in rehearsal["creditCases"]["cases"].items():
+        directory = root / "credit-cases" / case
+        obs.recorded(directory / "setup", "wallet-setup", f"credit-cases/{case}/setup/")
+        files = sorted(directory.glob("[0-9]*.json"))
+        require(len(files) == summary["receipts"], "missing credit receipt evidence")
+        for path in files:
+            ref = str(path.relative_to(root))
+            item = read_inside(root, ref)
+            obs.transaction(item["receipt"], item["trace"], "wallet", ref)
+        obs.views(directory, "wallet", f"credit-cases/{case}/")
     for group, counts in (("execution", conversion), ("deep-routes", conversion["deepRoutes"]),
                           ("wallet-roundtrips", conversion["walletRoundTrips"])):
         folder = "conversion/" + group

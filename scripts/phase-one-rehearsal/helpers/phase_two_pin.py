@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[3]
 CHAIN_ID = 4663
 BLOCK_ENV = "STATICS_REHEARSAL_FORK_BLOCK"
 HASH_ENV = "STATICS_REHEARSAL_FORK_HASH"
-FACET_COUNT = 51
-SELECTOR_COUNT = 359
+FACET_COUNT = 52
+SELECTOR_COUNT = 362
 CONVERSION_ROLES = {
     "conversionHook": "StaticsBasketConversionHook",
     "conversionZap": "StaticsBasketConversionZap",
@@ -25,8 +25,11 @@ CANDIDATE_ROLES = {
     "manager": "StaticsLiquidityManager",
     "initializer": "StaticsPublicHookReleaseInit",
     **CONVERSION_ROLES,
+    "basketCreditConversionFacet": "BasketCreditConversionFacet",
 }
 CONVERSION_REQUEST = "(uint256,uint256,bytes,bytes32,(address[],(address,address,uint24,int24,address)[],bytes[])[])"
+CREDIT_ARGS = "(bytes32,uint256," + CONVERSION_REQUEST + ")"
+CREDIT_SIGNATURES = tuple(name + CREDIT_ARGS for name in ("borrowToQuote", "repayWithQuote", "extendWithQuote"))
 CONVERSION_ZAP_ARGS = "(bytes32,uint256,address," + CONVERSION_REQUEST + ")"
 CONVERSION_SIGNATURES = (
     "basketConversionConfiguration()",
