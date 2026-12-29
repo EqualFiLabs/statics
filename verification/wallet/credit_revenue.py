@@ -26,13 +26,14 @@ obligation(
 # The same bound covers the uint16 custom amount and the uint64 default amount.
 # EVM low-word multiplication and mulmod by MAX agree on the exact product.
 MAX_WORD = 2**256 - 1
-MAX_NARROW_PRODUCT = (2**64 - 1) * BPS
+MAX_NARROW_GROSS = 2**64 - 1
+MAX_NARROW_PRODUCT = MAX_NARROW_GROSS * BPS
 obligation(
     "creditRevenueLowWordProductBound",
-    z.And(amount >= 0, amount < 2**64, holder_rate >= 0, holder_rate <= BPS),
+    z.And(amount >= 0, amount <= MAX_NARROW_GROSS, holder_rate >= 0, holder_rate <= BPS),
     z.And(amount * holder_rate >= 0, amount * holder_rate <= MAX_NARROW_PRODUCT,
           amount * holder_rate < MAX_WORD),
-    z.And(amount == 2**64 - 1, holder_rate == BPS),
+    z.And(amount == MAX_NARROW_GROSS, holder_rate == BPS),
 )
 bounded_product = z.Int("bounded_product")
 obligation(
