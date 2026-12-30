@@ -12,7 +12,7 @@ USDG_ALLOWANCE_ERROR = "InsufficientAllowance()"
 BLOCK_ENV = "STATICS_REHEARSAL_FORK_BLOCK"
 HASH_ENV = "STATICS_REHEARSAL_FORK_HASH"
 FACET_COUNT = 52
-SELECTOR_COUNT = 364
+SELECTOR_COUNT = 365
 MINT_REDEEM_CONVERSION_ROLES = {
     "conversionHook": "StaticsBasketConversionHook",
     "conversionZap": "StaticsBasketConversionZap",
@@ -47,6 +47,9 @@ CONVERSION_SIGNATURES = (
     "mintBasketConversion(bytes32,uint256,address,uint256[])",
     "prefundBasketConversion(bytes32,address,uint256)",
 )
+
+CONVERSION_EXECUTION_STATE = "basketExecutionState(uint256)"
+CONVERSION_FACET_SIGNATURES = (*CONVERSION_SIGNATURES, CONVERSION_EXECUTION_STATE)
 
 
 def conversion_route_bytes(routes):

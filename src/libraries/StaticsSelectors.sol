@@ -22,7 +22,7 @@ import {IStaticsBasketStaging} from "../interfaces/IStaticsBasketStaging.sol";
 import {IStaticsBasketPreparation} from "../interfaces/IStaticsBasketPreparation.sol";
 import {IStaticsBasketSettlement} from "../interfaces/IStaticsBasketSettlement.sol";
 import {IStaticsBasketMarkets} from "../interfaces/IStaticsBasketMarkets.sol";
-import {IStaticsBasketConversion} from "../interfaces/IStaticsBasketConversion.sol";
+import {IStaticsBasketConversion, IStaticsBasketExecutionState} from "../interfaces/IStaticsBasketConversion.sol";
 import {IStaticsBasketCreditConversion} from "../interfaces/IStaticsBasketCreditConversion.sol";
 import {IStaticsBasketArbitrage} from "../interfaces/IStaticsBasketArbitrage.sol";
 import {IStaticsBasketAdmin} from "../interfaces/IStaticsBasketAdmin.sol";
@@ -68,13 +68,14 @@ import {IStaticsHookAdministration} from "../interfaces/IStaticsHookAdministrati
 
 library StaticsSelectors {
     function basketConversion() internal pure returns (bytes4[] memory selectors) {
-        selectors = new bytes4[](6);
+        selectors = new bytes4[](7);
         selectors[0] = IStaticsBasketConversion.basketConversionConfiguration.selector;
         selectors[1] = IStaticsBasketConversion.basketConversionMarket.selector;
         selectors[2] = IStaticsBasketConversion.createBasketConversionMarket.selector;
         selectors[3] = IStaticsBasketConversion.decommissionBasketConversionMarket.selector;
         selectors[4] = IStaticsBasketConversion.mintBasketConversion.selector;
         selectors[5] = IStaticsBasketConversion.prefundBasketConversion.selector;
+        selectors[6] = IStaticsBasketExecutionState.basketExecutionState.selector;
     }
 
     function basketCreditConversion() internal pure returns (bytes4[] memory selectors) {

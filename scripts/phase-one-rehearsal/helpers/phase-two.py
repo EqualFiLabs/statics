@@ -1268,6 +1268,7 @@ class PhaseTwo(Rehearsal):
                  registered_key[4].lower()) == (*[asset.lower() for asset in currencies], 0, 1, conversion_key[4].lower())
                 and int(registered[1]) == int(basket_id) and registered[2].lower() == token.lower()
                 and registered[3].lower() == self.weth.lower() and registered[4], "conversion market binding drift")
+        coverage_baskets.validate_execution_state(self, self.diamond, int(basket_id), assets)
         require(int(self.scalar(self.state_view, "getLiquidity(bytes32)(uint128)", market)) == 0
                 and not self.scalar(self.diamond, "isBasketDistributor(uint256,address)(bool)", basket_id, zap),
                 "conversion market requires an empty pool and initially unapproved zap")

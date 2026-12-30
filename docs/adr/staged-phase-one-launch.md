@@ -120,8 +120,8 @@ use the timelock.
 
 ## Phase 2: baskets, conversion, credit, flash composition, and Genesis integration
 
-The production release installs 364 selectors across 52 facets, including
-six basket conversion selectors, three quote-asset credit selectors, and two
+The production release installs 365 selectors across 52 facets, including
+seven basket conversion selectors, three quote-asset credit selectors, and two
 selectors for the basket credit fee allocation.
 The basket foundation and both conversion facets enter the Diamond through one
 governed cut. The cut enables the following operations.

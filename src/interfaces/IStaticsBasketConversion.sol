@@ -9,6 +9,7 @@ pragma solidity 0.8.33;
 
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {IStaticsBasket} from "./IStaticsBasket.sol";
 
 interface IStaticsBasketConversion {
     struct Configuration {
@@ -38,6 +39,14 @@ interface IStaticsBasketConversion {
     function decommissionBasketConversionMarket(PoolId poolId) external;
     function mintBasketConversion(PoolId poolId, uint256 shares, address receiver, uint256[] calldata expected) external;
     function prefundBasketConversion(PoolId poolId, address payer, uint256 amount) external;
+}
+
+interface IStaticsBasketExecutionState {
+    /// @notice Basket lifecycle status and constituent addresses in their configured order.
+    function basketExecutionState(uint256 basketId)
+        external
+        view
+        returns (IStaticsBasket.BasketStatus status, address[] memory assets);
 }
 
 interface IStaticsBasketConversionDelivery {

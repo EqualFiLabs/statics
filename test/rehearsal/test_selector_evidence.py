@@ -147,6 +147,10 @@ def qualified_fixture(root, original, simulated, anchor):
     cut_height = simulated["forkBlock"] + 1
     installers = {evidence.selector(signature): (case, signature, evidence.selector(error))
                   for case, signature, error in evidence.INSTALLERS}
+    from eth_abi import encode
+    from phase_two_pin import CONVERSION_EXECUTION_STATE
+
+    execution_state = evidence.selector(CONVERSION_EXECUTION_STATE)
     by_artifact = {}
     read_slots = 183
     for index, (label, facet) in enumerate(simulated["contracts"].items(), 1):
@@ -154,18 +158,23 @@ def qualified_fixture(root, original, simulated, anchor):
             continue
         facet["address"] = f"0x{index + 1_000:040x}"
         for selected in facet["selectors"]:
-            signature = installers.get(selected, (None, f"example{selected[2:]}()", None))[1]
-            mutability = "view" if selected not in installers and read_slots else "nonpayable"
-            read_slots -= mutability == "view"
+            if selected == execution_state:
+                signature, mutability = CONVERSION_EXECUTION_STATE, "view"
+            else:
+                signature = installers.get(selected, (None, f"example{selected[2:]}()", None))[1]
+                mutability = "view" if selected not in installers and read_slots else "nonpayable"
+                read_slots -= mutability == "view"
             by_artifact.setdefault(facet["artifact"], []).append((selected, signature, mutability))
     artifacts = {}
     for name, members in by_artifact.items():
         functions = []
-        for _, signature, mutability in members:
+        for selected, signature, mutability in members:
             function, args = signature.removesuffix(")").split("(")
+            outputs = [dict(type="uint256")] if mutability == "view" else []
+            if selected == execution_state:
+                outputs = [dict(type="uint8"), dict(type="address[]")]
             functions.append(dict(type="function", name=function, stateMutability=mutability,
-                                  inputs=[dict(type=kind) for kind in args.split(",") if kind],
-                                  outputs=[dict(type="uint256")] if mutability == "view" else []))
+                                  inputs=[dict(type=kind) for kind in args.split(",") if kind], outputs=outputs))
         artifact = dict(methodIdentifiers={signature: selected[2:] for selected, signature, _ in members},
                         abi=functions)
         path = root / "contracts" / name / "artifact.json"
@@ -208,8 +217,12 @@ def qualified_fixture(root, original, simulated, anchor):
             block = {"hash": anchor["hash"], "number": anchor["number"]}
             reference = dict(file="observed-views.jsonl", line=index, blockHash=block["hash"])
             observations["read"] = reference
-            row = dict(request=dict(to=diamond, data=selected), to=diamond, selector=selected,
-                       result="0x" + "00" * 31 + "01", status="0x1", blockNumber=block["number"], blockHash=block["hash"])
+            calldata, result = selected, "0x" + "00" * 31 + "01"
+            if selected == execution_state:
+                calldata += encode(["uint256"], [7]).hex()
+                result = "0x" + encode(["uint8", "address[]"], [0, ["0x" + "66" * 20]]).hex()
+            row = dict(request=dict(to=diamond, data=calldata), to=diamond, selector=selected,
+                       result=result, status="0x1", blockNumber=block["number"], blockHash=block["hash"])
             sample = dict(row=row, block=block)
         else:
             case, signature, error = installers.get(selected, (None, None, None))

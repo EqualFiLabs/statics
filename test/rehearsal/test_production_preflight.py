@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from test_selector_evidence import qualified_fixture
 from selector_evidence import INSTALLERS
+from phase_two_pin import CONVERSION_EXECUTION_STATE
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/phase-two-rehearsal/production-preflight.py"
@@ -479,16 +480,16 @@ class ProductionPreflightInputTest(unittest.TestCase):
         validate.start()
         self.addCleanup(validate.stop)
         original = json.loads((p.ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
-        conversion = {p.selector(signature): "BasketConversionFacet" for signature in p.CONVERSION_SIGNATURES}
+        conversion = {p.selector(signature): "BasketConversionFacet" for signature in p.CONVERSION_FACET_SIGNATURES}
         credit = {p.selector(signature): "BasketCreditConversionFacet" for signature in p.CREDIT_SIGNATURES}
         lending = {p.selector(signature): "LendingFacet" for signature in (p.CREDIT_FEE_VIEW, p.CREDIT_FEE_SETTER)}
         selectors = {selected: "Facet" for facet in original["facets"] for selected in facet["selectors"]
                      if selected not in (conversion | credit | lending)}
         selectors.update({p.selector(signature): "Facet" for _, signature, _ in INSTALLERS})
         selectors.update({f"0x{index:08x}": "Facet" for index in range(353 - len(selectors))})
-        self.assertEqual(len(selectors | conversion | credit | lending), 364)
+        self.assertEqual(len(selectors | conversion | credit | lending), 365)
         block, block_hash = 150_000_000, "0x" + "c" * 64
-        simulated = dict(facetCount=52, selectorCount=364, sourceCommit="candidate", forkBlock=block,
+        simulated = dict(facetCount=52, selectorCount=365, sourceCommit="candidate", forkBlock=block,
                          forkBlockHash=block_hash, contracts={
                              **{f"facet-{index}": {"artifact": "Facet", "selectors": []} for index in range(49)},
                              "facet-LendingFacet": {"artifact": "LendingFacet", "selectors": list(lending)},
@@ -604,8 +605,8 @@ class ProductionPreflightInputTest(unittest.TestCase):
         write = sorted(writes)[0]
         write_ref = coverage["selectors"][write]["evidence"]["main"]["direct"]
         write_file = _witness_key("main", write_ref)
-        read = next(item["evidence"]["main"]["read"] for item in coverage["selectors"].values()
-                    if item["mutability"] == "view")
+        execution_state = p.selector(CONVERSION_EXECUTION_STATE)
+        read = coverage["selectors"][execution_state]["evidence"]["main"]["read"]
         read_file = _witness_key("main", read)
 
         reject(lambda report, proof: proof["rejections"].pop(case), "witness set")
@@ -633,6 +634,7 @@ class ProductionPreflightInputTest(unittest.TestCase):
                "facet outcome differs")
         reject(lambda report, proof: report["selectors"][write]["evidence"]["main"]["direct"].update(callPath=[-1]),
                "invalid trace path")
+        reject(lambda report, proof: proof["observations"].pop(read_file), "witness set")
         reject(lambda report, proof: proof["observations"][read_file]["row"].update(result="0x01"), "ABI witness drift")
         reject(lambda report, proof: report["selectors"][write].update(mutability="view"), "frozen ABI")
         reject(lambda report, proof: report["selectors"].pop(write), "inventory drift")

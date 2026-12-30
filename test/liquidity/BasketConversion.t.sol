@@ -9,6 +9,9 @@ import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
 import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
+import {IStaticsBasketExecutionState} from "../../src/interfaces/IStaticsBasketConversion.sol";
+import {IStaticsBasketSettlement} from "../../src/interfaces/IStaticsBasketSettlement.sol";
 import {IStaticsBasketRewardLedger} from "../../src/interfaces/IStaticsBasketRewardLedger.sol";
 import {IStaticsBasketToken} from "../../src/interfaces/IStaticsBasketToken.sol";
 import {IStaticsBasketMarkets} from "../../src/interfaces/IStaticsBasketMarkets.sol";
@@ -25,6 +28,31 @@ contract BasketConversionTest is BasketConversionTestBase {
 
     function testRealHookBuyPrefundedSellAndBacking() public {
         this.exerciseRealHookBuyPrefundedSellAndBacking();
+    }
+
+    function testZapBuyUsesExecutionStateAndValidatesSharedQuoteOnce() public {
+        Fixture memory f = _fixture(true);
+        address core = address(diamond);
+        vm.mockCallRevert(core, IStaticsBasket.basket.selector, "full basket read");
+        vm.expectCall(core, abi.encodeCall(IStaticsBasketExecutionState.basketExecutionState, (f.basketId)), 2);
+        vm.expectCall(core, abi.encodeCall(IStaticsBasketSettlement.isBasketToken, (quoteToken)), 1);
+        vm.prank(alice);
+        assertGt(conversionZap.buy(f.poolId, 5 ether, alice, _request(f, true, false)), 0);
+        vm.clearMockedCalls();
+        _assertBacking(f);
+    }
+
+    function testSingleDirectRouteStillValidatesQuoteCurrency() public {
+        address[] memory assets = new address[](1);
+        assets[0] = quoteToken;
+        Fixture memory f = _fixtureAssets(assets, quoteToken);
+        // Exercise the runtime registry check on a route with no pool hops.
+        vm.mockCall(
+            address(diamond), abi.encodeCall(IStaticsBasketSettlement.isBasketToken, (quoteToken)), abi.encode(true)
+        );
+        vm.prank(alice);
+        vm.expectRevert(LibBasketConversion.InvalidConversionRoute.selector);
+        conversionZap.buy(f.poolId, 5 ether, alice, _request(f, true, false));
     }
 
     function testThirdPartySellSettlesBasketInputAfterSwap() public {

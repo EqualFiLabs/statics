@@ -4,6 +4,7 @@ from execution_evidence import require
 from lifecycle_outcomes import (
     CANCEL_BASKET, CLOSE_POL, CONTINUE_BASKET, CREATE_CONVERSION, UNWIND_BASKET, balances, reject,
 )
+from phase_two_pin import CONVERSION_EXECUTION_STATE
 from phase_two_runtime import BASKET, LAUNCH, POL_POSITION, POOL, Q96, RESERVED, UNIT, data, event_words, pack_amounts_hex
 
 CANCEL = "coverage-cancel-basket-launch"
@@ -24,6 +25,12 @@ TREASURY = "treasuryAccrued(address)(uint256)"
 CREATION_FEE = "poolCreationFee()(uint256)"
 PAUSED_ACTIONS = "pausedActions()(uint256)"
 PAUSE_LIQUIDITY = 1 << 5
+
+
+def validate_execution_state(run, diamond, basket_id, expected_assets):
+    status, assets = run.call(diamond, CONVERSION_EXECUTION_STATE + "(uint8,address[])", basket_id)
+    require(int(status) == 0 and [asset.lower() for asset in assets] == [asset.lower() for asset in expected_assets],
+            "conversion basket execution state drift")
 
 
 def backing_state(run, basket_id, assets):
