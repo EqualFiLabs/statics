@@ -442,6 +442,73 @@ contract NativeEthLifecycleTest is RangeGaugeLifecycleTestBase {
         assertEq(rangeGauge.lpLeg(pnft, nativePool).claimable[1], 0);
     }
 
+    function testProtocolPolPartiallySettlesBothCurrenciesThenDrainsNewAccrual() public {
+        _provide(_createPosition(alice), nativePool, alice);
+        vm.prank(alice);
+        pools.activateProtocolPoolPol(nativePool);
+        _swap(nativeKey, true, -int256(0.2 ether));
+        _swap(nativeKey, false, -int256(0.2 ether));
+
+        IStaticsSwapFeeHook hook = IStaticsSwapFeeHook(address(nativeKey.hooks));
+        uint256[2] memory partialAmounts;
+        uint256[2] memory remaining;
+        Currency[2] memory currencies = [nativeKey.currency0, nativeKey.currency1];
+        for (uint256 i; i < currencies.length; ++i) {
+            uint256 pending = hook.pendingProtocolPol(nativePool, currencies[i]);
+            assertGt(pending, 1);
+            partialAmounts[i] = pending / 2;
+            remaining[i] = pending - partialAmounts[i];
+            _assertPolSettlement(currencies[i], partialAmounts[i], partialAmounts[i], remaining[i]);
+        }
+
+        _swap(nativeKey, true, -int256(0.1 ether));
+        _swap(nativeKey, false, -int256(0.1 ether));
+        for (uint256 i; i < currencies.length; ++i) {
+            uint256 pending = hook.pendingProtocolPol(nativePool, currencies[i]);
+            assertGt(pending, remaining[i]);
+            // Exercise the zero cap and a cap larger than all pending inventory.
+            uint256 fullCap = i == 0 ? 0 : pending + 1;
+            _assertPolSettlement(currencies[i], fullCap, pending, 0);
+            _assertPolSettlement(currencies[i], 0, 0, 0);
+            _assertPolSettlement(currencies[i], 1, 0, 0);
+            bytes32 account = custody.protocolPolCustodyAccount(PoolId.unwrap(nativePool));
+            assertEq(custody.reservedByAccount(account, Currency.unwrap(currencies[i])), partialAmounts[i] + pending);
+        }
+    }
+
+    struct PolSettlementBalances {
+        uint256 diamond;
+        uint256 poolManager;
+        uint256 poolReserved;
+        uint256 globalReserved;
+        uint256 hookClaims;
+        uint256 hookLiability;
+    }
+
+    function _assertPolSettlement(Currency currency, uint256 cap, uint256 settled, uint256 remaining) private {
+        IStaticsSwapFeeHook hook = IStaticsSwapFeeHook(address(nativeKey.hooks));
+        address asset = Currency.unwrap(currency);
+        bytes32 account = custody.protocolPolCustodyAccount(PoolId.unwrap(nativePool));
+        PolSettlementBalances memory before = PolSettlementBalances({
+            diamond: currency.balanceOf(address(diamond)),
+            poolManager: currency.balanceOf(address(poolManager)),
+            poolReserved: custody.reservedByAccount(account, asset),
+            globalReserved: custody.globalReservedByToken(asset),
+            hookClaims: poolManager.balanceOf(address(hook), currency.toId()),
+            hookLiability: hook.claimLiability(currency)
+        });
+
+        assertEq(pools.settleProtocolPoolPol(nativePool, asset, cap), settled);
+
+        assertEq(hook.pendingProtocolPol(nativePool, currency), remaining);
+        assertEq(hook.claimLiability(currency), before.hookLiability - settled);
+        assertEq(poolManager.balanceOf(address(hook), currency.toId()), before.hookClaims - settled);
+        assertEq(currency.balanceOf(address(poolManager)), before.poolManager - settled);
+        assertEq(currency.balanceOf(address(diamond)), before.diamond + settled);
+        assertEq(custody.reservedByAccount(account, asset), before.poolReserved + settled);
+        assertEq(custody.globalReservedByToken(asset), before.globalReserved + settled);
+    }
+
     function testNativePolPortfolioAndWethRewardsCannotConsumeItsPrincipal() public {
         _stakeWeth();
         vm.warp(block.timestamp + 25 hours);
