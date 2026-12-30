@@ -1,17 +1,30 @@
 """Exercise the deployed Safe's governance and configuration paths."""
 
-from execution_evidence import require
+from accounting_outcomes import ALLOWANCE, GLOBAL_RESERVE, REWARD_BOOK, successful_call
+from execution_evidence import calls, read_inside, require
 from lifecycle_outcomes import (
     LIQUIDITY_INCREMENT, LIQUIDITY_INPUT_CAP, balances, liquidity_inputs, public_swap_args, public_swap_state,
     reject, require_swap_resume,
 )
-from phase_two_runtime import GAUGE_RESERVE, LP_LEG, OWNER, POOL, REVENUE, STAKE_POSITION, data
+from phase_two_runtime import (
+    GAUGE_RESERVE, LP_LEG, OWNER, POOL, POSITION_STATE, RESERVED, REVENUE, STAKE_POSITION, data, event_words, keccak,
+)
+from position_lifecycle import _owner_positions
 
 GUARDIAN = "guardian()(address)"
 PAUSED_ACTIONS = "pausedActions()(uint256)"
 SWAPS_PAUSED = "protocolSwapsPaused()(bool)"
 QUARANTINED = "isProtocolPoolQuarantined(bytes32)(bool)"
 SWAPS_BLOCKED = "protocolPoolSwapsBlocked(bytes32)(bool)"
+CREATE_STAKE = "createAndStake(uint256,address,address[])"
+CREATE_MODULE_POSITION = "createPositionForModule(address,bytes32,bytes32)"
+CREATE_STAKE_RESTRICTION = "RewardAssetRestricted(address)"
+POSITION_FEE = "positionCreationFee()(uint256)"
+SET_POSITION_FEE = "setPositionCreationFee(uint256)"
+POSITION_REWARDS = "positionRewardAssets(uint256)(address[])"
+REWARD_SELECTION = "rewardSelection(uint256,address)((bool,uint256,uint256,uint256,uint256,uint40))"
+REWARD_RESTRICTED = "rewardRestricted(address)(bool)"
+RESTRICTION_NONCE = "rewardRestrictionNonce(address)(uint64)"
 PAUSE_ACTIONS = (("liquidity", 1 << 5), ("treasury", 1 << 6), ("stake", 1 << 7))
 SETTINGS = (
     ("position-fee", "setPositionCreationFee(uint256)", "positionCreationFee()(uint256)", 2 * 10**15, 3 * 10**15),
@@ -191,6 +204,131 @@ def configure(run):
                 "pre-activation gauge release readback mismatch")
 
 
+def check_create_stake_progress(frame, diamond, receiver, treasury, fee, position):
+    """Check the position allocation and ETH forwarding inside the reverted call."""
+    module = "0x" + keccak(b"statics.position.module.staking").hex()
+    local_position = f"0x{1:064x}"
+    creation = data(CREATE_MODULE_POSITION, receiver, module, local_position).lower()
+    created = [call for _, call, _ in calls(frame)
+               if call.get("type") == "CALL" and call.get("from", "").lower() == diamond.lower()
+               and call.get("to", "").lower() == diamond.lower() and call.get("input", "").lower() == creation]
+    require(fee > 0 and len(created) == 1 and not created[0].get("error") and int(created[0]["value"], 16) == fee
+            and created[0].get("output", "").lower() == f"0x{position:064x}",
+            "restricted create-and-stake did not complete position creation")
+    forwarding = [call for _, call, _ in calls(created[0])
+                  if call.get("type") == "CALL" and call.get("from", "").lower() == diamond.lower()
+                  and call.get("to", "").lower() == treasury.lower() and call.get("input") == "0x"]
+    require(len(forwarding) == 1 and not forwarding[0].get("error") and int(forwarding[0]["value"], 16) == fee,
+            "restricted create-and-stake did not forward the position fee before reverting")
+
+
+class CreateStakeRetry:
+    def __init__(self, run, existing, amount, principal):
+        self.run, self.existing, self.amount, self.principal = run, existing, amount, principal
+        self.diamond, self.bob = run.diamond, run.bob
+        self.assets = [run.statics, run.weth]  # Exercise the restriction on the second reward asset.
+        self.position = int(self.view("nextPositionId()(uint256)"))
+        self.treasury = self.view("treasury()(address)")
+        require(self.treasury.lower() != self.bob.lower(), "create-and-stake needs a treasury separate from the payer")
+        self.original_fee = int(self.view(POSITION_FEE))
+        self.fee = self.original_fee or 2 * 10**15
+        self.payload = data(CREATE_STAKE, amount, self.bob, self.assets)
+
+    def view(self, signature, *args):
+        return self.run.scalar(self.diamond, signature, *args)
+
+    def native(self, account):
+        return int(self.run.rpc("eth_getBalance", [account, "latest"]), 16)
+
+    def allowance(self):
+        return int(self.run.scalar(self.run.statics, ALLOWANCE, self.bob, self.diamond))
+
+    def state(self):
+        return dict(
+            position=dict(id=self.position, next=int(self.view("nextPositionId()(uint256)")),
+                          state=self.view(POSITION_STATE, self.position),
+                          existingStake=self.view(STAKE_POSITION, self.existing),
+                          existingAssets=self.view(POSITION_REWARDS, self.existing),
+                          existingSelections=[self.view(REWARD_SELECTION, self.existing, asset) for asset in self.assets]),
+            ownerIndex=sorted(_owner_positions(self.run, self.bob)), principal=self.principal(), allowance=self.allowance(),
+            rewardPolicy={asset: dict(restricted=self.view(REWARD_RESTRICTED, asset),
+                                       nonce=int(self.view(RESTRICTION_NONCE, asset)),
+                                       reserve=int(self.view(GLOBAL_RESERVE, asset)),
+                                       book=self.view(REWARD_BOOK, asset)) for asset in self.assets},
+            fee=dict(amount=int(self.view(POSITION_FEE)), treasury=self.treasury,
+                     treasuryBalance=self.native(self.treasury), diamondBalance=self.native(self.diamond)),
+        )
+
+    def reject(self):
+        run = self.run
+        if self.original_fee != self.fee:
+            run.govern(None, SET_POSITION_FEE, self.fee)
+        require(int(self.view(POSITION_FEE)) == self.fee and self.native(self.bob) > self.fee,
+                "create-and-stake must carry the configured positive position fee")
+        run.approve(run.statics, self.diamond, sender=self.bob, amount=self.amount)
+        require(self.allowance() == self.amount and self.view(POSITION_STATE, self.position)[0] is False
+                and self.view(REWARD_RESTRICTED, self.assets[0]) is False
+                and self.view(REWARD_RESTRICTED, self.assets[-1]) is True,
+                "create-and-stake rollback fixture is missing its approval, empty ID or late restriction")
+        error = data(CREATE_STAKE_RESTRICTION, self.assets[-1])
+        receipt = run.send("accounting-create-stake-restricted", self.diamond, self.payload, sender=self.bob,
+                           value=self.fee, error=error, exact_error=True, rollback_state=self.state,
+                           required_calls=(successful_call(self.diamond, CREATE_MODULE_POSITION),))
+        require(not receipt["logs"], "reverted create-and-stake emitted receipt logs")
+        frame = read_inside(run.root, f'execution/{receipt["blockHash"]}-{receipt["transactionHash"]}-trace.json')
+        check_create_stake_progress(frame, self.diamond, self.bob, self.treasury, self.fee, self.position)
+
+    def retry(self):
+        run, diamond, bob = self.run, self.diamond, self.bob
+        before = self.state()
+        require(before["allowance"] == self.amount and before["position"]["next"] == self.position
+                and all(not entry["restricted"] for entry in before["rewardPolicy"].values()),
+                "create-and-stake retry lost its restored reward access, position ID or approval")
+        receipt = run.send("accounting-create-stake-retry", diamond, self.payload, sender=bob, value=self.fee)
+        position_word = hex(self.position)
+        for signature, indexed, words in (
+            ("PositionCreated(uint256,address)", [position_word, bob], []),
+            ("PositionCreationFeePaid(uint256,address,uint256)", [position_word, self.treasury], [self.fee]),
+            ("StakingPositionCreated(uint256,address,uint256)", [position_word, bob], [self.amount]),
+            ("Staked(uint256,address,uint256,uint256)", [position_word, bob], [self.amount, self.amount]),
+        ):
+            require(list(event_words(receipt, diamond, signature, indexed, len(words))) == [words],
+                    "create-and-stake retry receipt mismatch for " + signature)
+        require(list(event_words(receipt, run.statics, "Transfer(address,address,uint256)", [bob, diamond], 1))
+                == [[self.amount]], "create-and-stake retry receipt lacks the exact STATICS transfer")
+        after = self.state()
+        require(after["position"]["next"] == self.position + 1 and after["position"]["state"][0] is True
+                and after["ownerIndex"] == sorted([*before["ownerIndex"], self.position])
+                and self.view(OWNER, self.position).lower() == bob.lower(), "create-and-stake retry did not mint one position")
+        before_fee = before["fee"]
+        require(after["fee"] == (before_fee | {"treasuryBalance": before_fee["treasuryBalance"] + self.fee}),
+                "create-and-stake retry did not pay the configured fee to treasury")
+        require(after["allowance"] == 0
+                and after["principal"] == tuple(a + b for a, b in zip(before["principal"], (-self.amount,) + (self.amount,) * 3))
+                and after["rewardPolicy"][run.statics]["reserve"] == before["rewardPolicy"][run.statics]["reserve"] + self.amount
+                and after["rewardPolicy"][run.weth]["reserve"] == before["rewardPolicy"][run.weth]["reserve"],
+                "create-and-stake retry did not reserve and consume exactly the staking principal")
+        balance, _, claims, selected = map(int, self.view(STAKE_POSITION, self.position))
+        require((balance, claims, selected) == (self.amount, 0, len(self.assets))
+                and list(map(str.lower, self.view(POSITION_REWARDS, self.position))) == list(map(str.lower, self.assets)),
+                "create-and-stake retry lost a stake or reward asset")
+        for asset in self.assets:
+            opted_in, eligible, _, pending, *_ = self.view(REWARD_SELECTION, self.position, asset)
+            require(opted_in is True and int(eligible) + int(pending) == self.amount,
+                    "create-and-stake retry did not enroll the exact staked amount")
+
+        run.send(None, diamond, data("unstake(uint256,uint256,address)", self.position, self.amount, bob), sender=bob)
+        require(self.view("isPositionClosable(uint256)(bool)", self.position) is True,
+                "create-and-stake retry left an encumbered position after unstaking")
+        run.send(None, diamond, data("closePosition(uint256)", self.position), sender=bob)
+        require(self.view(POSITION_STATE, self.position)[0] is False and self.principal() == before["principal"]
+                and self.allowance() == 0 and sorted(_owner_positions(run, bob)) == before["ownerIndex"],
+                "create-and-stake retry did not restore principal, allowance and owner index after cleanup")
+        if self.original_fee != self.fee:
+            run.govern(None, SET_POSITION_FEE, self.original_fee)
+            require(int(self.view(POSITION_FEE)) == self.original_fee, "position creation fee was not restored")
+
+
 def exercise_reward_policy(run):
     diamond, bob, statics, weth = run.diamond, run.bob, run.statics, run.weth
     assets = [weth, statics]
@@ -267,10 +405,13 @@ def exercise_reward_policy(run):
     require(principal() == before and run.scalar(diamond, closable, position) is True,
             "unstake did not return Bob's principal and restore the empty position")
 
+    create_stake = CreateStakeRetry(run, position, amount, principal)
+    create_stake.reject()
     run.govern("config-reward-restriction-remove", "removeRewardRestriction(address)", weth)
     require(run.scalar(diamond, restricted, weth) is False
             and int(run.scalar(diamond, nonce_view, weth)) == nonce + 1, "reward restriction was not removed")
     require(run.scalar(diamond, accrual, weth) is True, "WETH staker reward accrual did not resume after removal")
+    create_stake.retry()
     run.send("policy-reward-opt-in-restored", diamond,
              data("optInRewardAssets(uint256,address[])", position, [weth]), sender=bob)
     enrolled = run.scalar(diamond, "positionRewardAssets(uint256)(address[])", position)
