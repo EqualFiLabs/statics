@@ -324,6 +324,42 @@ to zero, PoolManager claims to equal every hook liability, immutable pool bindin
 to remain intact, and an approved spender without an approved endpoint to remain
 unable to move tokens.
 
+### Optional offline Foundry branch measurement
+
+Foundry's default unoptimized coverage build hits stack-depth limits in this
+repository. From the repository root, run the measurement in a subshell with
+the legacy optimizer enabled and the existing scoped PositionManager IR
+profile. The subshell confines the overrides to this run and preserves the
+pinned compiler versions and IPFS/CBOR metadata settings. Optimized source
+mappings approximate branch coverage for the selected offline tests. The
+pinned fork rehearsal measures its own mined selector and outcome coverage.
+
+```sh
+(
+  export FOUNDRY_PROFILE=default FOUNDRY_BYTECODE_HASH=ipfs FOUNDRY_CBOR_METADATA=true RAYON_NUM_THREADS=2
+  export FOUNDRY_ADDITIONAL_COMPILER_PROFILES='[{name="coverage-legacy",via_ir=false,optimizer=true,optimizer_runs=200,bytecode_hash="Ipfs"},{name="uniswap-position-manager",via_ir=true,optimizer_runs=200}]'
+  export FOUNDRY_COMPILATION_RESTRICTIONS="$(forge config --json | jq -r '
+    .compilation_restrictions + [{paths:"{src,test,script}/**/*.sol",optimizer_runs:200}]
+    | map(to_entries | map(select(.value != null) | .key+"="+(.value|tojson)) | "{"+join(",")+"}")
+    | "["+join(",")+"]"')"
+  forge coverage --offline --threads 2 --report lcov --gas-limit 4294967296 --fuzz-seed 0x182 \
+    --no-match-test 'testCanonicalLauncherCreatesOnlyDeployableContracts|test_PositionFacetRetainsEip170Headroom|test_PublicHookRetainsEip170Headroom|test_BatchRewardsFacetRetainsEip170Headroom|test_AggregatedRewardFacetsRetainEip170Headroom' \
+    --no-match-path '{test/formal/**,test/**/fork/**,test/**/*Fork*.sol,test/morpho/RobinhoodMorphoIntegration.t.sol,test/liquidity/BasketConversionExecutionFixture.t.sol}' \
+    --skip 'test/formal/' --exclude-tests --report-file lcov.info
+)
+```
+
+To total branches hit and found under `src/` only, read the LCOV report.
+
+```sh
+awk -F: -v root="$(pwd -P)/src/" '
+  /^SF:/ { source = (index($2, "src/") == 1 || index($2, root) == 1) }
+  source && /^BRH:/ { hit += $2 }
+  source && /^BRF:/ { found += $2 }
+  END { printf "%d/%d branches hit\n", hit, found }
+' lcov.info
+```
+
 ## Current-head production preflight
 
 After the production candidates exist and before the Safe executes the upgrade,
