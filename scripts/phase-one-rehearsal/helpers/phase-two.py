@@ -51,13 +51,14 @@ INSTALLER_CASES = frozenset(label for label, _, _ in coverage_configuration.INST
 SUPPLEMENTAL_OUTCOMES = accounting_outcomes.OUTCOMES | lifecycle_outcomes.OUTCOMES
 require(len(SUPPLEMENTAL_OUTCOMES) == len(accounting_outcomes.OUTCOMES) + len(lifecycle_outcomes.OUTCOMES),
         "duplicate supplemental lifecycle case")
+LATE_OUTCOMES = frozenset(("lifecycle-basket-exit-quarantine-denied", "lifecycle-conversion-create-paused"))
 ADDITIONAL_LIFECYCLE = {
-    *SUPPLEMENTAL_OUTCOMES,
+    *(SUPPLEMENTAL_OUTCOMES.keys() - LATE_OUTCOMES),
     *INSTALLER_CASES, *coverage_configuration.GOVERNANCE, *coverage_markets.MARKET_CASES,
     coverage_baskets.CANCEL, *credit_composition_lifecycle.MANDATORY, *genesis_lifecycle.MANDATORY,
 }
 MANDATORY = {
-    *LIFECYCLE, *ADDITIONAL_LIFECYCLE,
+    *LIFECYCLE, *ADDITIONAL_LIFECYCLE, *LATE_OUTCOMES,
     "legacy-stake", "legacy-managed-ingress", "upgrade-late-rollback", "upgrade-cut",
     "general-cross-version-create", "general-zero-fee", "general-hook-attacker", "general-create", "general-second-create", "general-rebind",
     "general-liquidity", "general-swap-in", "general-swap-out", "general-second-liquidity", "general-second-swap",
@@ -104,9 +105,12 @@ MANDATORY = {
 }
 
 
-def check_supplemental_outcomes(cases):
+def check_supplemental_outcomes(cases, *, retained_only=False):
     for name, (signature, error) in SUPPLEMENTAL_OUTCOMES.items():
-        row = cases[name]
+        if retained_only and name in LATE_OUTCOMES:
+            continue
+        row = cases.get(name)
+        require(row is not None, "missing supplemental lifecycle outcome: " + name)
         require(row["status"] == ("0x0" if error else "0x1")
                 and row.get("selector") == "0x" + keccak(signature.encode())[:4].hex(),
                 "invalid supplemental lifecycle outcome: " + name)
@@ -124,7 +128,7 @@ def check_lifecycle(cases, anchor):
     height = int(anchor["number"], 16)
     upgrade = cases["upgrade-cut"]
     require(int(upgrade["blockNumber"], 16) < height, "lifecycle checkpoint precedes cut")
-    for name in ADDITIONAL_LIFECYCLE:
+    for name in ADDITIONAL_LIFECYCLE | LATE_OUTCOMES:
         row = cases.get(name)
         require(row and int(row["blockNumber"], 16) > height, "additional lifecycle case precedes checkpoint: " + name)
     check_supplemental_outcomes(cases)
@@ -173,7 +177,7 @@ def retained_lifecycle(run):
         require(tuple(name for name in observed if name not in ADDITIONAL_LIFECYCLE) == LIFECYCLE,
                 "incomplete or out-of-order lifecycle evidence")
         require(ADDITIONAL_LIFECYCLE <= set(observed), "missing additional post-cut cases")
-        check_supplemental_outcomes(run.required)
+        check_supplemental_outcomes(run.required, retained_only=True)
         for name in LIFECYCLE:
             require(run.required[name]["status"] == "0x1", "unsuccessful lifecycle case: " + name)
         for name in INSTALLER_CASES:
@@ -836,6 +840,7 @@ class PhaseTwo(Rehearsal):
 
     def retire(self):
         self.govern("basket-exit-only", "decommissionBasket(uint256)", self.basket_id)
+        coverage_baskets.reject_exit_quarantine(self, self.basket_id, self.token, (self.weth, self.statics))
         self.swap("market-exit-swap", self.market_key, True, -10**12,
                   error="WrappedError(address,bytes4,bytes,bytes)")
         self.send("market-unwind", self.diamond, data("unwindBasketMarket(bytes32)", self.market_id))
@@ -849,8 +854,7 @@ class PhaseTwo(Rehearsal):
         self.send("basket-exit-mint", self.diamond,
                   data(MINT, self.basket_id, 10**12, self.alice, pack_amounts_hex([MAX, MAX])),
                   error="BasketNotActive(uint256,uint8)")
-        self.send("basket-exit-redeem", self.diamond,
-                  data(REDEEM, self.basket_id, 10**12, self.alice, pack_amounts_hex([0, 0])))
+        coverage_baskets.redeem_exit_only(self, self.basket_id, self.token, (self.weth, self.statics), 10**12)
         recorded_close = False
         for index, key in enumerate(self.basket_keys):
             pool = self.pool_id(key)
@@ -1249,12 +1253,11 @@ class PhaseTwo(Rehearsal):
         require(not finalized, "conversion basket already finalized")
         finalize = data(FINALIZE, params, launch, [0, 0], deadline, preparation)
         self.safe("conversion-basket-finalize", [self.diamond], [finalize], case_target=self.diamond, case_data=finalize)
-        create_market = data("createBasketConversionMarket(uint256,address,uint256,uint256)",
-                             basket_id, self.weth, 0, deadline)
-        receipt = self.safe("conversion-market", [self.diamond], [create_market], case_target=self.diamond, case_data=create_market)
         currencies = sorted((token, self.weth), key=lambda value: int(value, 16))
         conversion_key = (*currencies, 0, 1, self.candidate["conversionHook"])
         market = self.pool_id(conversion_key)
+        receipt = coverage_baskets.create_conversion_after_pause(self, int(basket_id), token, assets, self.weth,
+                                                                market, deadline)
         require(list(event_words(receipt, self.diamond, "BasketConversionMarketCreated(bytes32,uint256,address)",
                                  [market, hex(int(basket_id)), self.weth], 0)) == [[]],
                 "conversion market creation event drift")
@@ -1336,4 +1339,5 @@ if __name__ == "__main__":
     run.optional_pol()
     run.impaired_basket()
     run.conversion_round_trip()
+    check_supplemental_outcomes(run.required)
     run.finish(MANDATORY)

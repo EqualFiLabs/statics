@@ -244,11 +244,12 @@ paths are relative to the rehearsal run.
 
 `selector-witnesses.json` freezes a selected qualification observation per
 selector and one reverting frame for each selector reported as reverted.
-The release requires each of the 43 reverting signatures from the previous
-qualification, with room for additional signatures as the rehearsal expands.
-The baseline applies to canonical signatures and their installed facets.
-Incidental revert payloads can vary. The four installer cases still require
-their exact named errors with rollback. Witnesses share the underlying trace
+The release requires all 62 previously observed reverting signatures and 20
+additional write signatures across reward funding and claims, staking and
+allocation, managed liquidity and POL, basket lifecycle, creator and controller
+handover, Genesis, and PositionNFT transfers. The gate matches canonical
+signatures and their installed facets. The four installer cases and the new
+lifecycle failures require their exact named errors and scoped rollback. Witnesses share the underlying trace
 when several selectors ran in the same transaction.
 The release manifest binds both files and the installed inventory by SHA-256.
 Production preflight rechecks the witnesses against the frozen ABI, original
@@ -266,8 +267,12 @@ counts to the existing cut, fork pin and post-upgrade checkpoint. Production
 preflight recomputes the digest and independently checks case identity,
 canonical calldata, mined status, installed target where applicable, typed
 revert data and rollback. The new negative main cases use exact error data and
-case-specific state. Wrapped swap rejections are checked against the matching
-failed hook callback in the trace. Repeated runtime bytecode in rollback
+case-specific state. Corrected operations are checked against the failed
+call's position, pool, basket, or role as appropriate, with mined events and
+payouts tied to the same lifecycle. Close, finalization, and repeated settlement
+cases check the ordered effects of prerequisites and the outcome of a repeat
+call. Wrapped swap rejections are checked against the matching failed hook
+callback in the trace. Repeated runtime bytecode in rollback
 snapshots is represented by per-address SHA-256 digests.
 
 Swap recovery requires matching caller, target and calldata after the
