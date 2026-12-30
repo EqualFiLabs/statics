@@ -215,6 +215,18 @@ class Venue:
                 and int(self.run.scalar(self.posm, "getPositionLiquidity(uint256)(uint128)", self.token_id)) == LP_SIZE,
                 "venue LP ownership or liquidity drift")
 
+    def market_checkpoint(self):
+        head = self.run.rpc("eth_getBlockByNumber", ["latest", False])
+        market = tuple(map(int, self.view(MARKET, self.pool)))
+        require(self.run.rpc("eth_getBlockByNumber", ["latest", False])["hash"] == head["hash"],
+                "venue market view crossed a block boundary")
+
+        sequence, cumulative, last_timestamp, tick = market[8:12]
+        # MarketTape projects the last recorded tick to the view's block time.
+        # Compare the recorded integral so a mined revert can advance time only.
+        elapsed = max(0, int(head["timestamp"], 16) - last_timestamp) if sequence else 0
+        return (*market[:9], cumulative - tick * elapsed, *market[10:])
+
     def reject_swap(self, label, error_args, *, trader=None):
         trader = trader or self.trader
         run = self.run
@@ -222,7 +234,7 @@ class Venue:
 
         def state():
             return {
-                "market": self.view(MARKET, self.pool),
+                "market": self.market_checkpoint(),
                 "slot": run.call(run.state_view, "getSlot0(bytes32)(uint160,int24,uint24,uint24)", self.pool),
                 "liquidity": run.scalar(run.state_view, "getLiquidity(bytes32)(uint128)", self.pool),
                 "wallet": tuple(self.balance(asset, trader) for asset in self.assets),

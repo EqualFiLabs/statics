@@ -233,6 +233,36 @@ class PermissionedLifecycleTests(unittest.TestCase):
                 else:
                     lifecycle.normalize_reward()
 
+    def test_rollback_market_checkpoint_preserves_only_persisted_values(self):
+        lifecycle = self.lifecycle()
+        start = {"hash": word(20), "timestamp": hex(31)}
+        successor = {"hash": word(21), "timestamp": hex(32)}
+        for tick in (972, -972, 0):
+            persisted = (1, 2, 3, 4, 5, 6, 7, 8, 9, 88, 10, tick, 3000, 4, 0)
+            before = (*persisted[:9], persisted[9] + 21 * tick, *persisted[10:])
+            after = (*persisted[:9], persisted[9] + 22 * tick, *persisted[10:])
+            changed_integral = (*after[:9], after[9] + 1, *after[10:])
+            advance_sequence = (*after[:8], after[8] + 1, *after[9:])
+            with self.subTest(tick=tick), patch.object(
+                lifecycle, "view", side_effect=(before, after, changed_integral, advance_sequence),
+            ):
+                self.run.rpc.side_effect = [start] * 2 + [successor] * 6
+                self.assertEqual(lifecycle.market_checkpoint(), persisted)
+                self.assertEqual(lifecycle.market_checkpoint(), persisted)
+                self.assertNotEqual(lifecycle.market_checkpoint(), persisted)
+                self.assertNotEqual(lifecycle.market_checkpoint(), persisted)
+
+    def test_rollback_market_checkpoint_requires_stable_head_and_honors_uninitialized_tape(self):
+        lifecycle = self.lifecycle()
+        market = (0, 0, 0, 0, 0, 0, 0, 0, 0, 88, 10, -972, 3000, 4, 0)
+        start = {"hash": word(20), "timestamp": hex(31)}
+        successor = {"hash": word(21), "timestamp": hex(32)}
+        self.run.rpc.side_effect = [start, start, start, successor]
+        with patch.object(lifecycle, "view", return_value=market):
+            self.assertEqual(lifecycle.market_checkpoint(), market)
+            with self.assertRaisesRegex(ValueError, "market view crossed a block boundary"):
+                lifecycle.market_checkpoint()
+
     def test_exercise_preserves_order_and_one_pool(self):
         lifecycle = Mock(creator=self.creator, trader=self.run.bob, lp=self.run.alice)
         lifecycle.open.return_value = self.controller
