@@ -115,7 +115,7 @@ contract StakingFacet is IStaticsDollarRiskLiquidity, IStaticsDollarRiskIncentiv
         positionId = IStaticsPositionModule(address(this)).createPositionForModule{value: msg.value}(
             receiver, LibPosition.DOLLAR_MODULE, bytes32(seriesId)
         );
-        _stake(ps, positionId, seriesId, msg.sender, amount, true);
+        _stake(ps, positionId, seriesId, amount);
     }
 
     function stakeRiskShares(uint256 positionId, uint256 seriesId, uint256 amount) external override nonReentrant {
@@ -123,7 +123,7 @@ contract StakingFacet is IStaticsDollarRiskLiquidity, IStaticsDollarRiskIncentiv
         LibPeriphery.PS storage ps = LibPeriphery.s();
         LibPosition.enforceAuthorized(positionId, msg.sender);
         _requireActive(ps, seriesId);
-        _stake(ps, positionId, seriesId, msg.sender, amount, true);
+        _stake(ps, positionId, seriesId, amount);
     }
 
     function unstakeRiskShares(uint256 positionId, uint256 seriesId, uint256 amount, address receiver)
@@ -305,39 +305,10 @@ contract StakingFacet is IStaticsDollarRiskLiquidity, IStaticsDollarRiskIncentiv
         return interfaceId == type(IERC1155Receiver).interfaceId;
     }
 
-    function _stake(
-        LibPeriphery.PS storage ps,
-        uint256 positionId,
-        uint256 seriesId,
-        address supplier,
-        uint256 amount,
-        bool pull
-    ) private {
-        LibPeriphery.PositionLeg storage leg_ = ps.leg[positionId][seriesId];
-        LibPeriphery.SeriesBook storage book = ps.series[seriesId];
-        if (!leg_.exists) {
-            bytes32 legKey = LibPosition.dollarLegKey(seriesId);
-            if (!LibPosition.positionStorage().activeLeg[positionId][legKey]) {
-                LibPosition.activateLeg(positionId, LibPosition.DOLLAR_MODULE, bytes32(seriesId));
-            }
-            leg_.exists = true;
-            leg_.epoch = book.epoch;
-            leg_.collateralCheckpointRay = book.collateralProceeds[book.epoch].accPerStoredRay;
-            leg_.staticsDollarCheckpointRay = book.staticsDollarProceeds[book.epoch].accPerStoredRay;
-            leg_.staticsCheckpointRay = book.staticsProceeds[book.epoch].accPerStoredRay;
-            LibPeriphery.addSeries(ps, positionId, seriesId);
-        } else {
-            LibPeriphery.settleLeg(ps, positionId, seriesId);
-            LibPeriphery.clearZeroValueLiquidity(ps, positionId, seriesId);
-        }
-        uint256 storedAdded = LibPeriphery.addLiquidity(book, amount);
-        leg_.stored += storedAdded;
-        leg_.epoch = book.epoch;
-        leg_.collateralCheckpointRay = book.collateralProceeds[book.epoch].accPerStoredRay;
-        leg_.staticsDollarCheckpointRay = book.staticsDollarProceeds[book.epoch].accPerStoredRay;
-        leg_.staticsCheckpointRay = book.staticsProceeds[book.epoch].accPerStoredRay;
-        if (pull) _pullRisk(ps, supplier, seriesId, amount);
-        emit RiskSharesStaked(positionId, seriesId, supplier, amount);
+    function _stake(LibPeriphery.PS storage ps, uint256 positionId, uint256 seriesId, uint256 amount) private {
+        LibPeriphery.creditRiskStake(ps, positionId, seriesId, amount);
+        _pullRisk(ps, msg.sender, seriesId, amount);
+        emit RiskSharesStaked(positionId, seriesId, msg.sender, amount);
     }
 
     function _requireActive(LibPeriphery.PS storage ps, uint256 seriesId) private view {

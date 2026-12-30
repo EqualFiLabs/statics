@@ -13,6 +13,7 @@ import {IStaticsDollarCore} from "../../core/interfaces/IStaticsDollarCore.sol";
 import {LibCustody} from "../../../libraries/LibCustody.sol";
 import {LibGlobalRewards} from "../../../libraries/LibGlobalRewards.sol";
 import {LibIndexMath} from "../../../libraries/LibIndexMath.sol";
+import {LibPosition} from "../../../position/LibPosition.sol";
 
 library LibPeriphery {
     bytes32 internal constant STORAGE_POSITION = keccak256("statics.dollar.position.periphery.storage.v7");
@@ -215,6 +216,27 @@ library LibPeriphery {
     function positionEffective(SeriesBook storage book, uint256 stored) internal view returns (uint256) {
         if (stored != 0 && stored == book.totalStored) return book.effectivePrincipal;
         return effective(book, stored);
+    }
+
+    function creditRiskStake(PS storage ps, uint256 positionId, uint256 seriesId, uint256 amount) internal {
+        PositionLeg storage leg = ps.leg[positionId][seriesId];
+        SeriesBook storage book = ps.series[seriesId];
+        if (!leg.exists) {
+            bytes32 legKey = LibPosition.dollarLegKey(seriesId);
+            if (!LibPosition.positionStorage().activeLeg[positionId][legKey]) {
+                LibPosition.activateLeg(positionId, LibPosition.DOLLAR_MODULE, bytes32(seriesId));
+            }
+            leg.exists = true;
+            addSeries(ps, positionId, seriesId);
+        } else {
+            settleLeg(ps, positionId, seriesId);
+            clearZeroValueLiquidity(ps, positionId, seriesId);
+        }
+        leg.stored += addLiquidity(book, amount);
+        leg.epoch = book.epoch;
+        leg.collateralCheckpointRay = book.collateralProceeds[book.epoch].accPerStoredRay;
+        leg.staticsDollarCheckpointRay = book.staticsDollarProceeds[book.epoch].accPerStoredRay;
+        leg.staticsCheckpointRay = book.staticsProceeds[book.epoch].accPerStoredRay;
     }
 
     function addLiquidity(SeriesBook storage book, uint256 amount) internal returns (uint256 storedAdded) {
