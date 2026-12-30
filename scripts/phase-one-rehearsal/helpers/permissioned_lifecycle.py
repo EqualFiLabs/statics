@@ -1,6 +1,7 @@
 """Open, trade, hand over and retire a venue through the upgraded Diamond."""
 
 from execution_evidence import require
+from lifecycle_outcomes import CREATE_VENUE, SET_TRUST, TERMS as APPLY_TERMS, reject
 from phase_two_runtime import KEY, Q96, ZERO, abi, command, data, event_words, keccak
 
 VENUE_FACTORY = "0x814a20bf22D50A622545945ac21e2A8218276873"
@@ -150,7 +151,21 @@ class Venue:
         key, pool, price, digest = self.view(QUOTE, params)
         require(_tuples(key) == _tuples(self.key) and pool.lower() == self.pool.lower() and price == Q96,
                 "venue quote does not bind the expected pool and price")
-        self.run.govern("venue-create", f"createPermissionedPool({PARAMS},bytes)", params,
+        revoked = (*params[:-3], 2, self.deadline, self.agreement)
+        revoked_digest = self.view(QUOTE, revoked)[3]
+
+        def authorization_state():
+            return {
+                "nonce": self.view(nonce_status, self.creator, 2),
+                "freshNonce": self.view(nonce_status, self.creator, 1),
+                "registered": self.view("isPermissionedPool(bytes32)(bool)", self.pool),
+                "slot": self.run.call(self.run.state_view, "getSlot0(bytes32)(uint160,int24,uint24,uint24)",
+                                      self.pool),
+            }
+
+        reject(self.run, "policy-venue-creation-nonce-denied",
+               (revoked, _wallet("sign", 10, "--no-hash", revoked_digest)), (self.creator, 2), authorization_state)
+        self.run.govern("venue-create", CREATE_VENUE, params,
                         _wallet("sign", 10, "--no-hash", digest))
         require(self.view("isPermissionedPool(bytes32)(bool)", self.pool) is True
                 and self.view(nonce_status, self.creator, 1) is True,
@@ -199,6 +214,37 @@ class Venue:
         require(self.run.scalar(self.posm, OWNER, self.token_id).lower() == self.lp.lower()
                 and int(self.run.scalar(self.posm, "getPositionLiquidity(uint256)(uint128)", self.token_id)) == LP_SIZE,
                 "venue LP ownership or liquidity drift")
+
+    def reject_swap(self, label, error_args, *, trader=None):
+        trader = trader or self.trader
+        run = self.run
+        index = self.assets.index(run.statics)
+
+        def state():
+            return {
+                "market": self.view(MARKET, self.pool),
+                "slot": run.call(run.state_view, "getSlot0(bytes32)(uint160,int24,uint24,uint24)", self.pool),
+                "liquidity": run.scalar(run.state_view, "getLiquidity(bytes32)(uint128)", self.pool),
+                "wallet": tuple(self.balance(asset, trader) for asset in self.assets),
+                "fees": tuple((self.creator_credit(asset), self.total_credit(asset), self.view(TREASURY, asset))
+                              for asset in self.assets),
+                "permit": run.call(self.permit2, "allowance(address,address,address)(uint160,uint48,uint48)",
+                                   trader, run.statics, self.router),
+                "venue": self.view(VENUE, self.pool),
+            }
+
+        reject(run, label, ((self.key, index == 0, SWAP_SIZE, 1, "0x"), self.deadline), error_args, state,
+               target=self.router, sender=trader, hook=self.hook)
+
+    def check_router_permissions(self):
+        run = self.run
+        run.govern(None, SET_TRUST, self.router, False)
+        self.reject_swap("policy-venue-untrusted-router-denied", (self.router,))
+        run.govern(None, SET_TRUST, self.router, True)
+        # The LP can mint into this venue with its liquidity-only permission.
+        # Give it the same router allowance as the trader to isolate the swap permission.
+        self.permit(run.statics, self.router, self.lp, SWAP_SIZE)
+        self.reject_swap("policy-venue-unpermissioned-trader-denied", (self.pool, self.lp, 1), trader=self.lp)
 
     def swap(self, label, terms, input_token):
         index = self.assets.index(input_token)
@@ -299,9 +345,23 @@ class Venue:
 
         args = (self.pool, self.updated_terms, 2, self.deadline, self.agreement)
         digest = self.view("permissionedTermsDigest" + TERMS + "(bytes32)", *args)
-        self.run.govern("venue-terms", "applyPermissionedPoolTerms" + TERMS[:-1] + ",bytes)",
-                        *args, _wallet("sign", 11, "--no-hash", digest))
+        authorization = _wallet("sign", 11, "--no-hash", digest)
+        def current_terms():
+            return {"venue": self.view(VENUE, self.pool),
+                    "creator": self.run.call(self.diamond, configuration, self.pool),
+                    "economics": self.run.scalar(self.hook, f"poolEconomics(bytes32)({ECONOMICS})", self.pool)}
+
+        reject(self.run, "policy-venue-terms-former-creator-denied",
+               (*args, _wallet("sign", 10, "--no-hash", digest)), (self.successor,), current_terms)
+        bad_terms = (10_001, *self.updated_terms[1:])
+        bad_args = (self.pool, bad_terms, *args[2:])
+        bad_digest = self.view("permissionedTermsDigest" + TERMS + "(bytes32)", *bad_args)
+        reject(self.run, "policy-venue-fee-over-limit",
+               (*bad_args, _wallet("sign", 11, "--no-hash", bad_digest)), (), current_terms)
+        self.run.govern("venue-terms", APPLY_TERMS, *args, authorization)
         self.check(self.successor, controller, 3, self.updated_terms)
+        reject(self.run, "policy-venue-terms-replayed-nonce-denied",
+               (*args, authorization), (self.pool, 3, 2), current_terms)
 
         replacement = self.create_controller(self.successor, "replacement-create")
         self.status(replacement, self.successor, True, "replacement-halt")
@@ -311,6 +371,7 @@ class Venue:
                         *args, _wallet("sign", 11, "--no-hash", digest))
         self.check(self.successor, replacement, 4, self.updated_terms)
         self.permissions(replacement, self.successor, "replacement-permissions")
+        self.reject_swap("policy-venue-halted-swap-denied", (self.pool,))
         self.status(replacement, self.successor, False, "replacement-activate")
         return replacement
 
@@ -323,6 +384,7 @@ class Venue:
                 "permissioned pool liquidity remained after forced unwind")
         self.run.govern("venue-retire", "decommissionPermissionedPool(bytes32)", self.pool)
         self.check(self.successor, controller, 4, self.updated_terms, retired=True)
+        self.reject_swap("policy-venue-retired-swap-denied", (self.pool,))
         credit_signature = "creditOf(bytes32,address,address)(uint256)"
         for index, asset in enumerate(self.assets):
             indexed = [self.pool, self.lp, asset]
@@ -369,9 +431,10 @@ def exercise(run):
     venue.permissions(controller, venue.creator, "permissions")
     venue.mint()
     # Alice funds the distinct trading actor through a regular ERC-20 transfer.
-    funding = 2 * SWAP_SIZE
+    funding = 3 * SWAP_SIZE
     venue.send(None, run.statics, venue.lp, "transfer(address,uint256)", venue.trader, funding)
     venue.permit(run.statics, venue.router, venue.trader, funding)
+    venue.check_router_permissions()
     venue.swap("swap-before", INITIAL_TERMS, run.statics)
     replacement = venue.handover(controller)
     venue.swap("swap-after", venue.updated_terms, run.statics)

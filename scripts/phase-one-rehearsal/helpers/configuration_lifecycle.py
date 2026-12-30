@@ -1,7 +1,8 @@
 """Exercise the deployed Safe's governance and configuration paths."""
 
 from execution_evidence import require
-from phase_two_runtime import GAUGE_RESERVE, OWNER, POOL, STAKE_POSITION, data
+from lifecycle_outcomes import balances, public_swap_args, public_swap_state, reject, require_swap_resume
+from phase_two_runtime import GAUGE_RESERVE, LP_LEG, OWNER, POOL, REVENUE, STAKE_POSITION, UNIT, data
 
 GUARDIAN = "guardian()(address)"
 PAUSED_ACTIONS = "pausedActions()(uint256)"
@@ -40,7 +41,39 @@ def _expect_swaps(run, pool_id, paused, quarantined):
             "pool swap availability readback mismatch")
 
 
-def controls(run, pool_id):
+def _pause_operation(run, action, mask, pool_id, key, position_id):
+    diamond = run.diamond
+    if action == "liquidity":
+        def state():
+            return {
+                "leg": run.scalar(diamond, LP_LEG, position_id, pool_id),
+                "liquidity": run.scalar(run.state_view, "getLiquidity(bytes32)(uint128)", pool_id),
+                "wallet": balances(run, key[:2], run.bob),
+                "allowances": tuple(run.scalar(token, "allowance(address,address)(uint256)", run.bob, diamond)
+                                    for token in key[:2]),
+            }
+
+        args = (position_id, pool_id, (10 * UNIT, UNIT, UNIT, run.deadline()))
+        reject(run, "policy-liquidity-pause-denied", args, (mask,), state, target=diamond, sender=run.bob)
+    elif action == "treasury":
+        hook, asset = key[4], key[0]
+
+        def state():
+            return {
+                "pending": run.scalar(hook, REVENUE, pool_id, asset),
+                "creator": run.scalar(diamond, "creatorRevenue(bytes32,address)(uint256)", pool_id, asset),
+                "treasury": run.scalar(diamond, "treasuryAccrued(address)(uint256)", asset),
+                "custody": balances(run, (asset,), diamond),
+                "caller": balances(run, (asset,), run.liquidator),
+            }
+
+        require(sum(map(int, run.scalar(hook, REVENUE, pool_id, asset))) > 0,
+                "treasury pause needs accrued pool revenue")
+        reject(run, "policy-treasury-pause-denied", (pool_id, asset), (mask,), state,
+               target=diamond, sender=run.liquidator)
+
+
+def controls(run, pool_id, position_id):
     """Exercise the guardian and Safe while the owned General V2 position is active."""
     diamond = run.diamond
     registered_id, key, kind, decommissioned, *_ = run.scalar(diamond, POOL, pool_id)
@@ -61,25 +94,43 @@ def controls(run, pool_id):
     run.govern("config-guardian", "setGuardian(address)", guardian)
     require(run.scalar(diamond, GUARDIAN).lower() == guardian.lower(), "guardian update missing")
 
+    def pause_state():
+        return {"guardian": run.scalar(diamond, GUARDIAN), "actions": run.scalar(diamond, PAUSED_ACTIONS)}
+
+    reject(run, "policy-guardian-pause-denied", (PAUSE_ACTIONS[0][1],), (run.liquidator,), pause_state,
+           target=diamond, sender=run.liquidator)
     for action, mask in PAUSE_ACTIONS:
         run.send(f"config-pause-{action}", diamond, data("pause(uint256)", mask), sender=guardian)
         require(run.scalar(diamond, "isPaused(uint256)(bool)", mask) is True
                 and int(run.scalar(diamond, PAUSED_ACTIONS)) == baseline | mask,
                 f"{action} action pause readback mismatch")
+        if action == "liquidity":
+            reject(run, "policy-guardian-unpause-denied", (mask,), (guardian, run.owner), pause_state,
+                   target=diamond, sender=guardian)
+        _pause_operation(run, action, mask, pool_id, key, position_id)
         run.govern(f"config-resume-{action}", "unpause(uint256)", mask)
         require(run.scalar(diamond, "isPaused(uint256)(bool)", mask) is False
                 and int(run.scalar(diamond, PAUSED_ACTIONS)) == baseline,
                 f"{action} action pause remains set")
 
+    def reject_swap(label):
+        reject(run, label, public_swap_args(tuple(key), True, -10**15), (pool_id,),
+               lambda: public_swap_state(run, key, pool_id, run.alice),
+               target=run.candidate["router"], sender=run.alice, hook=key[4])
+
     run.send("config-pool-quarantine", diamond, data("quarantineProtocolPool(bytes32)", pool_id), sender=guardian)
     _expect_swaps(run, pool_id, paused=False, quarantined=True)
+    reject_swap("policy-quarantine-swap-denied")
     run.govern("config-pool-release", "releaseProtocolPoolQuarantine(bytes32)", pool_id)
     _expect_swaps(run, pool_id, paused=False, quarantined=False)
+    require_swap_resume(run, "policy-quarantine-swap-resumed", tuple(key), 10**15)
 
     run.send("config-swap-pause", diamond, data("pauseProtocolSwaps()"), sender=guardian)
     _expect_swaps(run, pool_id, paused=True, quarantined=False)
+    reject_swap("policy-global-pause-swap-denied")
     run.govern("config-swap-resume", "unpauseProtocolSwaps()")
     _expect_swaps(run, pool_id, paused=False, quarantined=False)
+    require_swap_resume(run, "policy-global-pause-swap-resumed", tuple(key), 10**15)
 
     run.govern("config-guardian-restore", "setGuardian(address)", previous_guardian)
     require(run.scalar(diamond, GUARDIAN).lower() == previous_guardian.lower(), "guardian restore missing")
@@ -171,6 +222,13 @@ def exercise_reward_policy(run):
     allowance = "allowance(address,address)(uint256)"
     require(int(run.scalar(statics, allowance, bob, diamond)) == amount, "stake approval readback mismatch")
     run.send("config-reward-opt-in", diamond, data("optInRewardAssets(uint256,address[])", position, assets), sender=bob)
+    stake_mask = PAUSE_ACTIONS[-1][1]
+    run.govern(None, "pause(uint256)", stake_mask)
+    reject(run, "policy-stake-pause-denied", (position, amount), (stake_mask,),
+           lambda: {"principal": principal(), "stake": run.scalar(diamond, STAKE_POSITION, position),
+                    "allowance": run.scalar(statics, allowance, bob, diamond)},
+           target=diamond, sender=bob)
+    run.govern(None, "unpause(uint256)", stake_mask)
     run.send("config-stake", diamond, data("stake(uint256,uint256)", position, amount), sender=bob)
     balance, _, claims, selected = map(int, run.scalar(diamond, STAKE_POSITION, position))
     require((balance, claims, selected) == (amount, 0, len(assets))
@@ -194,6 +252,10 @@ def exercise_reward_policy(run):
     require((balance, claims, selected) == (amount, 0, 0)
             and not run.scalar(diamond, "positionRewardAssets(uint256)(address[])", position),
             "reward opt-out did not clear selections while preserving stake")
+    reject(run, "policy-reward-opt-in-restricted", (position, [weth]), (weth,),
+           lambda: {"principal": principal(), "liabilities": liabilities(),
+                    "assets": run.scalar(diamond, "positionRewardAssets(uint256)(address[])", position)},
+           target=diamond, sender=bob)
     run.send("config-unstake", diamond, data("unstake(uint256,uint256,address)", position, amount, bob), sender=bob)
     require(principal() == before and run.scalar(diamond, closable, position) is True,
             "unstake did not return Bob's principal and restore the empty position")
@@ -202,4 +264,11 @@ def exercise_reward_policy(run):
     require(run.scalar(diamond, restricted, weth) is False
             and int(run.scalar(diamond, nonce_view, weth)) == nonce + 1, "reward restriction was not removed")
     require(run.scalar(diamond, accrual, weth) is True, "WETH staker reward accrual did not resume after removal")
+    run.send("policy-reward-opt-in-restored", diamond,
+             data("optInRewardAssets(uint256,address[])", position, [weth]), sender=bob)
+    enrolled = run.scalar(diamond, "positionRewardAssets(uint256)(address[])", position)
+    require([asset.lower() for asset in enrolled] == [weth.lower()], "restored reward asset did not enroll")
+    run.send(None, diamond, data("optOutRewardAssets(uint256,address[])", position, [weth]), sender=bob)
+    require(run.scalar(diamond, closable, position) is True and principal() == before,
+            "restored reward enrollment left an empty position encumbered")
     require(liabilities() == reward_baseline, "reward policy rehearsal changed existing liabilities")

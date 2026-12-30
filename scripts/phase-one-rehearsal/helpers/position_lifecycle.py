@@ -1,6 +1,7 @@
 """Exercise the transfer of a funded PositionNFT inside the Phase 2 rehearsal."""
 
 from execution_evidence import require
+from lifecycle_outcomes import balances, reject
 from phase_two_runtime import (
     ALLOCATIONS, ALLOCATOR_REWARDS, LP_LEG, LP_REWARDS, OWNER, POOL, POSITION_STATE, STAKE_POSITION, ZERO,
     data, keccak,
@@ -188,6 +189,10 @@ def handover(run, position_id, pool_id, key):
     original_receiver, original_bps = run.call(diamond, ROYALTY)
     run.govern("position-royalty-max", SET_ROYALTY, operator, 1000)
     _check_royalty(run, position_id, operator, 1000)
+    reject(run, "policy-position-royalty-over-limit", (operator, 1001), (1001, 1000),
+           lambda: {"royalty": run.call(diamond, ROYALTY),
+                    "quote": run.call(diamond, "royaltyInfo(uint256,uint256)(address,uint256)",
+                                      position_id, SALE_PRICE)})
     run.send("position-token-approve", diamond, data("approve(address,uint256)", operator, position_id), sender=alice)
     require(run.scalar(diamond, APPROVED, position_id).lower() == operator.lower(), "token-specific approval missing")
     before, pending_before = _portfolio(run, position_id, pool_id, assets)
@@ -205,6 +210,23 @@ def handover(run, position_id, pool_id, key):
     require(all(after_amount >= before_amount for before_amount, after_amount in zip(pending_before, pending_after)),
             "position accrued rewards fell across the transfer")
     require(run.scalar(diamond, creator_view, pool_id).lower() == alice.lower(), "position transfer changed pool creator")
+
+    fees = "previewNativeLpFees(uint256,bytes32)(uint256,uint256)"
+    amounts = tuple(map(int, run.call(diamond, fees, position_id, pool_id)))
+    require(all(amount > 0 for amount in amounts), "position handover needs collectible LP fees")
+
+    def fee_state():
+        return {"owner": run.scalar(diamond, OWNER, position_id),
+                "approval": run.scalar(diamond, APPROVED, position_id),
+                "leg": run.scalar(diamond, LP_LEG, position_id, pool_id),
+                "fees": run.call(diamond, fees, position_id, pool_id),
+                "wallets": tuple(balances(run, assets, actor) for actor in (alice, bob, operator))}
+
+    args = (position_id, pool_id, *amounts, run.deadline())
+    reject(run, "policy-position-former-owner-denied", args, (position_id, alice), fee_state,
+           target=diamond, sender=alice)
+    reject(run, "policy-position-former-operator-denied", args, (position_id, operator), fee_state,
+           target=diamond, sender=operator)
 
     run.govern("position-royalty-zero", SET_ROYALTY, operator, 0)
     _check_royalty(run, position_id, ZERO, 0)

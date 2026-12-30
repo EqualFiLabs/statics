@@ -131,6 +131,9 @@ class HandoverRun:
             if token_id == MAIN and self.defect != "approval":
                 self.token_approval = lifecycle.ZERO
 
+    def deadline(self):
+        return 99999
+
     def govern(self, label, signature, receiver, bps):
         self.transactions.append((label, self.diamond, signature, (receiver, bps), "safe", 0))
         self.royalty = (receiver if bps else lifecycle.ZERO, bps)
@@ -141,6 +144,9 @@ class PositionHandoverTests(TestCase):
         encoder = patch.object(lifecycle, "data", side_effect=lambda signature, *args: (signature, args))
         encoder.start()
         self.addCleanup(encoder.stop)
+        rejection = patch.object(lifecycle, "reject")
+        self.reject = rejection.start()
+        self.addCleanup(rejection.stop)
 
     def test_moves_three_positions_and_preserves_economics(self):
         run = HandoverRun()
@@ -161,6 +167,11 @@ class PositionHandoverTests(TestCase):
         self.assertEqual(run.token_approval, lifecycle.ZERO)
         self.assertFalse(run.operator_approval)
         self.assertEqual(run.royalty, (run.treasury, 321))
+        self.assertEqual([(item.args[1], item.args[3]) for item in self.reject.call_args_list], [
+            ("policy-position-royalty-over-limit", (1001, 1000)),
+            ("policy-position-former-owner-denied", (MAIN, run.alice)),
+            ("policy-position-former-operator-denied", (MAIN, run.liquidator)),
+        ])
 
     def test_rejects_lost_approval_clearance_or_economic_state(self):
         for defect, message in (

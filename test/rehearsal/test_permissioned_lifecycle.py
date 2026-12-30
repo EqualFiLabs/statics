@@ -128,14 +128,20 @@ class PermissionedLifecycleTests(unittest.TestCase):
         quote = [[*lifecycle.assets, "3000", "60", self.hook], self.pool, str(venue.Q96), word(25)]
         initial = [self.pool, quote[0], self.creator, self.controller, False, "0", ["50", "0", ["8000", "1000", "1000", "0"]]]
         invalidated = [*initial[:5], "1", initial[6]]
-        self.run.scalar.side_effect = [False, False, True, quote, True, True, initial, invalidated]
+        revoked_quote = [*quote[:3], word(26)]
+        self.run.scalar.side_effect = [False, False, True, quote, revoked_quote, True, True, initial, invalidated]
         with (
             patch.object(lifecycle, "create_controller", return_value=self.controller),
             patch.object(venue, "data", side_effect=lambda signature, *args: (signature, *args)),
             patch.object(venue, "_wallet", return_value="authorization") as wallet,
+            patch.object(venue, "reject") as reject,
         ):
             self.assertEqual(lifecycle.open(), self.controller)
-        wallet.assert_called_once_with("sign", 10, "--no-hash", word(25))
+        self.assertEqual(wallet.call_args_list, [
+            call("sign", 10, "--no-hash", word(26)), call("sign", 10, "--no-hash", word(25)),
+        ])
+        self.assertEqual(reject.call_args.args[1], "policy-venue-creation-nonce-denied")
+        self.assertEqual(reject.call_args.args[2][0][8], 2)
         self.assertEqual(self.run.send.call_args_list, [
             call("venue-creation-nonce-invalidate", self.run.diamond,
                  ("invalidatePermissionedAuthorizationNonce(uint256)", 2), sender=self.creator),
@@ -237,8 +243,9 @@ class PermissionedLifecycleTests(unittest.TestCase):
         self.assertEqual(lifecycle.mock_calls, [
             call.open(), call.permissions(self.controller, self.creator, "permissions"), call.mint(),
             call.send(None, self.run.statics, self.run.alice, "transfer(address,uint256)",
-                      self.run.bob, 2 * venue.SWAP_SIZE),
-            call.permit(self.run.statics, lifecycle.router, self.run.bob, 2 * venue.SWAP_SIZE),
+                      self.run.bob, 3 * venue.SWAP_SIZE),
+            call.permit(self.run.statics, lifecycle.router, self.run.bob, 3 * venue.SWAP_SIZE),
+            call.check_router_permissions(),
             call.swap("swap-before", venue.INITIAL_TERMS, self.run.statics), call.handover(self.controller),
             call.swap("swap-after", lifecycle.updated_terms, self.run.statics), call.normalize_reward(),
             call.exit(replacement),

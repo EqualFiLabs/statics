@@ -162,10 +162,12 @@ class NativeLifecycleTest(unittest.TestCase):
             patch.object(cycle, "view", side_effect=views),
             patch.object(cycle, "send", return_value="receipt") as send,
             patch.object(cycle, "exit") as exit_leg,
+            patch.object(cycle, "reject_retired_swap") as reject,
             patch.object(cycle, "balance", side_effect=[100, 100, 107, 114]),
             patch.object(cycle, "event", side_effect=[[7], [14]]) as event,
         ):
             cycle.finish_gauge()
+        reject.assert_called_once_with()
         self.assertEqual(exit_leg.call_args_list, [
             call("native-managed-exit", 11, 13, 10 * native.UNIT), call("native-attached-exit", 12, 14, native.UNIT),
         ])
@@ -186,6 +188,7 @@ class NativeLifecycleTest(unittest.TestCase):
             patch.object(cycle, "view", side_effect=views),
             patch.object(cycle, "send"),
             patch.object(cycle, "exit"),
+            patch.object(cycle, "reject_retired_swap"),
             patch.object(cycle, "balance", side_effect=[100, 100, 107, 113]),
             patch.object(cycle, "event", side_effect=[[7], [14]]),
             self.assertRaisesRegex(ValueError, "aggregate payout drifted"),
