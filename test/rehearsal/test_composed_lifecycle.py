@@ -330,6 +330,43 @@ class ComposedLifecycleTest(unittest.TestCase):
         ):
             self.cycle.fund_global_rewards()
 
+    def test_finalize_reconciles_treasury_with_cast_decimal_revenue(self):
+        self.cycle.pool, self.cycle.pol_id = "0x" + "21" * 32, 43
+        self.cycle.pol_account = "0x" + "22" * 32
+        self.cycle.creator_baseline = [0, 0]
+        self.run.deadline = Mock(return_value=250)
+        self.run.scalar = Mock(side_effect=lambda _target, signature, *_args:
+                               ["0"] * 4 if signature == composed.REVENUE else "0")
+        active, inactive = [None] * 7 + [True], [None] * 7 + [False]
+        retired = [None, None, None, True, None, None, self.run.bob, None, None, None, "0"]
+
+        for pending in ("0", "1"):
+            with self.subTest(pending=pending):
+                before_close = dict(polPosition=active, polCustody=[50, 70])
+                before = dict(polPosition=inactive, polCustody=[53, 75], pendingPol=[0, 0],
+                              hookRevenue=[["0", "0", pending, "0"], ["0"] * 4],
+                              diamond=[200, 400], globalReserve=[200, 400], feeCustody=[100, 200], treasury=[40, 70])
+                after = before | dict(polCustody=[0, 0], feeCustody=[153, 275], treasury=[93, 145])
+                with (
+                    patch.object(self.cycle, "finalization_state", side_effect=[before_close, before, after]),
+                    patch.object(self.cycle, "reject_finalization") as reject_replay,
+                    patch.object(self.cycle, "view", side_effect=[address(10), retired, inactive]),
+                    patch.object(self.cycle, "amount", return_value=0),
+                    patch.object(self.cycle, "balance", return_value=0),
+                    patch.object(self.cycle, "pay"),
+                    patch.object(self.cycle, "reconcile_gauge"),
+                    patch.object(self.cycle, "reconcile_custody"),
+                    patch.object(composed, "event_words", side_effect=[[[3, 5]], [[53, 75]]]),
+                ):
+                    self.run.state_view = address(11)
+                    if pending == "0":
+                        self.cycle.finish_pool()
+                        reject_replay.assert_called_once_with("accounting-decommission-finalized", (self.cycle.pool,))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "did not move all retained POL"):
+                            self.cycle.finish_pool()
+                        reject_replay.assert_not_called()
+
     def test_credit_requires_exact_wallet_delta_after_the_mined_claim(self):
         sender, receiver, token = self.run.liquidator, self.run.bob, self.run.weth
         args = ("0x" + "21" * 32, token, receiver, 12)

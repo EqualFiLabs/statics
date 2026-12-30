@@ -512,7 +512,7 @@ class ComposedLifecycle:
         after = self.finalization_state()
         routed = before["polCustody"]
         require(min(routed) > 0 and before["pendingPol"] == [0, 0]
-                and all(tuple(revenue) == (0, 0, 0, 0) for revenue in before["hookRevenue"])
+                and all(tuple(map(int, revenue)) == (0, 0, 0, 0) for revenue in before["hookRevenue"])
                 and after["polCustody"] == [0, 0] and after["diamond"] == before["diamond"]
                 and after["globalReserve"] == before["globalReserve"]
                 and all([new - old for new, old in zip(after[key], before[key])] == routed
