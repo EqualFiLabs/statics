@@ -242,8 +242,14 @@ block hashes, and nested path. A standalone call identifies the journal line
 and block hash. Conversion paths are relative to the release directory. Other
 paths are relative to the rehearsal run.
 
-`selector-witnesses.json` freezes a selected raw observation per selector and
-shares the underlying trace when several selectors ran in the same transaction.
+`selector-witnesses.json` freezes a selected qualification observation per
+selector and one reverting frame for each selector reported as reverted.
+The release requires each of the 43 reverting signatures from the previous
+qualification, with room for additional signatures as the rehearsal expands.
+The baseline applies to canonical signatures and their installed facets.
+Incidental revert payloads can vary. The four installer cases still require
+their exact named errors with rollback. Witnesses share the underlying trace
+when several selectors ran in the same transaction.
 The release manifest binds both files and the installed inventory by SHA-256.
 Production preflight rechecks the witnesses against the frozen ABI, original
 Diamond and exact cut. Standalone reads decode against the frozen ABI. Mined
@@ -251,6 +257,48 @@ success requires dispatch to the installed facet and a successful transaction
 and call ancestry. Earlier setup and installation calls remain separately
 identified. `primarySuccessful` tracks the main and wallet lifecycles.
 `successful` includes eligible conversion and later Morpho observations.
+
+### Functional outcomes and formal specifications
+
+`outcome-evidence.json` carries named main, wallet payout and quote-credit
+outcomes from the same rehearsal. The release binds its digest and semantic
+counts to the existing cut, fork pin and post-upgrade checkpoint. Production
+preflight recomputes the digest and independently checks case identity,
+canonical calldata, mined status, installed target where applicable, typed
+revert data and rollback. The new negative main cases use exact error data and
+case-specific state. Wrapped swap rejections are checked against the matching
+failed hook callback in the trace. Repeated runtime bytecode in rollback
+snapshots is represented by per-address SHA-256 digests.
+
+Swap recovery requires matching caller, target and calldata after the
+rejection, plus paid and received token movements on public swaps. The late
+aggregated claim checks receipt and trace ordering across the successful
+global and LP claim frames and the failing allocator frame. The retained
+individual claims reuse the failed batch's position, reward sources and
+recipient. Successful aggregated claims reconcile the component events to one
+transfer per currency. The flash retry binds the rejected limit, full principal
+and actual repayment including the fee. The wallet batch checks a failed late
+transfer followed by a successful payment to the same recipient. Quote-credit
+rechecks the funded endpoints, sampled fee splits, third-party payer and the
+surviving routes in the impaired branch.
+
+The portable bundle carries a source-checked property map. Each entry lists
+the existing harness or specification path, its property identifiers and
+source digest, the associated mined cases, and scope limits. It covers
+emergency controls, reward restrictions, gauge reserves and allocator fees,
+Genesis claims and links, holder payouts and accrual, basket credit backing,
+quote credit, credit revenue and conversion custody. Qualification validates
+that the identifiers still exist and the listed cases have evidence. The map
+records source relationships. Its premises include the modeled
+production storage, bounded balances, configured actors, measured transfers and
+the limits of each harness. The fork exercises a finite set of pinned states.
+
+Venue controller and nonce transitions, the Safe cut retry, nested flash and LP
+flows, and multi-source batch composition have fork workflow coverage. At runtime the
+rehearsal checks additional live fork reads, including gauge reserve changes at
+the cutoff, exact enabled policy state, all payout balance changes and the
+full wallet transition matrix. Portable preflight rechecks the retained
+receipt, trace, snapshot and event evidence described above.
 
 The Genesis sequence uses the existing governance and Treasury Safes, deployed
 collection, registry, fee receiver and vault. It checkpoints real Doppler

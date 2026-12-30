@@ -116,6 +116,22 @@ def _fixture(market, candidate, original, size):
     return direct_pool
 
 
+def validate_credit_effects(effects, market, direct_pools, *, extended):
+    require(effects["third-party-repay"]["borrower"] == market["buyer"]
+            and effects["third-party-repay"]["actor"] == market["holder"]
+            and market["holder"] != market["buyer"],
+            "third-party credit payment used the borrower")
+    require(all(effects[name]["poolSwaps"] == direct_pools for name in COMMON),
+            "credit baseline swap sequence omits the liquidity routes")
+    if extended:
+        require(all(effects[name]["preset"] and len(effects[name]["poolSwaps"]) == len(market["assets"]) + 1
+                    for name in ("preset-borrow", "preset-extend", "preset-repay")),
+                "credit preset cases must exercise multiple hops")
+        require(effects["impaired-repay"]["skippedAssets"] == market["assets"][-1:]
+                and effects["impaired-repay"]["poolSwaps"] == direct_pools[:-1],
+                "credit impaired accounting missed the surviving constituent routes")
+
+
 def _execution(row, effect, market, operation, error, *, inline=None, commitment=None):
     receipt, tx, trace = (row[key] for key in ("receipt", "transaction", "trace"))
     signature = CREDIT_SIGNATURES[operation]
@@ -429,18 +445,10 @@ def _branch(evidence, size, candidate, original, anchor):
             gas[signature] = max(gas.get(signature, 0), used)
     require(seen == set(effects) and latest == report["endBlock"] and report["reverted"] == len(failures) + (size == 4)
             and {"borrow", "repay", "redeem"}.issubset(kinds), "credit receipt matrix is incomplete")
-    require(effects["third-party-repay"]["actor"] != effects["third-party-repay"]["borrower"],
-            "third-party credit payment used the borrower")
-    require(all(effects[name]["poolSwaps"] == direct_pools for name in COMMON),
-            "credit baseline swap sequence omits the liquidity routes")
+    validate_credit_effects(effects, market, direct_pools, extended=size == 4)
     if size == 4:
-        require(all(effects[name]["preset"] and len(effects[name]["poolSwaps"]) == size + 1
-                    for name in ("preset-borrow", "preset-extend", "preset-repay")),
-                "credit preset cases must exercise multiple hops")
-        require(effects["impaired-repay"]["skippedAssets"] == market["assets"][-1:]
-                and effects["impaired-repay"]["poolSwaps"] == direct_pools[:-1]
-                and {"recover", "extend", "fund", "claim-direct", "credit-staker-claim",
-                     "credit-policy-not-owner"}.issubset(kinds), "credit recovery or impaired accounting missing")
+        require({"recover", "extend", "fund", "claim-direct", "credit-staker-claim",
+                 "credit-policy-not-owner"}.issubset(kinds), "credit recovery accounting missing")
     _check_case_views(evidence, case, report, market["core"], known_blocks)
     policy_view, = [view for view in evidence.rows(f"{case}/observed-views.jsonl")
                     if view["selector"] == _sig(CREDIT_FEE_VIEW)[:10]]

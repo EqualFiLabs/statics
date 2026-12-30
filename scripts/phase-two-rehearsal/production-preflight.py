@@ -19,6 +19,7 @@ from phase_two_pin import (CANDIDATE_ROLES as ROLES, CONVERSION_SIGNATURES, CONV
                            FACET_COUNT, SELECTOR_COUNT, BLOCK_ENV, HASH_ENV, CHAIN_ID, fork_pin)
 from wallet_evidence import validate_wallet_summary
 from selector_evidence import validate_coverage
+from outcome_evidence import validate_outcomes
 from phase_two_runtime import ZERO, abi, command, data, decoded, keccak, selector  # noqa: E402
 from packed_amounts import unpack_amounts  # noqa: E402
 
@@ -277,7 +278,7 @@ def selector_inventory(simulated):
     return result
 
 
-def validate_release_manifest(release, simulated, coverage, witnesses, release_dir):
+def validate_release_manifest(release, simulated, coverage, witnesses, release_dir, *, outcomes):
     without_id = dict(release)
     release_id = without_id.pop("releaseId", None)
     require(release_id == digest(without_id), "release manifest digest drift")
@@ -320,6 +321,10 @@ def validate_release_manifest(release, simulated, coverage, witnesses, release_d
         require(digest(artifact) == release.get("contracts", {}).get(name, {}).get("artifactSha256"),
                 "selector coverage artifact digest drift: " + name)
     validate_coverage(release_dir, simulated, original, coverage, witnesses)
+    expected_outcomes = evidence.get("functionalOutcomes", {})
+    require(digest(outcomes) == expected_outcomes.get("sha256"), "functional outcome evidence digest drift")
+    counts = validate_outcomes(outcomes, simulated, original, coverage, witnesses)
+    require(counts == expected_outcomes.get("counts"), "functional outcome evidence counts drift")
     return routes
 
 
@@ -474,8 +479,9 @@ class Preflight:
         inventory, _ = load_json(self.release_dir / "combined-contracts.json", "frozen combined selector inventory")
         coverage, _ = load_json(self.release_dir / "selector-coverage.json", "frozen selector coverage")
         witnesses, _ = load_json(self.release_dir / "selector-witnesses.json", "frozen selector witnesses")
+        outcomes, _ = load_json(self.release_dir / "outcome-evidence.json", "frozen functional outcome evidence")
         self.expected_selector_artifacts = validate_release_manifest(self.release, inventory, coverage, witnesses,
-                                                                      self.release_dir)
+                                                                    self.release_dir, outcomes=outcomes)
         conversion = self.release.get("conversion", {})
         require(conversion.get("facetCount") == FACET_COUNT and conversion.get("selectorCount") == SELECTOR_COUNT,
                 "release evidence does not cover the full conversion receipt matrix")

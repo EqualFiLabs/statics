@@ -466,6 +466,18 @@ class ProductionPreflightInputTest(unittest.TestCase):
                 broken._assert_action_semantics("basket-prepare", missing_factory)
 
     def test_release_manifest_and_artifact_digests_are_recomputed(self):
+        from selector_evidence import REVERTED_SIGNATURES
+
+        retained_installers = tuple(item for item in REVERTED_SIGNATURES
+                                    if item in {signature for _, signature, _ in INSTALLERS})
+        reverted_policy = patch("selector_evidence.REVERTED_SIGNATURES", retained_installers)
+        reverted_policy.start()
+        self.addCleanup(reverted_policy.stop)
+        outcomes = {"fixture": "named outcomes"}
+        outcome_counts = {"mainSuccessful": 1, "mainReverted": 1}
+        validate = patch.object(p, "validate_outcomes", return_value=outcome_counts)
+        validate.start()
+        self.addCleanup(validate.stop)
         original = json.loads((p.ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
         conversion = {p.selector(signature): "BasketConversionFacet" for signature in p.CONVERSION_SIGNATURES}
         credit = {p.selector(signature): "BasketCreditConversionFacet" for signature in p.CREDIT_SIGNATURES}
@@ -509,19 +521,31 @@ class ProductionPreflightInputTest(unittest.TestCase):
         evidence["selectorCoverage"] = dict(sha256=p.digest(coverage), counts=coverage["counts"],
                                             cutTransactionHash=coverage["cutTransactionHash"],
                                             witnessesSha256=p.digest(witnesses))
+        evidence["functionalOutcomes"] = dict(sha256=p.digest(outcomes), counts=outcome_counts)
         release = dict(format=3, commit="candidate", rehearsal=evidence,
                        conversion=dict(forkBlock=block, forkBlockHash=block_hash,
                                        postUpgradeBlock=wallets["postUpgradeBlock"]),
                        contracts={name: {"artifactSha256": p.digest(artifacts[name])} if name in artifacts else {}
                                   for name in set(p.ROLES.values()) | set(artifacts)})
         release["releaseId"] = p.digest(release)
-        self.assertEqual(p.validate_release_manifest(release, simulated, coverage, witnesses, destination), selectors | conversion | credit | lending)
+        self.assertEqual(p.validate_release_manifest(release, simulated, coverage, witnesses, destination, outcomes=outcomes), selectors | conversion | credit | lending)
+        with self.assertRaisesRegex(ValueError, "functional outcome evidence digest"):
+            p.validate_release_manifest(release, simulated, coverage, witnesses, destination, outcomes={})
+        revised = deepcopy(release)
+        revised["rehearsal"]["functionalOutcomes"]["counts"] = {"mainSuccessful": 99}
+        del revised["releaseId"]
+        revised["releaseId"] = p.digest(revised)
+        with self.assertRaisesRegex(ValueError, "functional outcome evidence counts"):
+            p.validate_release_manifest(revised, simulated, coverage, witnesses, destination, outcomes=outcomes)
+        with patch.object(p, "validate_outcomes", side_effect=ValueError("missing named outcome")):
+            with self.assertRaisesRegex(ValueError, "missing named outcome"):
+                p.validate_release_manifest(release, simulated, coverage, witnesses, destination, outcomes=outcomes)
         wrong_facet = json.loads(json.dumps(simulated))
         wrong_facet["contracts"]["facet-LendingFacet"]["artifact"] = "BasketAdminFacet"
         with self.assertRaisesRegex(ValueError, "credit allocation routing"):
             p.selector_inventory(wrong_facet)
         with self.assertRaisesRegex(ValueError, "coverage digest"):
-            p.validate_release_manifest(release, simulated, {}, witnesses, destination)
+            p.validate_release_manifest(release, simulated, {}, witnesses, destination, outcomes=outcomes)
         for field, value in [("counts", {}), ("selectors", {}), ("postUpgradeBlock", {}),
                              ("sourceCommit", "other"), ("cutTransactionHash", "0x" + "5" * 64)]:
             drift = coverage | {field: value}
@@ -530,25 +554,25 @@ class ProductionPreflightInputTest(unittest.TestCase):
             del changed["releaseId"]
             changed["releaseId"] = p.digest(changed)
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "selector coverage"):
-                p.validate_release_manifest(changed, simulated, drift, witnesses, destination)
+                p.validate_release_manifest(changed, simulated, drift, witnesses, destination, outcomes=outcomes)
         no_wallets = json.loads(json.dumps(release))
         del no_wallets["rehearsal"]["walletCases"]
         del no_wallets["releaseId"]
         no_wallets["releaseId"] = p.digest(no_wallets)
         with self.assertRaises(ValueError):
-            p.validate_release_manifest(no_wallets, simulated, coverage, witnesses, destination)
+            p.validate_release_manifest(no_wallets, simulated, coverage, witnesses, destination, outcomes=outcomes)
 
         missing = {key: value for key, value in release.items() if key != "releaseId"}
         missing["contracts"] = {}
         missing["releaseId"] = p.digest(missing)
         with self.assertRaisesRegex(ValueError, "qualified deployment"):
-            p.validate_release_manifest(missing, simulated, coverage, witnesses, destination)
+            p.validate_release_manifest(missing, simulated, coverage, witnesses, destination, outcomes=outcomes)
         changed = json.loads(json.dumps(release))
         changed["format"] = 1
         with self.assertRaisesRegex(ValueError, "manifest digest"):
-            p.validate_release_manifest(changed, simulated, coverage, witnesses, destination)
+            p.validate_release_manifest(changed, simulated, coverage, witnesses, destination, outcomes=outcomes)
         with self.assertRaisesRegex(ValueError, "inventory digest"):
-            p.validate_release_manifest(release, simulated | {"forkBlock": block + 1}, coverage, witnesses, destination)
+            p.validate_release_manifest(release, simulated | {"forkBlock": block + 1}, coverage, witnesses, destination, outcomes=outcomes)
         for field, value in [("forkBlock", block + 1), ("forkBlockHash", "0x" + "a" * 64),
                              ("postUpgradeBlock", {})]:
             changed = json.loads(json.dumps(release))
@@ -556,7 +580,7 @@ class ProductionPreflightInputTest(unittest.TestCase):
             del changed["releaseId"]
             changed["releaseId"] = p.digest(changed)
             with self.subTest(field=field), self.assertRaises(ValueError):
-                p.validate_release_manifest(changed, simulated, coverage, witnesses, destination)
+                p.validate_release_manifest(changed, simulated, coverage, witnesses, destination, outcomes=outcomes)
 
         def reject(adjust, message):
             report = deepcopy(coverage)
@@ -568,7 +592,7 @@ class ProductionPreflightInputTest(unittest.TestCase):
             del revised["releaseId"]
             revised["releaseId"] = p.digest(revised)
             with self.assertRaisesRegex(ValueError, message):
-                p.validate_release_manifest(revised, simulated, report, proof, destination)
+                p.validate_release_manifest(revised, simulated, report, proof, destination, outcomes=outcomes)
 
         from selector_evidence import _witness_key, totals
 

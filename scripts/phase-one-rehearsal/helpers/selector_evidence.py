@@ -10,6 +10,61 @@ from phase_two_runtime import FIELDS, keccak
 from phase_two_pin import SELECTOR_COUNT
 
 
+# Signatures with post-cut reverting frames in the previous qualification.
+# This is a minimum set. An incidental error payload is not a required invariant.
+REVERTED_SIGNATURES = (
+    "activateProtocolPoolPol(bytes32)",
+    "authorizeBasketPoolClaim(bytes32,address,address,uint256)",
+    "authorizeBasketPoolSettlement(bytes32,int256,uint8)",
+    "beginBasketArbitrage(uint256,uint256,address)",
+    "borrow(uint256,uint256,address)",
+    "borrowAndProvideLiquidity(uint256,uint256,(address,int24,int24,uint256,uint256,uint256,uint256)[],"
+    "address)",
+    "borrowToQuote(bytes32,uint256,(uint256,uint256,bytes,bytes32,(address[],(address,address,uint24,"
+    "int24,address)[],bytes[])[]))",
+    "claimBasketHolderRewardFor(uint256,address,address)",
+    "claimBasketHolderRewards(uint256,uint32)",
+    "claimCreatorRevenue(bytes32,address,address,uint256)",
+    "claimForMany(uint256,address,address[])",
+    "claimGenesisTreasuryRewards(address,address)",
+    "continueBasketLaunch(uint256,(uint24,int24,uint160,uint256,bool)[],uint256[],uint256,uint256)",
+    "createBasketMarket((address,address,uint24,int24,uint160,uint256,uint256,bool))",
+    "createBasketPrepared((string,string,address[],uint256[],(uint256,uint256)[],(uint256,uint256)[],"
+    "uint16,uint16,uint16,uint16,uint16,uint40),(uint24,int24,uint160,uint256,bool)[],uint256[],uint256,bytes32)",
+    "createPool((address,address,uint24,int24,uint160,(uint16,uint16),address,bool,uint256,uint256),bytes)",
+    "endBasketArbitrage()",
+    "extend(uint256,bytes)",
+    "extendWithQuote(bytes32,uint256,(uint256,uint256,bytes,bytes32,(address[],(address,address,uint24,"
+    "int24,address)[],bytes[])[]))",
+    "flashLoanAsset(address,uint256,address,bytes)",
+    "fundBasketHolderRewards(uint256,address,uint256)",
+    "installBasketHook(address,address)",
+    "installCanonicalPoolIntegration(address,address)",
+    "installLiquidityManager(address)",
+    "installPermissionedPoolIntegration(address,address,address,address)",
+    "markBasketAssetImpaired(uint256,address)",
+    "mint(uint256,uint256,address,bytes)",
+    "onGenesisRecovery(uint256,address)",
+    "prefundBasketConversion(bytes32,address,uint256)",
+    "prepareBasketToken((string,string,address[],uint256[],(uint256,uint256)[],(uint256,uint256)[],"
+    "uint16,uint16,uint16,uint16,uint16,uint40),(uint24,int24,uint160,uint256,bool)[],uint256[],uint256,uint256)",
+    "recover(uint256)",
+    "redeem(uint256,uint256,address,bytes)",
+    "redeemImpaired(uint256,uint256,address,bytes)",
+    "repay(uint256)",
+    "repayWithQuote(bytes32,uint256,(uint256,uint256,bytes,bytes32,(address[],(address,address,uint24,"
+    "int24,address)[],bytes[])[]))",
+    "setBasketCreditFeeAllocation(uint16,uint16)",
+    "setBasketDistributor(uint256,address,bool)",
+    "setSingleAssetFlashFeeBps(uint16)",
+    "settleBasketArbitrageInput(address,address,uint256)",
+    "settleBasketArbitrageOutput(address,address,uint256)",
+    "unwindBasketLiquidity(uint256,address)",
+    "unwindBasketMarket(bytes32)",
+    "validateBasketPool(bytes32,uint8,address)",
+)
+
+
 def jsonl(path):
     with path.open() as stream:
         for line in stream:
@@ -253,6 +308,23 @@ def _qualified_references(coverage):
     return references
 
 
+def _required_reversions(coverage, qualified):
+    rows = coverage["selectors"]
+    required = {selector(signature): signature for signature in REVERTED_SIGNATURES}
+    references = {}
+    for selected, signature in required.items():
+        require(rows.get(selected, {}).get("signature") == signature, "required reverted selector absent: " + signature)
+    for selected, row in rows.items():
+        samples = [(source, row["evidence"][source]["reverted"])
+                   for source in ("main", "wallet", "wallet-setup", "conversion", "morpho")
+                   if "reverted" in row["evidence"].get(source, {})]
+        if selected in required:
+            require(samples, "required post-cut selector reversion missing: " + required[selected])
+        if samples and qualified[selected][1] != "reverted":
+            references[selected] = samples[0]
+    return references
+
+
 def _witness_key(source, reference):
     return f'{source}:{reference["file"]}:{reference.get("line", 0)}'
 
@@ -274,7 +346,10 @@ def collect_witnesses(destination, root, coverage):
     observations = {}
     rejections = {}
     journals = {}
-    for source, outcome, ref in _qualified_references(coverage).values():
+    references = _qualified_references(coverage)
+    retained = _required_reversions(coverage, references)
+    for source, outcome, ref in [*references.values(),
+                                 *((source, "retained", ref) for source, ref in retained.values())]:
         file = ref["file"]
         key = _witness_key(source, ref)
         if key not in observations:
@@ -389,6 +464,7 @@ def validate_coverage(destination, checked, original, coverage, witnesses):
         {field: value for field, value in frozen[selected].items() if field != "evidence"}
         for selected, item in rows.items()), "selector coverage differs from the installed frozen ABI")
     references = _qualified_references(coverage)
+    retained = _required_reversions(coverage, references)
     diamond, owner = original["diamond"].lower(), original["owner"].lower()
     require(coverage["diamond"] == diamond, "selector coverage original Diamond drift")
     cut = witnesses["cut"]
@@ -406,7 +482,8 @@ def validate_coverage(destination, checked, original, coverage, witnesses):
             "selector coverage cut anchor drift")
 
     observations, rejections = witnesses["observations"], witnesses["rejections"]
-    require(set(observations) == {_witness_key(source, ref) for source, _, ref in references.values()}
+    require(set(observations) == ({_witness_key(source, ref) for source, _, ref in references.values()}
+                                  | {_witness_key(source, ref) for source, ref in retained.values()})
             and set(rejections) == {name for name, _, _ in INSTALLERS},
             "selector coverage witness set drift")
     for selected, (source, outcome, ref) in references.items():
@@ -438,3 +515,12 @@ def validate_coverage(destination, checked, original, coverage, witnesses):
             require(receipt["status"] == "0x1" and not any(call.get("error") for call in [frame, *ancestors])
                     and bool(ancestors) == (outcome == "nested"),
                     "selector coverage success rolled back or its call path differs: " + selected)
+    for selected, (source, ref) in retained.items():
+        receipt, trace = _bound_transaction(observations[_witness_key(source, ref)], ref,
+                                            require_block=source != "conversion")
+        require(int(receipt["blockNumber"], 16) > cut_height,
+                "required reversion receipt predates installation: " + selected)
+        frame, _ = _frame_at(trace, ref["callPath"])
+        _verify_frame(frame, diamond, selected, rows[selected])
+        require(bool(frame.get("error")), "required selector did not revert: " + selected)
+        _verify_abi(schemas[selected][0], frame["input"][10:])
