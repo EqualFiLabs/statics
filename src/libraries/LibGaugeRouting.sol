@@ -8,8 +8,11 @@
 pragma solidity 0.8.33;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {IStaticsGaugeIncentives} from "../interfaces/IStaticsGaugeIncentives.sol";
+import {LibBasketLiquidity} from "./LibBasketLiquidity.sol";
 import {LibCustody} from "./LibCustody.sol";
 import {LibGaugeBribes} from "./LibGaugeBribes.sol";
 import {LibGaugeEligibility} from "./LibGaugeEligibility.sol";
@@ -201,6 +204,14 @@ library LibGaugeRouting {
         _replacePositionAllocations(rs, positionId, position, poolIds, amounts, currentTime, totalAllocated);
         if (!cooling) position.nextAllocationAt = _addTime(currentTime, rs.allocationCooldown);
         nextAllocationAt = position.nextAllocationAt;
+    }
+
+    function synchronizeRangeTopology(PoolId poolId, int24 tickSpacing) internal {
+        LibBasketLiquidity.LiquidityStorage storage ls = LibBasketLiquidity.liquidityStorage();
+        (, int24 liveTick,,) = StateLibrary.getSlot0(IPoolManager(ls.poolManager), poolId);
+        uint40 currentTime = LibRangeGauge.timestamp40(block.timestamp);
+        IStaticsGaugeIncentives(address(this)).checkpointGaugePool(poolId);
+        LibRangeGauge.synchronizeTopology(poolId, tickSpacing, liveTick, currentTime);
     }
 
     function checkpointPool(PoolId poolId, uint40 currentTime) internal returns (uint256 credited, uint256 recycled) {

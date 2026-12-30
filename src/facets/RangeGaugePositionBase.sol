@@ -10,26 +10,22 @@ pragma solidity 0.8.33;
 import {LibCurrency} from "../libraries/LibCurrency.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
-import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
-import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {IStaticsLiquidityManager} from "../interfaces/IStaticsLiquidityManager.sol";
-import {IStaticsGaugeIncentives} from "../interfaces/IStaticsGaugeIncentives.sol";
 import {IStaticsProtocolPools} from "../interfaces/IStaticsProtocolPools.sol";
 import {IStaticsRangeGauge} from "../interfaces/IStaticsRangeGauge.sol";
 import {IStaticsSwapFeeHook} from "../interfaces/IStaticsSwapFeeHook.sol";
 import {LibBasketLiquidity} from "../libraries/LibBasketLiquidity.sol";
 import {LibCustody} from "../libraries/LibCustody.sol";
+import {LibGaugeRouting} from "../libraries/LibGaugeRouting.sol";
 import {LibGovernance} from "../libraries/LibGovernance.sol";
 import {LibProtocolPools} from "../libraries/LibProtocolPools.sol";
 import {LibRangeGauge} from "../libraries/LibRangeGauge.sol";
 import {LibPosition} from "../position/LibPosition.sol";
 
 abstract contract RangeGaugePositionBase is ReentrancyGuard {
-    using StateLibrary for IPoolManager;
-
     struct InputBalances {
         address token0;
         address token1;
@@ -91,11 +87,7 @@ abstract contract RangeGaugePositionBase is ReentrancyGuard {
     }
 
     function _synchronize(PoolId poolId, PoolKey memory key) internal {
-        LibBasketLiquidity.LiquidityStorage storage ls = LibBasketLiquidity.liquidityStorage();
-        (, int24 liveTick,,) = IPoolManager(ls.poolManager).getSlot0(poolId);
-        uint40 currentTime = LibRangeGauge.timestamp40(block.timestamp);
-        IStaticsGaugeIncentives(address(this)).checkpointGaugePool(poolId);
-        LibRangeGauge.synchronizeTopology(poolId, key.tickSpacing, liveTick, currentTime);
+        LibGaugeRouting.synchronizeRangeTopology(poolId, key.tickSpacing);
     }
 
     function _leg(uint256 positionId, PoolId poolId) internal view returns (LibRangeGauge.LpLeg storage leg) {
