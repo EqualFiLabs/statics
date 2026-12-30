@@ -7,13 +7,11 @@
 // ============================================================================
 pragma solidity 0.8.33;
 
-import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
-import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -23,6 +21,7 @@ import {LibBasket} from "../libraries/LibBasket.sol";
 import {LibBasketLiquidity} from "../libraries/LibBasketLiquidity.sol";
 import {LibDiamond} from "../libraries/LibDiamond.sol";
 import {LibGovernance} from "../libraries/LibGovernance.sol";
+import {LibPoolCreation} from "../libraries/LibPoolCreation.sol";
 import {LibProtocolPoolFee} from "../libraries/LibProtocolPoolFee.sol";
 import {LibProtocolPools} from "../libraries/LibProtocolPools.sol";
 import {LibRangeGauge} from "../libraries/LibRangeGauge.sol";
@@ -35,10 +34,6 @@ contract ProtocolPoolCreationFacet is ReentrancyGuard {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
-    uint256 private constant Q96 = 1 << 96;
-
-    bytes32 private constant EIP712_DOMAIN_TYPEHASH =
-        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
     bytes32 private constant DOMAIN_NAME_HASH = keccak256(bytes("Statics Protocol Pools"));
     bytes32 private constant DOMAIN_VERSION_HASH = keccak256(bytes("5"));
     bytes32 private constant CREATE_POOL_TYPEHASH = keccak256(
@@ -51,7 +46,6 @@ contract ProtocolPoolCreationFacet is ReentrancyGuard {
     error IdenticalTokens(address token);
     error DeadlineExpired(uint256 deadline);
     error InvalidTickSpacing(int24 tickSpacing);
-    error InvalidPoolPrice(uint160 sqrtPriceBPerAX96);
     error InvalidNativeLpFee(uint24 lpFee);
     error InvalidInitialFeeRate(uint16 inputFeePips, uint16 outputFeePips);
     error InitialFeeRateBelowMinimum(uint16 inputFeePips, uint16 outputFeePips);
@@ -155,7 +149,7 @@ contract ProtocolPoolCreationFacet is ReentrancyGuard {
         if (!LibProtocolPoolFee.isValidStaticLpFee(params.lpFee)) revert InvalidNativeLpFee(params.lpFee);
         if (params.creator == address(0)) revert InvalidCreator(params.creator);
         _validateInitialFeeRate(IStaticsSwapFeeHook(ls.hook), params.initialFeeRate);
-        quote.sqrtPriceX96 = _sortedSqrtPrice(params.tokenA, params.tokenB, params.sqrtPriceBPerAX96);
+        quote.sqrtPriceX96 = LibPoolCreation.sortedSqrtPrice(params.tokenA, params.tokenB, params.sqrtPriceBPerAX96);
         quote.key = PoolKey({
             currency0: params.tokenA < params.tokenB ? Currency.wrap(params.tokenA) : Currency.wrap(params.tokenB),
             currency1: params.tokenA < params.tokenB ? Currency.wrap(params.tokenB) : Currency.wrap(params.tokenA),
@@ -169,21 +163,6 @@ contract ProtocolPoolCreationFacet is ReentrancyGuard {
         quote.polActivationFee = params.activateManagedPol ? ps.polActivationFeeAmount : 0;
         quote.totalNativeFee = quote.creationFee + quote.polActivationFee;
         quote.authorizationDigest = _authorizationDigest(quote.poolId, quote.sqrtPriceX96, params);
-    }
-
-    function _sortedSqrtPrice(address tokenA, address tokenB, uint160 sqrtPriceBPerAX96)
-        private
-        pure
-        returns (uint160 sqrtPriceX96)
-    {
-        if (sqrtPriceBPerAX96 == 0) revert InvalidPoolPrice(sqrtPriceBPerAX96);
-        uint256 sorted =
-            tokenA < tokenB ? uint256(sqrtPriceBPerAX96) : Math.mulDiv(Q96, Q96, uint256(sqrtPriceBPerAX96));
-        if (sorted > type(uint160).max) revert InvalidPoolPrice(sqrtPriceBPerAX96);
-        sqrtPriceX96 = uint160(sorted);
-        if (sqrtPriceX96 < TickMath.MIN_SQRT_PRICE || sqrtPriceX96 >= TickMath.MAX_SQRT_PRICE) {
-            revert InvalidPoolPrice(sqrtPriceBPerAX96);
-        }
     }
 
     function _authorizationDigest(
@@ -204,13 +183,7 @@ contract ProtocolPoolCreationFacet is ReentrancyGuard {
                 params.deadline
             )
         );
-        digest = keccak256(abi.encodePacked("\x19\x01", _domainSeparator(), structHash));
-    }
-
-    function _domainSeparator() private view returns (bytes32) {
-        return keccak256(
-            abi.encode(EIP712_DOMAIN_TYPEHASH, DOMAIN_NAME_HASH, DOMAIN_VERSION_HASH, block.chainid, address(this))
-        );
+        digest = LibPoolCreation.authorizationDigest(DOMAIN_NAME_HASH, DOMAIN_VERSION_HASH, structHash);
     }
 
     /// @dev Resolves the direct, governed, or signed creator-authorization path. Signed authorization

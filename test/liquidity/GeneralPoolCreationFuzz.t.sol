@@ -7,6 +7,7 @@ import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {StdInvariant} from "forge-std/StdInvariant.sol";
 import {Test} from "forge-std/Test.sol";
+import {LibPoolCreation} from "../../src/libraries/LibPoolCreation.sol";
 import {ProtocolPoolCreationFacet} from "../../src/facets/ProtocolPoolCreationFacet.sol";
 import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.sol";
 import {IStaticsProtocolRevenue} from "../../src/interfaces/IStaticsProtocolRevenue.sol";
@@ -94,9 +95,7 @@ contract GeneralPoolCreationFuzzTest is CanonicalPoolTestBase {
             assertGe(quote.sqrtPriceX96, TickMath.MIN_SQRT_PRICE);
             assertLt(quote.sqrtPriceX96, TickMath.MAX_SQRT_PRICE);
         } else if (address(assetA) < address(assetB)) {
-            vm.expectRevert(
-                abi.encodeWithSelector(ProtocolPoolCreationFacet.InvalidPoolPrice.selector, sqrtPriceBPerAX96)
-            );
+            vm.expectRevert(abi.encodeWithSelector(LibPoolCreation.InvalidPoolPrice.selector, sqrtPriceBPerAX96));
             pools.quotePool(params);
         }
     }

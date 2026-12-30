@@ -34,6 +34,7 @@ import {LibProtocolPools} from "../../src/libraries/LibProtocolPools.sol";
 import {IStaticsGlobalRewards} from "../../src/interfaces/IStaticsGlobalRewards.sol";
 import {IStaticsMarketTape} from "../../src/interfaces/IStaticsMarketTape.sol";
 import {IStaticsMarketObservations} from "../../src/interfaces/IStaticsMarketObservations.sol";
+import {LibPermissionedPools} from "../../src/libraries/LibPermissionedPools.sol";
 import {IStaticsPermissionedPools} from "../../src/interfaces/IStaticsPermissionedPools.sol";
 import {IStaticsPermissionedRouter} from "../../src/interfaces/IStaticsPermissionedRouter.sol";
 import {IStaticsPermissionedSwapFeeHook} from "../../src/interfaces/IStaticsPermissionedSwapFeeHook.sol";
@@ -552,7 +553,7 @@ contract PermissionedPoolLifecycleTest is CanonicalPoolTestBase {
                 })
             });
 
-        vm.expectRevert(PermissionedPoolAdminFacet.InvalidEconomics.selector);
+        vm.expectRevert(LibPermissionedPools.InvalidEconomics.selector);
         permissionedPools.applyPermissionedPoolTerms(
             poolId, basketEconomics, 0, block.timestamp + 1 days, keccak256("phase-two-basket-terms"), ""
         );
@@ -799,6 +800,37 @@ contract PermissionedPoolLifecycleTest is CanonicalPoolTestBase {
         assertEq(permissionedPositionManager.getPositionLiquidity(tokenId), 0);
     }
 
+    function testPermissionedCreationAuthorizationBindsNormalizedPriceAndEconomics() public {
+        address first = address(new MockERC20("Signed A", "sA", 18));
+        address second = address(new MockERC20("Signed B", "sB", 18));
+        IStaticsPermissionedPools.CreatePermissionedPoolParams memory params =
+            IStaticsPermissionedPools.CreatePermissionedPoolParams({
+                tokenA: first < second ? second : first,
+                tokenB: first < second ? first : second,
+                lpFee: 500,
+                tickSpacing: 10,
+                sqrtPriceBPerAX96: 1 << 97,
+                creator: creator,
+                controller: address(new DefaultVenueController(creator)),
+                economics: _economics(125, 7_000, 2_000, 1_000),
+                authorizationNonce: 42,
+                deadline: block.timestamp + 1 days,
+                agreementHash: keccak256("signed-creation-terms")
+            });
+        params.economics.additionalRewardRestrictedMask = 3;
+        IStaticsPermissionedPools.PermissionedPoolQuote memory quote = permissionedPools.quotePermissionedPool(params);
+        assertEq(quote.sqrtPriceX96, 1 << 95);
+        bytes32 expectedDigest = _permissionedCreationDigest(params, quote);
+        assertEq(quote.authorizationDigest, expectedDigest);
+        PoolId created = permissionedPools.createPermissionedPool(params, _sign(creatorKey, expectedDigest));
+        assertEq(PoolId.unwrap(created), PoolId.unwrap(quote.poolId));
+        assertEq(permissionedHook.poolEconomics(created).additionalRewardRestrictedMask, 3);
+
+        params.economics.additionalRewardRestrictedMask = 4;
+        vm.expectRevert(LibPermissionedPools.InvalidEconomics.selector);
+        permissionedPools.quotePermissionedPool(params);
+    }
+
     function testCreatorAuthorizedTermsRequireOwnerExecutionAndConsumeNonce() public {
         (PoolId poolId, PoolKey memory key,) = _createDefaultPool(
             address(new MockERC20("Terms A", "tA", 18)), address(new MockERC20("Terms B", "tB", 18)), 500, 100
@@ -806,7 +838,16 @@ contract PermissionedPoolLifecycleTest is CanonicalPoolTestBase {
         IStaticsPermissionedSwapFeeHook.PoolEconomics memory changed = _economics(250, 7_000, 2_000, 1_000);
         uint256 deadline = block.timestamp + 1 days;
         bytes32 agreementHash = keccak256("issuer-sla-amendment");
-        bytes32 digest = permissionedPools.permissionedTermsDigest(poolId, changed, 0, deadline, agreementHash);
+        bytes32 typeHash = keccak256(
+            "PermissionedPoolTerms(bytes32 poolId,bytes32 economicsHash,uint256 nonce,uint256 deadline,bytes32 agreementHash)"
+        );
+        bytes32 structHash = keccak256(
+            abi.encode(
+                typeHash, PoolId.unwrap(poolId), keccak256(abi.encode(changed)), uint256(0), deadline, agreementHash
+            )
+        );
+        bytes32 digest = _permissionedTypedDataDigest(structHash);
+        assertEq(permissionedPools.permissionedTermsDigest(poolId, changed, 0, deadline, agreementHash), digest);
         bytes memory authorization = _sign(creatorKey, digest);
 
         vm.prank(creator);
@@ -1608,6 +1649,42 @@ contract PermissionedPoolLifecycleTest is CanonicalPoolTestBase {
         assertEq(address(registered.key.hooks), address(permissionedHook));
         assertEq(registered.creator, creator);
         assertEq(registered.activePolPositions, 0);
+    }
+
+    function _permissionedCreationDigest(
+        IStaticsPermissionedPools.CreatePermissionedPoolParams memory params,
+        IStaticsPermissionedPools.PermissionedPoolQuote memory quote
+    ) private view returns (bytes32) {
+        bytes32 typeHash = keccak256(
+            "CreatePermissionedPool(bytes32 poolId,uint160 sqrtPriceX96,address creator,address controller,bytes32 economicsHash,uint256 authorizationNonce,uint256 deadline,bytes32 agreementHash)"
+        );
+        bytes32 structHash = keccak256(
+            abi.encode(
+                typeHash,
+                PoolId.unwrap(quote.poolId),
+                quote.sqrtPriceX96,
+                params.creator,
+                params.controller,
+                keccak256(abi.encode(params.economics)),
+                params.authorizationNonce,
+                params.deadline,
+                params.agreementHash
+            )
+        );
+        return _permissionedTypedDataDigest(structHash);
+    }
+
+    function _permissionedTypedDataDigest(bytes32 structHash) private view returns (bytes32) {
+        bytes32 domain = keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256("Statics Permissioned Pools"),
+                keccak256("1"),
+                block.chainid,
+                address(diamond)
+            )
+        );
+        return keccak256(abi.encodePacked(hex"1901", domain, structHash));
     }
 
     function _controllerReplacementAuthorization(
