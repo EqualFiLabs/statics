@@ -1,7 +1,9 @@
 """Open, trade, hand over and retire a venue through the upgraded Diamond."""
 
 from execution_evidence import require
-from lifecycle_outcomes import CREATE_VENUE, SET_TRUST, TERMS as APPLY_TERMS, reject
+from lifecycle_outcomes import (
+    ACCEPT_CREATOR, CREATE_VENUE, REPLACE_CONTROLLER, SET_RECIPIENT, SET_TRUST, TERMS as APPLY_TERMS, reject,
+)
 from phase_two_runtime import KEY, Q96, ZERO, abi, command, data, event_words, keccak
 
 VENUE_FACTORY = "0x814a20bf22D50A622545945ac21e2A8218276873"
@@ -30,8 +32,8 @@ UPDATED_TERMS = (60, 0, (8000, 1000, 1000, 0))
 PERMISSIONED = (
     "venue-controller-create", "venue-creation-nonce-invalidate", "venue-create",
     "venue-configuration-nonce-invalidate", "venue-permissions", "venue-lp-mint", "venue-swap-before",
-    "venue-recipient", "venue-creator-propose", "venue-creator-accept", "venue-terms",
-    "venue-replacement-create", "venue-replacement-halt", "venue-controller-replace",
+    "venue-recipient", "venue-creator-propose", "venue-creator-accept",
+    "venue-replacement-create", "venue-replacement-halt", "venue-terms", "venue-controller-replace",
     "venue-replacement-permissions", "venue-replacement-activate", "venue-swap-after",
     "venue-reward-checkpoint", "venue-swap-normalized", "venue-halt",
     "venue-lp-unwind", "venue-retire", "venue-lp-claim-currency0", "venue-lp-claim-currency1",
@@ -341,27 +343,57 @@ class Venue:
             require(_tuples(self.run.call(self.diamond, configuration, self.pool))
                     == _tuples((creator, pending, recipient)), "venue creator configuration mismatch")
 
-        weth = self.run.weth
-        credit = (self.creator_credit(weth), self.total_credit(weth))
-        self.send("recipient", self.diamond, self.creator,
-                  "setCreatorRevenueRecipient(bytes32,address)", self.pool, self.trader)
+        def revenue():
+            return tuple((self.creator_credit(asset), self.total_credit(asset)) for asset in self.assets)
+
+        def current_terms():
+            return {"venue": self.view(VENUE, self.pool),
+                    "creator": self.run.call(self.diamond, configuration, self.pool),
+                    "economics": self.run.scalar(self.hook, f"poolEconomics(bytes32)({ECONOMICS})", self.pool),
+                    "revenue": revenue()}
+
+        credit = revenue()
+        require(credit[self.assets.index(self.run.weth)][0] > 0, "venue handover needs accrued creator credit")
+        self.send("recipient", self.diamond, self.creator, SET_RECIPIENT, self.pool, self.trader)
+        self.send(None, self.diamond, self.creator, "proposePoolCreator(bytes32,address)", self.pool, self.trader)
+        check_configuration(self.creator, self.trader, self.trader)
+        receipt = self.send("creator-cancel", self.diamond, self.creator, "proposePoolCreator(bytes32,address)",
+                            self.pool, ZERO)
+        require(_event(receipt, self.diamond, "PoolCreatorProposalCancelled(bytes32,address,address)",
+                       [self.pool, self.creator, self.trader], 0) == [], "venue cancellation did not identify its nominee")
         check_configuration(self.creator, ZERO, self.trader)
+        reject(self.run, "lifecycle-venue-cancelled-creator-denied", (self.pool,), (self.trader, ZERO), current_terms,
+               target=self.diamond, sender=self.trader)
+        self.check(self.creator, controller, 1, INITIAL_TERMS)
         self.send("creator-propose", self.diamond, self.creator,
                   "proposePoolCreator(bytes32,address)", self.pool, self.successor)
         check_configuration(self.creator, self.successor, self.trader)
-        self.send("creator-accept", self.diamond, self.successor, "acceptPoolCreator(bytes32)", self.pool)
+        receipt = self.send("creator-accept", self.diamond, self.successor, ACCEPT_CREATOR, self.pool)
         check_configuration(self.successor, ZERO, self.successor)
         self.check(self.successor, controller, 2, INITIAL_TERMS)
         self.check_position()
-        require((self.creator_credit(weth), self.total_credit(weth)) == credit, "venue creator liability changed on handover")
+        require(revenue() == credit, "venue creator liability changed on handover")
+        require(_event(receipt, self.diamond, "PermissionedConfigurationNonceInvalidated(bytes32,uint256,uint256)",
+                       [self.pool], 2) == [1, 2], "venue acceptance must invalidate one configuration nonce")
+
+        recipient = self.lp
+        reject(self.run, "lifecycle-venue-former-recipient-denied", (self.pool, recipient),
+               (self.creator, self.successor), current_terms, target=self.diamond, sender=self.creator)
+        receipt = self.run.send("lifecycle-venue-successor-recipient", self.diamond,
+                                data(SET_RECIPIENT, self.pool, recipient), sender=self.successor)
+        check_configuration(self.successor, ZERO, recipient)
+        require(revenue() == credit and _event(receipt, self.diamond, "CreatorRevenueRecipientSet(bytes32,address,address)",
+                [self.pool, self.successor, recipient], 0) == [], "venue recipient change altered accrued credit")
+
+        replacement = self.create_controller(self.successor, "replacement-create")
+        self.status(replacement, self.successor, True, "replacement-halt")
+        stale = (self.pool, controller, replacement, 2, self.deadline, self.agreement)
+        replacement_digest = "permissionedControllerReplacementDigest" + REPLACE + "(bytes32)"
+        stale_signature = _wallet("sign", 11, "--no-hash", self.view(replacement_digest, *stale))
 
         args = (self.pool, self.updated_terms, 2, self.deadline, self.agreement)
         digest = self.view("permissionedTermsDigest" + TERMS + "(bytes32)", *args)
         authorization = _wallet("sign", 11, "--no-hash", digest)
-        def current_terms():
-            return {"venue": self.view(VENUE, self.pool),
-                    "creator": self.run.call(self.diamond, configuration, self.pool),
-                    "economics": self.run.scalar(self.hook, f"poolEconomics(bytes32)({ECONOMICS})", self.pool)}
 
         reject(self.run, "policy-venue-terms-former-creator-denied",
                (*args, _wallet("sign", 10, "--no-hash", digest)), (self.successor,), current_terms)
@@ -375,12 +407,11 @@ class Venue:
         reject(self.run, "policy-venue-terms-replayed-nonce-denied",
                (*args, authorization), (self.pool, 3, 2), current_terms)
 
-        replacement = self.create_controller(self.successor, "replacement-create")
-        self.status(replacement, self.successor, True, "replacement-halt")
+        reject(self.run, "lifecycle-venue-stale-controller-denied", (*stale, stale_signature),
+               (self.pool, 3, 2), current_terms)
         args = (self.pool, controller, replacement, 3, self.deadline, self.agreement)
-        digest = self.view("permissionedControllerReplacementDigest" + REPLACE + "(bytes32)", *args)
-        self.run.govern("venue-controller-replace", "replacePermissionedPoolController" + REPLACE[:-1] + ",bytes)",
-                        *args, _wallet("sign", 11, "--no-hash", digest))
+        digest = self.view(replacement_digest, *args)
+        self.run.govern("venue-controller-replace", REPLACE_CONTROLLER, *args, _wallet("sign", 11, "--no-hash", digest))
         self.check(self.successor, replacement, 4, self.updated_terms)
         self.permissions(replacement, self.successor, "replacement-permissions")
         self.reject_swap("policy-venue-halted-swap-denied", (self.pool,))
@@ -425,12 +456,15 @@ class Venue:
         treasury = self.view("treasury()(address)")
         for index, asset in enumerate(self.assets):
             credit, total = self.creator_credit(asset), self.total_credit(asset)
-            before = self.balance(asset, self.successor)
-            self.send(f"creator-claim-currency{index}", self.diamond, self.trader,
-                      "claimCreatorRevenue(bytes32,address,address,uint256)", self.pool, asset, self.successor, credit)
-            require(credit > 0 and self.balance(asset, self.successor) - before == credit
-                    and self.creator_credit(asset) == 0 and self.total_credit(asset) == total - credit,
-                    "retired venue creator claim did not settle the successor's exact credit")
+            before = [self.balance(asset, account) for account in (self.lp, self.successor, self.trader)]
+            receipt = self.send(f"creator-claim-currency{index}", self.diamond, self.trader,
+                                "claimCreatorRevenue(bytes32,address,address,uint256)", self.pool, asset, self.lp, credit)
+            after = [self.balance(asset, account) for account in (self.lp, self.successor, self.trader)]
+            require(credit > 0 and [new - old for old, new in zip(before, after)] == [credit, 0, 0]
+                    and self.creator_credit(asset) == 0 and self.total_credit(asset) == total - credit
+                    and _event(receipt, self.diamond, "CreatorRevenueClaimed(bytes32,address,address,address,uint256,uint256)",
+                               [self.pool, self.successor, asset], 3) == [int(self.lp, 16), credit, credit],
+                    "retired venue creator claim did not pay the new recipient the exact credit")
             accrued, before = self.view(TREASURY, asset), self.balance(asset, treasury)
             self.send(f"treasury-claim-currency{index}", self.diamond, self.trader, "distributeTreasuryFees(address)", asset)
             require(accrued > 0 and self.balance(asset, treasury) - before == accrued and self.view(TREASURY, asset) == 0,

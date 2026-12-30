@@ -4,7 +4,9 @@ import json
 from accounting_outcomes import GENESIS_BATCH, HANDOFF, LINK
 from chain_gas_policy import transaction_limit
 from execution_evidence import calls, capture, read_inside, require, save
+from lifecycle_outcomes import GENESIS_ACCRUE, GENESIS_REGISTER, TRANSFER_POSITION, reject
 from phase_two_runtime import KEY, OWNER, STAKE_POSITION, UNIT, ZERO, abi, command, data, event_words, keccak, selector
+from position_lifecycle import _owner_positions
 
 
 MANDATORY = (
@@ -34,6 +36,8 @@ BOOK = "genesisRewardBook(address)((uint256,uint256,uint256,uint256,uint256,uint
 PURCHASE = "quoteGenesisPurchase()((uint256,uint256,uint256,uint256,bool))"
 RECOVERY = "quoteGenesisCreditRecovery(uint256)((uint256,uint256,uint256,uint256,uint40))"
 ATTRIBUTION = "cumulativeDistributorAttributed(address,address)(uint256)"
+CLAIMABLE = "distributorClaimable(address,address)(uint256)"
+RECEIVER_LIABILITY = "totalDistributorLiability(address)(uint256)"
 DISTRIBUTOR = "activeDistributor()(address)"
 CONSUMER = "activeConsumer()(address)"
 FINALIZED = "finalized()(bool)"
@@ -51,6 +55,8 @@ MIGRATE = "migratePendingGenesisRecovery(address)"
 ACCEPT_PENDING = "acceptPendingGenesisRecovery(uint256)"
 RECEIVED_EVENT = "PendingGenesisRecoveryReceived(address,uint256)"
 MIGRATED_EVENT = "PendingGenesisRecoveryMigrated(address,uint256)"
+ACCRUED_EVENT = "GenesisRevenueAccrued(address,uint256,uint256,uint256,uint256)"
+FEES_CLAIMED_EVENT = "DistributorFeesClaimed(address,address,address,uint256)"
 
 
 def verify_reward_reserve(book, reserve, pending):
@@ -325,6 +331,53 @@ class GenesisLifecycle:
         self.run.govern(label, HANDOFF, error=data(error, predecessor), exact_error=True,
                         rollback_state=lambda: self.handoff_state(predecessor))
 
+    def accrual_state(self):
+        return dict(ready=self.read(READY), integration=self.read(INTEGRATION_READY),
+                    distributor=self.read(DISTRIBUTOR, target=self.receiver),
+                    consumer=self.read(CONSUMER, target=self.registry), pending=self.num(PENDING_RECOVERY),
+                    weight=self.num(TOTAL), books={asset: self.book(asset) for asset in self.assets},
+                    custody=self.claim_state(self.receiver), receiver={asset: (
+                        self.num(ATTRIBUTION, self.diamond, asset, target=self.receiver),
+                        self.num(CLAIMABLE, self.diamond, asset, target=self.receiver),
+                        self.num(RECEIVER_LIABILITY, asset, target=self.receiver),
+                    ) for asset in self.assets})
+
+    def reject_early_accrual(self):
+        self.trade_for_fees()
+        self.transact(None, self.receiver, "harvest()")
+        before = self.accrual_state()
+        require(not before["ready"] and before["distributor"].lower() == self.diamond.lower()
+                and all(asset_state[1] > 0 for asset_state in before["receiver"].values()),
+                "accrual readiness needs real harvested fees owned by the active distributor")
+        reject(self.run, "lifecycle-genesis-accrue-not-ready", (), (), self.accrual_state,
+               target=self.diamond, sender=self.alice)
+
+    def settle_ready_accrual(self):
+        before = self.accrual_state()
+        require(before["ready"] and not before["integration"] and before["weight"] == 0,
+                "recovery must become ready before binding and enrollment")
+        receipt = self.transact("lifecycle-genesis-accrue-ready", self.diamond, GENESIS_ACCRUE)
+        settled = self.accrual_state()
+        for asset in self.assets:
+            attributed, amount, liability = before["receiver"][asset]
+            receiver, reserve, diamond = before["custody"][asset]
+            old_book, book = before["books"][asset], settled["books"][asset]
+            require(amount > 0 and settled["receiver"][asset] == (attributed, 0, liability - amount)
+                    and settled["custody"][asset] == (receiver - amount, reserve + amount, diamond + amount)
+                    and book == (*old_book[:6], old_book[6] + amount)
+                    and list(event_words(receipt, self.receiver, FEES_CLAIMED_EVENT,
+                                         [self.diamond, asset, self.diamond], 1)) == [[amount]]
+                    and list(event_words(receipt, self.diamond, ACCRUED_EVENT, [asset], 4))
+                    == [[amount, 0, amount, book[0]]],
+                    "ready Genesis accrual did not settle the actual receiver claim, reserve and treasury liability")
+        require(settled["pending"] == before["pending"], "accrual consumed unindexed recovery")
+        self.check_reserves()
+        empty = self.transact("lifecycle-genesis-accrue-empty", self.diamond, GENESIS_ACCRUE)
+        require(self.accrual_state() == settled and all(
+                not list(event_words(empty, self.diamond, ACCRUED_EVENT, [asset], 4))
+                and not list(event_words(empty, self.receiver, FEES_CLAIMED_EVENT, [self.diamond, asset, self.diamond], 1))
+                for asset in self.assets), "empty Genesis accrual repeated payment or allocation")
+
     def receive_recovery(self, predecessor, amount):
         self.reject_handoff("accounting-genesis-inactive-distributor", "GenesisDistributorNotActive(address)",
                             predecessor)
@@ -347,25 +400,44 @@ class GenesisLifecycle:
                 "Diamond receipt does not emit incoming recovery amount")
         self.reject_handoff("accounting-genesis-unfinalized-consumer",
                             "GenesisConsumerPredecessorNotFinalized(address)", predecessor)
+        self.reject_early_accrual()
         self.govern("genesis-accept-consumer", [predecessor, self.registry, self.diamond],
                     [data("finalizeLaunchRewards()"), data("proposeConsumer(address)", self.diamond),
                      data("acceptGenesisConsumerRole()")])
         require(self.read(FINALIZED, target=predecessor) and self.read(READY) and not self.read(INTEGRATION_READY)
                 and self.read(CONSUMER, target=self.registry).lower() == self.diamond.lower(),
                 "Genesis consumer handoff did not activate recovery independently of collection binding")
+        self.settle_ready_accrual()
+        self.check_reserves()
+
+    def register(self, inherited):
+        def enrollment_state():
+            return dict(ready=self.read(READY), integration=self.read(INTEGRATION_READY),
+                        protocol=self.read("protocol()(address)", target=self.genesis), owner=self.token_owner(),
+                        enrollment=(self.read(REGISTERED, TOKEN_ID), self.num(WEIGHT, TOKEN_ID), self.num(TOTAL)),
+                        pending=self.num(PENDING_RECOVERY),
+                        rewards={asset: (self.num(PENDING_REWARD, TOKEN_ID, asset), self.book(asset)) for asset in self.assets},
+                        custody=self.claim_state(self.alice))
+
+        require(self.read(READY) and not self.read(INTEGRATION_READY) and self.token_owner() == self.alice.lower(),
+                "registration rejection needs a token owner after consumer acceptance and before collection binding")
+        reject(self.run, "lifecycle-genesis-register-unbound", (TOKEN_ID,), (), enrollment_state,
+               target=self.diamond, sender=self.alice)
         self.govern("genesis-bind-protocol", [self.genesis], [data("bindProtocol(address)", self.diamond)])
         require(self.read(INTEGRATION_READY) and self.read("protocol()(address)", target=self.genesis).lower()
                 == self.diamond.lower(), "Genesis collection binding is not active")
         self.check_reserves()
-
-    def register(self, inherited):
         require(self.num(TOTAL) == 0 and not self.read(REGISTERED, TOKEN_ID)
                 and self.num(WEIGHT, TOKEN_ID) == 0 and self.num(PENDING_RECOVERY) == inherited,
                 "unregistered repurchase altered Genesis reward weight or consumed deferred recovery")
-        self.transact("genesis-register", self.diamond, "registerGenesis(uint256)", TOKEN_ID)
+        receipt = self.transact("genesis-register", self.diamond, GENESIS_REGISTER, TOKEN_ID)
         require(self.read(REGISTERED, TOKEN_ID) and self.num(WEIGHT, TOKEN_ID) == self.num(TOTAL) == BASE
-                and self.num(PENDING_RECOVERY) == 0 and self.num(PENDING_REWARD, TOKEN_ID, self.statics) == inherited,
+                and self.num(PENDING_RECOVERY) == 0 and self.num(PENDING_REWARD, TOKEN_ID, self.statics) == inherited
+                and list(event_words(receipt, self.diamond, "GenesisRegistered(uint256,uint256,uint256)",
+                                     [hex(TOKEN_ID)], 2)) == [[BASE, BASE]],
                 "sole registration does not index the inherited recovery distribution")
+        reject(self.run, "lifecycle-genesis-register-replay", (TOKEN_ID,), (TOKEN_ID,), enrollment_state,
+               target=self.diamond, sender=self.alice)
         new_share = self.original_share // 2
         self.run.govern("genesis-reward-share", "setGenesisRewardShareBps(uint16)", new_share)
         require(self.num(SHARE) == new_share
@@ -422,10 +494,13 @@ class GenesisLifecycle:
         self.position_link(position, multiplier, True)
         return position, multiplier
 
-    def accrue_fees(self, label=None):
+    def trade_for_fees(self):
         self.run.approve(self.statics, self.run.candidate["router"], amount=10 * UNIT)
         self.run.swap(None, self.key, True, -(UNIT // 10))
         self.run.swap(None, self.key, False, -10 * UNIT)
+
+    def accrue_fees(self, label=None):
+        self.trade_for_fees()
         before = {asset: (self.num(ATTRIBUTION, self.diamond, asset, target=self.receiver),
                           self.reserve(asset), self.book(asset)) for asset in self.assets}
         self.transact(label, self.diamond, "accrueGenesisRewards()")
@@ -473,8 +548,37 @@ class GenesisLifecycle:
         self.check_reserves()
 
     def transfer_and_claim(self, position, multiplier):
+        def position_state():
+            return dict(positionOwner=self.read(OWNER, position),
+                        ownerIndices=[sorted(_owner_positions(self.run, wallet)) for wallet in (self.alice, self.bob)],
+                        links=[self.num(LINKED_GENESIS, position), self.num(LINKED_POSITION, TOKEN_ID)],
+                        locks=[self.read(LOCKED, position), self.read(LOCKED, TOKEN_ID, target=self.genesis)],
+                        stake=self.read(STAKE_POSITION, position), custody=self.claim_state(self.alice),
+                        entitlement={asset: (self.num(PENDING_REWARD, TOKEN_ID, asset),
+                                             self.num(OWNER_REWARD, self.alice, asset),
+                                             self.num(OWNER_REWARD, self.bob, asset)) for asset in self.assets})
+
+        linked = position_state()
+        require(linked["positionOwner"].lower() == self.alice.lower() and linked["locks"] == [True, True]
+                and position in linked["ownerIndices"][0] and position not in linked["ownerIndices"][1]
+                and linked["entitlement"][self.statics][0] > 0,
+                "linked PositionNFT transfer needs the current owner, a Genesis lock and unclaimed rewards")
+        transfer = (self.alice, self.bob, position)
+        reject(self.run, "lifecycle-genesis-position-transfer-locked", transfer, (position,), position_state,
+               target=self.diamond, sender=self.alice)
         self.transact("genesis-unlink", self.diamond, "unlinkGenesis(uint256,uint256)", position, TOKEN_ID)
         self.position_link(position, BASE, False)
+        unlinked = position_state()
+        receipt = self.transact("genesis-transfer-position", self.diamond, TRANSFER_POSITION, *transfer)
+        transferred = position_state()
+        require(transferred["positionOwner"].lower() == self.bob.lower()
+                and set(transferred["ownerIndices"][0]) == set(unlinked["ownerIndices"][0]) - {position}
+                and set(transferred["ownerIndices"][1]) == set(unlinked["ownerIndices"][1]) | {position}
+                and all(transferred[key] == unlinked[key] for key in ("links", "locks", "stake", "entitlement", "custody"))
+                and self.token_owner() == self.alice.lower()
+                and list(event_words(receipt, self.diamond, "Transfer(address,address,uint256)",
+                                     [self.alice, self.bob, hex(position)], 0)) == [[]],
+                "unlinked PositionNFT did not transfer independently of past Genesis rewards and collection ownership")
         pending = {asset: self.num(PENDING_REWARD, TOKEN_ID, asset) for asset in self.assets}
         require(pending[self.statics] > 0 and all(self.num(OWNER_REWARD, self.alice, asset) == 0 for asset in self.assets),
                 "Genesis transfer requires unclaimed token rewards and a clean owner ledger")
@@ -519,8 +623,6 @@ class GenesisLifecycle:
         self.treasury_claim("genesis-claim-treasury-batch", batch=True)
 
     def recover_linked(self, position):
-        self.transact("genesis-transfer-position", self.diamond, TRANSFER_NFT, self.alice, self.bob, position)
-        require(self.read(OWNER, position).lower() == self.bob.lower(), "unlinked staking PositionNFT did not transfer")
         self.transact("genesis-relink", self.diamond, "linkGenesis(uint256,uint256)", position, TOKEN_ID, sender=self.bob)
         self.position_link(position, BASE, True)
         quote = self.open_credit("genesis-open-credit", self.bob)

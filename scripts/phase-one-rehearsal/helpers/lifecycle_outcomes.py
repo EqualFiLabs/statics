@@ -1,7 +1,7 @@
 """Expected outcomes for the retained governance and market enforcement cases."""
 
 from execution_evidence import require
-from phase_two_runtime import KEY, REVENUE, UNIT, ZERO, data, selector
+from phase_two_runtime import KEY, LAUNCH, REVENUE, UNIT, ZERO, data, selector
 
 PUBLIC_SWAP = f"run({KEY},uint256,int256,bool,uint160)"
 VENUE_SWAP = f"swapExactInputSingle(({KEY},bool,uint128,uint128,bytes),uint256)"
@@ -26,6 +26,18 @@ SET_SHARE = "setNonSwapStakerShareBps(uint16)"
 SET_TRUST = "setPermissionedTrustedPeriphery(address,bool)"
 SET_BASKET_ALLOCATION = "setBasketFeeAllocation((uint16,uint16,uint16,uint16))"
 SET_ROYALTY = "setPositionRoyalty(address,uint16)"
+CANCEL_BASKET = "cancelBasketLaunch(uint256)"
+CONTINUE_BASKET = f"continueBasketLaunch(uint256,{LAUNCH},uint256[],uint256,uint256)"
+QUARANTINE_BASKET = "quarantineBasket(uint256)"
+CLOSE_POL = "closeProtocolPolPosition(uint256,uint256,uint256,uint256)"
+UNWIND_BASKET = "unwindBasketLiquidity(uint256,address)"
+CREATE_CONVERSION = "createBasketConversionMarket(uint256,address,uint256,uint256)"
+ACCEPT_CREATOR = "acceptPoolCreator(bytes32)"
+SET_RECIPIENT = "setCreatorRevenueRecipient(bytes32,address)"
+REPLACE_CONTROLLER = "replacePermissionedPoolController(bytes32,address,address,uint256,uint256,bytes32,bytes)"
+GENESIS_ACCRUE = "accrueGenesisRewards()"
+GENESIS_REGISTER = "registerGenesis(uint256)"
+TRANSFER_POSITION = "transferFrom(address,address,uint256)"
 
 _PUBLIC_GUARDS = {
     "policy-quarantine-swap-denied": "SwapsQuarantined(bytes32)",
@@ -67,6 +79,23 @@ OUTCOMES = {
     "policy-venue-terms-former-creator-denied": (TERMS, "InvalidCreatorAuthorization(address)"),
     "policy-venue-terms-replayed-nonce-denied": (TERMS, "InvalidConfigurationNonce(bytes32,uint256,uint256)"),
     "policy-venue-fee-over-limit": (TERMS, "InvalidEconomics()"),
+    "lifecycle-basket-cancel-replay": (CANCEL_BASKET, "InvalidBasketLaunchState()"),
+    "lifecycle-basket-cancel-continue-denied": (CONTINUE_BASKET, "InvalidBasketLaunchState()"),
+    "lifecycle-basket-exit-quarantine-denied": (QUARANTINE_BASKET, "InvalidBasketStatus(uint256,uint8)"),
+    "lifecycle-basket-cancel-pol-close": (CLOSE_POL, None),
+    "lifecycle-basket-cancel-unwind": (UNWIND_BASKET, None),
+    "lifecycle-conversion-create-paused": (CREATE_CONVERSION, "ConversionCreationPaused()"),
+    "venue-creator-cancel": ("proposePoolCreator(bytes32,address)", None),
+    "lifecycle-venue-cancelled-creator-denied": (ACCEPT_CREATOR, "OnlyPendingPoolCreator(address,address)"),
+    "lifecycle-venue-former-recipient-denied": (SET_RECIPIENT, "OnlyPoolCreator(address,address)"),
+    "lifecycle-venue-successor-recipient": (SET_RECIPIENT, None),
+    "lifecycle-venue-stale-controller-denied": (REPLACE_CONTROLLER, "InvalidConfigurationNonce(bytes32,uint256,uint256)"),
+    "lifecycle-genesis-accrue-not-ready": (GENESIS_ACCRUE, "GenesisIntegrationNotReady()"),
+    "lifecycle-genesis-accrue-ready": (GENESIS_ACCRUE, None),
+    "lifecycle-genesis-accrue-empty": (GENESIS_ACCRUE, None),
+    "lifecycle-genesis-register-unbound": (GENESIS_REGISTER, "GenesisIntegrationNotReady()"),
+    "lifecycle-genesis-register-replay": (GENESIS_REGISTER, "GenesisAlreadyRegistered(uint256)"),
+    "lifecycle-genesis-position-transfer-locked": (TRANSFER_POSITION, "PositionLocked(uint256)"),
     **dict.fromkeys(_PUBLIC_GUARDS, (PUBLIC_SWAP, WRAPPED_ERROR)),
     **dict.fromkeys(_VENUE_GUARDS, (VENUE_SWAP, WRAPPED_ERROR)),
 }
