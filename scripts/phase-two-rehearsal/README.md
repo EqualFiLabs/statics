@@ -354,16 +354,52 @@ pinned fork rehearsal measures its own mined selector and outcome coverage.
 )
 ```
 
-To total branches hit and found under `src/` only, read the LCOV report.
+Run the command at the baseline and candidate commits in clean checkouts.
+Use the same pinned Foundry and compiler versions, coverage settings, and test
+selection flags. Record the exact commit and retain the `lcov.info` from each
+successful run. Keep the reports in an ignored directory such as
+`.tooling/branch-coverage/`.
+
+From a repository checkout containing both commits, set `BASELINE_REV` and
+`HEAD_REV` to those commits and compare the saved reports.
 
 ```sh
-awk -F: -v root="$(pwd -P)/src/" '
-  /^SF:/ { source = (index($2, "src/") == 1 || index($2, root) == 1) }
-  source && /^BRH:/ { hit += $2 }
-  source && /^BRF:/ { found += $2 }
-  END { printf "%d/%d branches hit\n", hit, found }
-' lcov.info
+python3 scripts/phase-two-rehearsal/compare-branch-coverage.py \
+  .tooling/branch-coverage/baseline/lcov.info .tooling/branch-coverage/head/lcov.info \
+  --baseline-revision "$BASELINE_REV" --head-revision "$HEAD_REV"
 ```
+
+The comparison reports production `src/` totals and per-file hits and misses.
+Each arm is identified by its source line, LCOV block, and arm number. A
+previously hit arm is reported as lost even when another arm gains coverage
+and the total stays flat. For reports with absolute source paths, pass the
+original checkout roots with `--baseline-root` and `--head-root` as needed.
+
+The revisions identify which Solidity files exist and whether their contents
+match. Source additions, removals, edits, missing measurements, and changed
+branch maps all require review. This includes a changed branch map for an
+identical file. The comparator trusts the supplied report provenance and
+toolchain. Without both revisions, exact branch key matches are provisional
+and the result requires review.
+
+- **0** means comparable measurements with no observed branch loss.
+- **1** means at least one comparable branch arm lost coverage. Read any
+  accompanying review messages as well.
+- **2** means invalid input, including a missing, empty, or malformed report.
+- **3** means review is required and no comparable lost arm was found.
+
+Prioritize changes to custody, accounting, and asset lifecycles when reviewing
+lost or unmeasured arms. Use executable flow tests for meaningful asset
+movements and recovery paths. Use a focused harness when an internal boundary
+depends on state that ordinary setup cannot reach. Anchor those cases in an
+assertion about balances, liabilities, or an expected rejection.
+
+The measurement excludes deployment-size assertions because the coverage build
+changes bytecode, fork-dependent tests because they use chain state, formal
+suites because they use dedicated checks, and the conversion fixture exporter
+because it requires a configured evidence run. The pinned fork rehearsal
+qualifies mined selector successes and rejections separately. LCOV branch
+counts only describe the selected instrumented tests.
 
 ## Current-head production preflight
 
