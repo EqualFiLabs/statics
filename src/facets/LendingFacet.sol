@@ -14,6 +14,7 @@ import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 import {LibBasket} from "../libraries/LibBasket.sol";
 import {LibBasketCreditRevenue} from "../libraries/LibBasketCreditRevenue.sol";
+import {LibBasketHolderRewards} from "../libraries/LibBasketHolderRewards.sol";
 import {LibCustody} from "../libraries/LibCustody.sol";
 import {LibDiamond} from "../libraries/LibDiamond.sol";
 import {LibLending} from "../libraries/LibLending.sol";
@@ -26,8 +27,7 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
 
     struct RecoveryContext {
         uint256 loanId;
-        uint256 basketId;
-        bytes32 custodyAccount;
+        LibBasketHolderRewards.FeeSettlement fees;
     }
 
     function setBasketCreditFeeAllocation(uint16 basketHolderShareBps, uint16 staticsStakerShareBps) external {
@@ -85,8 +85,7 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
 
         delete ls.loans[loanId];
         StaticsBasketToken(configured.token).closeCredit(current.borrower, current.collateralShares, quoted.burnShares);
-        RecoveryContext memory context =
-            RecoveryContext(loanId, current.basketId, LibCustody.basketAccount(current.basketId));
+        RecoveryContext memory context = RecoveryContext(loanId, LibBasketHolderRewards.feeSettlement(current.basketId));
         uint256 length = configured.assets.length;
         for (uint256 i; i < length; ++i) {
             _recoverAsset(ls, bs, configured, quoted, context, i);
@@ -103,29 +102,28 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         uint256 index
     ) private {
         address asset = configured.assets[index];
-        if (bs.impairedAssets[context.basketId] & (uint256(1) << index) != 0) {
-            LibLoanSettlement.writeOffPrincipal(ls, context.loanId, context.basketId, asset);
+        uint256 basketId = context.fees.basketId;
+        if (bs.impairedAssets[basketId] & (uint256(1) << index) != 0) {
+            LibLoanSettlement.writeOffPrincipal(ls, context.loanId, basketId, asset);
             return;
         }
         uint256 principal = ls.principals[context.loanId][asset];
-        ls.outstandingPrincipal[context.basketId][asset] -= principal;
+        ls.outstandingPrincipal[basketId][asset] -= principal;
         delete ls.principals[context.loanId][asset];
         uint256 callerAmount = quoted.callerAmounts[index];
         uint256 protocolAmount = quoted.protocolAmounts[index];
         uint256 reclassified = callerAmount + protocolAmount;
-        uint256 available = bs.vaultBalances[context.basketId][asset];
+        uint256 available = bs.vaultBalances[basketId][asset];
         if (reclassified > available) {
             revert LibLoanOrigination.InsufficientVaultBalance(asset, reclassified, available);
         }
-        bs.vaultBalances[context.basketId][asset] = available - reclassified;
+        bs.vaultBalances[basketId][asset] = available - reclassified;
         uint256 callerReceived;
         if (callerAmount != 0) {
             (, callerReceived) =
-                LibCustody.pushReserved(context.custodyAccount, asset, msg.sender, callerAmount, callerAmount);
+                LibCustody.pushReserved(context.fees.sourceAccount, asset, msg.sender, callerAmount, callerAmount);
         }
-        LibBasketCreditRevenue.accrue(
-            context.loanId, context.basketId, asset, BasketCreditFeeKind.Recovery, protocolAmount
-        );
+        LibBasketCreditRevenue.accrue(context.fees, context.loanId, asset, BasketCreditFeeKind.Recovery, protocolAmount);
         emit RecoveryPenaltyDistributed(context.loanId, asset, callerAmount, callerReceived, protocolAmount);
     }
 

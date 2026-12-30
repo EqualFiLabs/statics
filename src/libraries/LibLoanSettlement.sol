@@ -7,6 +7,7 @@ import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 import {LibBasket} from "./LibBasket.sol";
 import {LibBasketCreditRevenue} from "./LibBasketCreditRevenue.sol";
+import {LibBasketHolderRewards} from "./LibBasketHolderRewards.sol";
 import {LibCustody} from "./LibCustody.sol";
 import {LibGlobalRewards} from "./LibGlobalRewards.sol";
 import {LibGovernance} from "./LibGovernance.sol";
@@ -112,22 +113,20 @@ library LibLoanSettlement {
     ) internal returns (uint256[] memory receivedAmounts) {
         LibBasket.Basket storage configured = LibBasket.basketStorage().baskets[current.basketId];
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
-        bytes32 custodyAccount = LibCustody.basketAccount(current.basketId);
+        LibBasketHolderRewards.FeeSettlement memory fees = LibBasketHolderRewards.feeSettlement(current.basketId);
         _checkAmounts(configured.assets.length, amounts.length);
         receivedAmounts = new uint256[](amounts.length);
         for (uint256 i; i < amounts.length; ++i) {
             address asset = configured.assets[i];
             uint256 requiredFee = _extensionFee(ls, loanId, asset, configured.extensionFeeBps);
             uint256 received = retained
-                ? _retainPayment(custodyAccount, asset, amounts[i], requiredFee)
-                : _pullPayment(custodyAccount, asset, payer, amounts[i]);
+                ? _retainPayment(fees.sourceAccount, asset, amounts[i], requiredFee)
+                : _pullPayment(fees.sourceAccount, asset, payer, amounts[i]);
             if (received < requiredFee) {
                 revert IStaticsBasketErrors.InsufficientTransferReceived(asset, requiredFee, received);
             }
             receivedAmounts[i] = received;
-            LibBasketCreditRevenue.accrue(
-                loanId, current.basketId, asset, IStaticsLending.BasketCreditFeeKind.Extension, received
-            );
+            LibBasketCreditRevenue.accrue(fees, loanId, asset, IStaticsLending.BasketCreditFeeKind.Extension, received);
             emit IStaticsLending.LoanExtensionFeePaid(loanId, asset, requiredFee, received);
         }
         uint256 maturityValue = uint256(current.maturity) + configured.loanDuration;

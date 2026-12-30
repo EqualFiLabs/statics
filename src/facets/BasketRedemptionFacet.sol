@@ -26,9 +26,8 @@ contract BasketRedemptionFacet is ReentrancyGuard {
     error InsufficientVaultBalance(address asset, uint256 required, uint256 available);
 
     struct RedeemSettlement {
-        uint256 basketId;
         address receiver;
-        bytes32 custodyAccount;
+        LibBasketHolderRewards.FeeSettlement fees;
     }
 
     struct RedeemQuote {
@@ -74,9 +73,7 @@ contract BasketRedemptionFacet is ReentrancyGuard {
         RedeemQuote memory quoted = _quoteRedeem(bs, configured, basketId, shares, supply, true);
 
         StaticsBasketToken(configured.token).burn(msg.sender, shares);
-        RedeemSettlement memory settlement = RedeemSettlement({
-            basketId: basketId, receiver: receiver, custodyAccount: LibCustody.basketAccount(basketId)
-        });
+        RedeemSettlement memory settlement = RedeemSettlement(receiver, LibBasketHolderRewards.feeSettlement(basketId));
         _settleRedemption(bs, configured, settlement, minAmountsOut, quoted);
         emit IStaticsBasket.BasketRedeemed(basketId, msg.sender, receiver, shares);
         if (impaired) emit IStaticsBasketImpairment.BasketImpairedRedeemed(basketId, msg.sender, receiver, shares);
@@ -111,7 +108,7 @@ contract BasketRedemptionFacet is ReentrancyGuard {
         RedeemQuote memory quoted
     ) private {
         uint256 length = configured.assets.length;
-        uint256 impairedMask = bs.impairedAssets[settlement.basketId];
+        uint256 impairedMask = bs.impairedAssets[settlement.fees.basketId];
         for (uint256 i; i < length; ++i) {
             if (impairedMask & (uint256(1) << i) != 0) {
                 if (minAmountsOut[i] != 0) revert MinimumOutputNotMet(configured.assets[i], 0, minAmountsOut[i]);
@@ -132,14 +129,14 @@ contract BasketRedemptionFacet is ReentrancyGuard {
         address asset = configured.assets[index];
         uint256 baseOut = quoted.backing[index];
         uint256 payout = quoted.amountsOut[index];
-        uint256 available = bs.vaultBalances[settlement.basketId][asset];
+        uint256 available = bs.vaultBalances[settlement.fees.basketId][asset];
         if (baseOut > available) revert InsufficientVaultBalance(asset, baseOut, available);
-        bs.vaultBalances[settlement.basketId][asset] = available - baseOut;
-        LibBasketHolderRewards.allocatePrimaryFee(settlement.basketId, index, baseOut - payout);
+        bs.vaultBalances[settlement.fees.basketId][asset] = available - baseOut;
+        LibBasketHolderRewards.allocatePrimaryFee(settlement.fees, asset, index, baseOut - payout);
         uint256 received;
         if (payout != 0) {
             (, received) =
-                LibCustody.pushReserved(settlement.custodyAccount, asset, settlement.receiver, payout, payout);
+                LibCustody.pushReserved(settlement.fees.sourceAccount, asset, settlement.receiver, payout, payout);
         }
         if (received < minimumAmountOut) revert MinimumOutputNotMet(asset, received, minimumAmountOut);
     }
