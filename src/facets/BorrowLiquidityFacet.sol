@@ -15,6 +15,7 @@ import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {IStaticsBasketErrors} from "../interfaces/IStaticsBasketErrors.sol";
 import {IStaticsBorrowLiquidity} from "../interfaces/IStaticsBorrowLiquidity.sol";
 import {IStaticsLiquidityManager} from "../interfaces/IStaticsLiquidityManager.sol";
 import {LibBasket} from "../libraries/LibBasket.sol";
@@ -71,7 +72,6 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
     error InvalidLiquidityParameters(address asset);
     error AmountCapExceeded(address token, uint256 required, uint256 maximum);
     error InsufficientPrincipal(address asset, uint256 required, uint256 available);
-    error ActionPaused(uint256 action);
 
     function borrowAndProvideLiquidity(
         uint256 basketId,
@@ -91,7 +91,7 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
         returns (uint256 loanId, uint256[] memory v4TokenIds)
     {
         if (LibGovernance.governanceStorage().pausedActions & LibGovernance.PAUSE_LIQUIDITY != 0) {
-            revert ActionPaused(LibGovernance.PAUSE_LIQUIDITY);
+            revert IStaticsBasketErrors.ActionPaused(LibGovernance.PAUSE_LIQUIDITY);
         }
 
         LibBasket.Basket storage configured;

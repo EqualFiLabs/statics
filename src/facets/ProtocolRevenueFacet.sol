@@ -28,8 +28,6 @@ contract ProtocolRevenueFacet is IStaticsProtocolRevenue, ReentrancyGuard {
 
     error OnlySwapFeeHook(address caller, address expected);
     error OnlyPoolCreator(address caller, address creator);
-    error InvalidRewardAsset(PoolId poolId, address asset);
-    error GeneralPoolBasketReward(PoolId poolId, uint256 amount);
     error IncompatibleRevenueAsset(address asset, uint256 expected, uint256 actual);
     error InvalidReceiver();
     error NoCreatorRevenue(address creator, address asset);

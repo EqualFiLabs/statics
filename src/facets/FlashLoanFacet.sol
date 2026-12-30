@@ -24,8 +24,8 @@ import {LibGovernance} from "../libraries/LibGovernance.sol";
 contract FlashLoanFacet is IStaticsFlashLoan, ReentrancyGuardTransient {
     using StorageSlot for bytes32;
 
-    bytes32 public constant CALLBACK_SUCCESS = keccak256("IStaticsFlashBorrower.onStaticsFlashLoan");
-    bytes32 public constant ASSET_CALLBACK_SUCCESS = keccak256("IStaticsFlashAssetBorrower.onStaticsFlashLoanAsset");
+    bytes32 internal constant CALLBACK_SUCCESS = keccak256("IStaticsFlashBorrower.onStaticsFlashLoan");
+    bytes32 internal constant ASSET_CALLBACK_SUCCESS = keccak256("IStaticsFlashAssetBorrower.onStaticsFlashLoanAsset");
     // OpenZeppelin ReentrancyGuard's ERC-7201 slot. Transfer phases acquire the
     // same persistent lock as the ordinary Diamond facets; the explicit
     // receiver callback runs only under the transient flash lock.

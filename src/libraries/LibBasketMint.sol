@@ -8,6 +8,7 @@
 pragma solidity 0.8.33;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IStaticsBasketErrors} from "../interfaces/IStaticsBasketErrors.sol";
 import {IStaticsBasket} from "../interfaces/IStaticsBasket.sol";
 import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 import {LibBasket} from "./LibBasket.sol";
@@ -17,13 +18,9 @@ import {LibGovernance} from "./LibGovernance.sol";
 import {LibPackedAmounts} from "./LibPackedAmounts.sol";
 
 library LibBasketMint {
-    error InvalidReceiver();
-    error InvalidShares();
     error InvalidAmountsLength();
     error MaximumInputExceeded(address asset, uint256 required, uint256 maximum);
     error InputDebitExceedsMaximum(address asset, uint256 debit, uint256 maximum);
-    error InsufficientTransferReceived(address asset, uint256 required, uint256 received);
-    error ActionPaused(uint256 action);
 
     struct MintSettlement {
         uint256 basketId;
@@ -111,7 +108,7 @@ library LibBasketMint {
         uint256 payerAfter = IERC20(asset).balanceOf(settlement.payer);
         uint256 debit = payerBefore > payerAfter ? payerBefore - payerAfter : 0;
         if (debit > maximum) revert InputDebitExceedsMaximum(asset, debit, maximum);
-        if (received < baseIn) revert InsufficientTransferReceived(asset, baseIn, received);
+        if (received < baseIn) revert IStaticsBasketErrors.InsufficientTransferReceived(asset, baseIn, received);
         quoted.amountsIn[index] = received;
         LibBasket.basketStorage().vaultBalances[settlement.basketId][asset] += baseIn;
         LibBasketHolderRewards.allocatePrimaryFee(settlement.basketId, index, received - baseIn);
@@ -131,10 +128,10 @@ library LibBasketMint {
         returns (LibBasket.Basket storage configured)
     {
         if (LibGovernance.governanceStorage().pausedActions & LibGovernance.PAUSE_MINT != 0) {
-            revert ActionPaused(LibGovernance.PAUSE_MINT);
+            revert IStaticsBasketErrors.ActionPaused(LibGovernance.PAUSE_MINT);
         }
-        if (shares == 0) revert InvalidShares();
-        if (receiver == address(0)) revert InvalidReceiver();
+        if (shares == 0) revert IStaticsBasketErrors.InvalidShares();
+        if (receiver == address(0)) revert IStaticsBasketErrors.InvalidReceiver();
         configured = LibBasket.requireBasket(basketId);
         if (!launch || configured.status != IStaticsBasket.BasketStatus.Pending) {
             LibBasket.enforceActive(configured, basketId);
@@ -166,7 +163,7 @@ library LibBasketMint {
         view
         returns (MintQuote memory quoted)
     {
-        if (shares == 0) revert InvalidShares();
+        if (shares == 0) revert IStaticsBasketErrors.InvalidShares();
         uint256 length = configured.assets.length;
         uint256 feeShares = LibBasket.selectFeeShares(configured.mintFeeTiers, shares);
         quoted.amountsIn = new uint256[](length);

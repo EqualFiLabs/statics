@@ -2,10 +2,23 @@
 pragma solidity 0.8.33;
 
 import {PositionMarketFacet} from "../../src/facets/PositionMarketFacet.sol";
+import {IDiamondLoupe} from "../../src/interfaces/IDiamondLoupe.sol";
+import {IStaticsPositionMarket} from "../../src/interfaces/IStaticsPositionMarket.sol";
 import {IStaticsPositionPortfolio} from "../../src/interfaces/IStaticsPositionPortfolio.sol";
 import {StaticsTestBase} from "../helpers/StaticsTestBase.sol";
 
 contract PositionPortfolioTest is StaticsTestBase {
+    function testGlobalRewardAssetPageUsesPositionMarketFacet() external view {
+        IDiamondLoupe loupe = IDiamondLoupe(address(diamond));
+        bytes4 selector = IStaticsPositionPortfolio.globalRewardAssetsOfPosition.selector;
+        address marketFacet = loupe.facetAddress(PositionMarketFacet.positionRoyalty.selector);
+        address portfolioFacet = loupe.facetAddress(IStaticsPositionPortfolio.positionPortfolioCounts.selector);
+
+        assertEq(selector, IStaticsPositionMarket.globalRewardAssetsOfPosition.selector);
+        assertEq(loupe.facetAddress(selector), marketFacet);
+        assertNotEq(marketFacet, portfolioFacet);
+    }
+
     function testPortfolioKeepsGlobalRewardPagesAcrossStakeLifecycle() external {
         address[] memory rewardAssets = new address[](2);
         rewardAssets[0] = address(assetA);

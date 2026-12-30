@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibProtocolPol} from "../../src/libraries/LibProtocolPol.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
@@ -64,7 +65,7 @@ contract ProtocolPolLifecycleTest is GeneralPoolLifecycleTestBase {
         vm.deal(creator, fee * 2);
         vm.deal(trader, fee);
         vm.prank(trader);
-        vm.expectRevert(abi.encodeWithSelector(ProtocolPolFacet.OnlyPoolCreator.selector, trader, creator));
+        vm.expectRevert(abi.encodeWithSelector(LibProtocolPol.OnlyPoolCreator.selector, trader, creator));
         pools.activateProtocolPoolPol{value: fee}(poolId);
         vm.prank(creator);
         vm.expectRevert(abi.encodeWithSelector(ProtocolPolFacet.IncorrectProtocolPolActivationFee.selector, fee, 0));
@@ -91,7 +92,7 @@ contract ProtocolPolLifecycleTest is GeneralPoolLifecycleTestBase {
         assertGt(_pendingPol(poolId, key), pendingBeforeOverride);
 
         vm.prank(creator);
-        vm.expectRevert(abi.encodeWithSelector(ProtocolPolFacet.ProtocolPolAlreadyActivated.selector, poolId));
+        vm.expectRevert(abi.encodeWithSelector(LibProtocolPol.ProtocolPolAlreadyActivated.selector, poolId));
         pools.activateProtocolPoolPol{value: fee}(poolId);
     }
 

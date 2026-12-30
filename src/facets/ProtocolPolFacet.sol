@@ -29,8 +29,6 @@ contract ProtocolPolFacet is ReentrancyGuard {
     error ActionPaused(uint256 action);
     error OnlyProtocolPolOperator(address caller);
     error InvalidProtocolPolOperator(address operator);
-    error OnlyPoolCreator(address caller, address creator);
-    error ProtocolPolAlreadyActivated(PoolId poolId);
     error IncorrectProtocolPolActivationFee(uint256 expected, uint256 provided);
     error ProtocolPolActivationFeeTransferFailed(address treasury, uint256 amount);
     error InvalidProtocolPolShare(PoolId poolId, uint16 shareBps, uint16 maximum);

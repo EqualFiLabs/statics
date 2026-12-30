@@ -9,6 +9,7 @@ pragma solidity 0.8.33;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IStaticsBasketErrors} from "../interfaces/IStaticsBasketErrors.sol";
 import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 import {LibBasket} from "./LibBasket.sol";
@@ -18,12 +19,8 @@ import {LibGovernance} from "./LibGovernance.sol";
 import {LibLending} from "./LibLending.sol";
 
 library LibLoanOrigination {
-    error InvalidReceiver();
-    error InvalidShares();
     error ZeroPrincipal();
-    error ActionPaused(uint256 action);
     error InsufficientVaultBalance(address asset, uint256 required, uint256 available);
-    error MaturityOverflow();
 
     struct OriginationRequest {
         uint256 basketId;
@@ -45,9 +42,9 @@ library LibLoanOrigination {
         returns (uint256 loanId, uint256[] memory principals)
     {
         if (LibGovernance.governanceStorage().pausedActions & LibGovernance.PAUSE_BORROW != 0) {
-            revert ActionPaused(LibGovernance.PAUSE_BORROW);
+            revert IStaticsBasketErrors.ActionPaused(LibGovernance.PAUSE_BORROW);
         }
-        if (request.eventReceiver == address(0)) revert InvalidReceiver();
+        if (request.eventReceiver == address(0)) revert IStaticsBasketErrors.InvalidReceiver();
 
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
         LibBasket.Basket storage configured = LibBasket.requireBasket(request.basketId);
@@ -94,7 +91,7 @@ library LibLoanOrigination {
         state.loanId = ls.nextLoanId;
         ls.nextLoanId = state.loanId + 1;
         uint256 maturityValue = block.timestamp + configured.loanDuration;
-        if (maturityValue > type(uint40).max) revert MaturityOverflow();
+        if (maturityValue > type(uint40).max) revert IStaticsBasketErrors.MaturityOverflow();
         state.maturity = uint40(maturityValue);
         ls.loans[state.loanId] = LibLending.Loan({
             borrower: request.borrower,
@@ -156,15 +153,17 @@ library LibLoanOrigination {
         returns (IStaticsLending.BorrowQuote memory result)
     {
         if (sharesIn == 0) {
-            revert InvalidShares();
+            revert IStaticsBasketErrors.InvalidShares();
         }
         result.feeShares = Math.mulDiv(sharesIn, configured.originationFeeBps, LibBasket.BPS, Math.Rounding.Ceil);
-        if (result.feeShares >= sharesIn) revert InvalidShares();
+        if (result.feeShares >= sharesIn) revert IStaticsBasketErrors.InvalidShares();
         result.collateralShares = sharesIn - result.feeShares;
         result.debtShares = Math.mulDiv(result.collateralShares, configured.ltvBps, LibBasket.BPS, Math.Rounding.Ceil);
         result.penaltyShares =
             Math.mulDiv(result.debtShares, configured.recoveryPenaltyBps, LibBasket.BPS, Math.Rounding.Ceil);
-        if (result.debtShares + result.penaltyShares > result.collateralShares) revert InvalidShares();
+        if (result.debtShares + result.penaltyShares > result.collateralShares) {
+            revert IStaticsBasketErrors.InvalidShares();
+        }
         result.assets = configured.assets;
         uint256 length = result.assets.length;
         result.principals = new uint256[](length);

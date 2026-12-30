@@ -22,14 +22,7 @@ import {LibLoanSettlement} from "../libraries/LibLoanSettlement.sol";
 import {LibPackedAmounts} from "../libraries/LibPackedAmounts.sol";
 
 contract LendingFacet is IStaticsLending, ReentrancyGuard {
-    error LoanNotFound(uint256 loanId);
-    error UnauthorizedBorrower(uint256 loanId, address caller);
-    error ActionPaused(uint256 action);
-    error InsufficientVaultBalance(address asset, uint256 required, uint256 available);
-    error LoanExpired(uint256 loanId, uint40 maturity);
     error LoanNotRecoverable(uint256 loanId, uint256 recoverableAt);
-    error MaturityOverflow();
-    error InsufficientTransferReceived(address asset, uint256 required, uint256 received);
 
     struct RecoveryContext {
         uint256 loanId;
@@ -121,7 +114,9 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         uint256 protocolAmount = quoted.protocolAmounts[index];
         uint256 reclassified = callerAmount + protocolAmount;
         uint256 available = bs.vaultBalances[context.basketId][asset];
-        if (reclassified > available) revert InsufficientVaultBalance(asset, reclassified, available);
+        if (reclassified > available) {
+            revert LibLoanOrigination.InsufficientVaultBalance(asset, reclassified, available);
+        }
         bs.vaultBalances[context.basketId][asset] = available - reclassified;
         uint256 callerReceived;
         if (callerAmount != 0) {

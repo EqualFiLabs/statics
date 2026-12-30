@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {IStaticsBasketErrors} from "../../src/interfaces/IStaticsBasketErrors.sol";
+import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {Test} from "forge-std/Test.sol";
 import {BasketAdminFacet} from "../../src/facets/BasketAdminFacet.sol";
 import {BasketHolderRewardsFacet} from "../../src/facets/BasketHolderRewardsFacet.sol";
@@ -150,7 +152,7 @@ contract CreditBackingFV is Test {
             actors[PAYER],
             address(host),
             abi.encodeCall(credit.extend, (0, _packed(firstFee, secondFee))),
-            abi.encodeWithSelector(LendingFacet.UnauthorizedBorrower.selector, 0, actors[PAYER])
+            abi.encodeWithSelector(LibLoanSettlement.UnauthorizedBorrower.selector, 0, actors[PAYER])
         );
 
         bytes32 before = _snapshot();
@@ -159,7 +161,7 @@ contract CreditBackingFV is Test {
             address(host),
             abi.encodeCall(credit.extend, (0, _packed(firstFee, secondFee - 1))),
             abi.encodeWithSelector(
-                LendingFacet.InsufficientTransferReceived.selector, address(assets[1]), secondFee, secondFee - 1
+                IStaticsBasketErrors.InsufficientTransferReceived.selector, address(assets[1]), secondFee, secondFee - 1
             )
         );
         assert(_snapshot() == before);
@@ -300,7 +302,7 @@ contract CreditBackingFV is Test {
             }
         }
         delete expected.loans[id];
-        bytes memory missing = abi.encodeWithSelector(LendingFacet.LoanNotFound.selector, id);
+        bytes memory missing = abi.encodeWithSelector(LibLoanSettlement.LoanNotFound.selector, id);
         _mustFail(actors[PAYER], address(host), abi.encodeCall(credit.repay, (id)), missing);
         _mustFail(actors[PAYER], address(host), abi.encodeCall(credit.recover, (id)), missing);
         _assertState(expected);

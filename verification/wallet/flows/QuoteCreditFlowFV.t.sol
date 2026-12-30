@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
@@ -13,7 +14,6 @@ import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpai
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {IStaticsBasketToken} from "../../src/interfaces/IStaticsBasketToken.sol";
 import {BasketConversionRequest, BasketConversionRoute} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
-import {LendingFacet} from "../../src/facets/LendingFacet.sol";
 import {LibDiamond} from "../../src/libraries/LibDiamond.sol";
 import {LibBasketCreditRevenue} from "../../src/libraries/LibBasketCreditRevenue.sol";
 import {LibBasketConversion} from "../../src/libraries/LibBasketConversion.sol";
@@ -229,14 +229,14 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
 
         uint256 checkpoint = vm.snapshotState();
         vm.warp(uint256(selected.maturity) + 1);
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.LoanExpired.selector, loanId, selected.maturity));
+        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.LoanExpired.selector, loanId, selected.maturity));
         _purchase(f, _request(f, true, false), loanId, true);
         assertTrue(vm.revertToState(checkpoint));
 
         vm.warp(selected.maturity);
         BasketConversionRequest memory request = _request(f, true, false);
         bytes32 opening = _fullState(f, loanId, sibling);
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.UnauthorizedBorrower.selector, loanId, bob));
+        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.UnauthorizedBorrower.selector, loanId, bob));
         vm.prank(bob);
         credit.extendWithQuote(f.poolId, loanId, request);
         assertEq(_fullState(f, loanId, sibling), opening);
@@ -538,7 +538,7 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
 
     function _loanState(uint256 loanId) private view returns (bytes32) {
         (bool ok, bytes memory result) = address(lending).staticcall(abi.encodeCall(IStaticsLending.loan, (loanId)));
-        if (!ok) assertEq(bytes4(result), LendingFacet.LoanNotFound.selector);
+        if (!ok) assertEq(bytes4(result), LibLoanSettlement.LoanNotFound.selector);
         return keccak256(abi.encode(ok, result));
     }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibProtocolRevenue} from "../../src/libraries/LibProtocolRevenue.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {IStaticsBasketLiquidity} from "../../src/interfaces/IStaticsBasketLiquidity.sol";
@@ -114,7 +115,7 @@ contract ProtocolRevenueTest is CanonicalPoolTestBase {
         _fundHook(tokenA, 100);
         vm.prank(address(swapFeeHook));
         vm.expectRevert(
-            abi.encodeWithSelector(ProtocolRevenueFacet.GeneralPoolBasketReward.selector, poolId, uint256(100))
+            abi.encodeWithSelector(LibProtocolRevenue.GeneralPoolBasketReward.selector, poolId, uint256(100))
         );
         revenue.routeProtocolSwapFees(poolId, tokenA, _distribution(100, 0, 0, 0));
     }

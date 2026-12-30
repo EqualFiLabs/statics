@@ -2,6 +2,7 @@
 pragma solidity 0.8.33;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IStaticsBasketErrors} from "../interfaces/IStaticsBasketErrors.sol";
 import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 import {LibBasket} from "./LibBasket.sol";
@@ -15,12 +16,9 @@ import {LibLending} from "./LibLending.sol";
 library LibLoanSettlement {
     error LoanNotFound(uint256 loanId);
     error UnauthorizedBorrower(uint256 loanId, address caller);
-    error ActionPaused(uint256 action);
     error LoanExpired(uint256 loanId, uint40 maturity);
-    error MaturityOverflow();
     error InvalidLoanPaymentLength(uint256 expected, uint256 actual);
     error InexactLoanPayment(address asset, uint256 required, uint256 received);
-    error InsufficientTransferReceived(address asset, uint256 required, uint256 received);
 
     function requireLoan(LibLending.LendingStorage storage ls, uint256 loanId)
         internal
@@ -33,7 +31,7 @@ library LibLoanSettlement {
 
     function requireExtension(uint256 loanId, address caller) internal view returns (LibLending.Loan storage current) {
         if (LibGovernance.governanceStorage().pausedActions & LibGovernance.PAUSE_EXTEND != 0) {
-            revert ActionPaused(LibGovernance.PAUSE_EXTEND);
+            revert IStaticsBasketErrors.ActionPaused(LibGovernance.PAUSE_EXTEND);
         }
         current = requireLoan(LibLending.lendingStorage(), loanId);
         if (caller != current.borrower) revert UnauthorizedBorrower(loanId, caller);
@@ -92,7 +90,9 @@ library LibLoanSettlement {
             uint256 received = retained
                 ? _retainPayment(custodyAccount, asset, amounts[i], principal)
                 : _pullPayment(custodyAccount, asset, payer, principal);
-            if (received < principal) revert InsufficientTransferReceived(asset, principal, received);
+            if (received < principal) {
+                revert IStaticsBasketErrors.InsufficientTransferReceived(asset, principal, received);
+            }
             bs.vaultBalances[current.basketId][asset] += principal;
             LibGlobalRewards.accrueNonSwapFee(custodyAccount, asset, received - principal);
             ls.outstandingPrincipal[current.basketId][asset] -= principal;
@@ -121,7 +121,9 @@ library LibLoanSettlement {
             uint256 received = retained
                 ? _retainPayment(custodyAccount, asset, amounts[i], requiredFee)
                 : _pullPayment(custodyAccount, asset, payer, amounts[i]);
-            if (received < requiredFee) revert InsufficientTransferReceived(asset, requiredFee, received);
+            if (received < requiredFee) {
+                revert IStaticsBasketErrors.InsufficientTransferReceived(asset, requiredFee, received);
+            }
             receivedAmounts[i] = received;
             LibBasketCreditRevenue.accrue(
                 loanId, current.basketId, asset, IStaticsLending.BasketCreditFeeKind.Extension, received
@@ -129,7 +131,7 @@ library LibLoanSettlement {
             emit IStaticsLending.LoanExtensionFeePaid(loanId, asset, requiredFee, received);
         }
         uint256 maturityValue = uint256(current.maturity) + configured.loanDuration;
-        if (maturityValue > type(uint40).max) revert MaturityOverflow();
+        if (maturityValue > type(uint40).max) revert IStaticsBasketErrors.MaturityOverflow();
         // forge-lint: disable-next-line(unsafe-typecast)
         current.maturity = uint40(maturityValue);
         emit IStaticsLending.LoanExtended(loanId, current.maturity);

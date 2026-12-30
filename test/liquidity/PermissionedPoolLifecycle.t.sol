@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibProtocolRevenue} from "../../src/libraries/LibProtocolRevenue.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
@@ -527,7 +528,7 @@ contract PermissionedPoolLifecycleTest is CanonicalPoolTestBase {
         IERC20(asset).approve(address(diamond), 100);
         vm.prank(address(permissionedHook));
         vm.expectRevert(
-            abi.encodeWithSelector(ProtocolRevenueFacet.GeneralPoolBasketReward.selector, poolId, uint256(100))
+            abi.encodeWithSelector(LibProtocolRevenue.GeneralPoolBasketReward.selector, poolId, uint256(100))
         );
         revenue.routeProtocolSwapFees(poolId, asset, distribution);
     }

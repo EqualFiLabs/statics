@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
@@ -9,7 +10,6 @@ import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpai
 import {IStaticsBorrowLiquidity} from "../../src/interfaces/IStaticsBorrowLiquidity.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
-import {LendingFacet} from "../../src/facets/LendingFacet.sol";
 import {BorrowLiquidityFacet} from "../../src/facets/BorrowLiquidityFacet.sol";
 import {LibGovernance} from "../../src/libraries/LibGovernance.sol";
 import {MockERC20} from "../mocks/MockERC20.sol";
@@ -78,7 +78,7 @@ contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
         IERC721(address(positionManagerContract)).transferFrom(bob, carol, tokenIds[0]);
         assertEq(IERC721(address(positionManagerContract)).ownerOf(tokenIds[0]), carol);
         vm.prank(carol);
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.UnauthorizedBorrower.selector, loanId, carol));
+        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.UnauthorizedBorrower.selector, loanId, carol));
         lending.extend(loanId, LibPackedAmounts.zeros(basketAssets.length));
 
         for (uint256 i; i < basketAssets.length; ++i) {
