@@ -234,13 +234,6 @@ library LibPosition {
         );
     }
 
-    function isAuthorized(uint256 positionId, address actor) internal view returns (bool) {
-        IERC721 nft = IERC721(address(this));
-        address owner = nft.ownerOf(positionId);
-        return actor != address(0)
-            && (actor == owner || nft.getApproved(positionId) == actor || nft.isApprovedForAll(owner, actor));
-    }
-
     function enforceAuthorized(uint256 positionId, address actor) internal view {
         IERC721 nft = IERC721(address(this));
         address owner = nft.ownerOf(positionId);
