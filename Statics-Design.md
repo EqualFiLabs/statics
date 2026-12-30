@@ -50,8 +50,8 @@ testnet Diamonds remain upgradeable under timelock governance.
 Most user actions and shared custody live behind one upgradeable
 `StaticsDiamond`. Statics Dollar collateral, issuance, health, insurance, and
 recovery remain behind a separate `StaticsDollarCoreDiamond`. Every basket has
-its own transferable ERC-20 BasketToken, but the basket action surface and
-custody remain at the common Diamond address.
+its own ERC-20 BasketToken with distributor and protocol settlement rules.
+Basket actions and backing custody use the common Diamond address.
 
 Basket backing, debt, recovery, Dollar books, global fees, staking custody, and
 canonical liquidity are separately accounted. Fee sources may intentionally
@@ -229,7 +229,7 @@ account and never increases BasketToken redemption backing.
 | Object | Standard | Owner or holder | Purpose |
 | --- | --- | --- | --- |
 | Genesis NFT | ERC-721 | Users or Genesis Vault inventory | Scarce onchain identity and fixed claim on 180,000 vault-backed STATICS plus a post-epoch 1/5,555 native ETH reserve share |
-| BasketToken | ERC-20 Permit | Wallets and external venues | Transferable claim on a fixed constituent bundle |
+| BasketToken | ERC-20 Permit | Wallets and external venues | Claim on a fixed constituent bundle, with transfers subject to distributor approval or protocol settlement rules |
 | PositionNFT | ERC-721 | User-selected owner | Owns staking, gauge allocations, Dollar legs, and tracked Morpho positions |
 | Staking token | Configured ERC-20; testnet `STATICS` also supports Permit | Reserved by `StaticsDiamond` per position | Stake weight; each reward asset uses only opted-in eligible stake as its denominator |
 | Statics Dollar (`USDstx`) | ERC-20 Permit | Users and integrations | Senior Dollar claim |
@@ -718,9 +718,8 @@ without a signature; otherwise the named creator must supply a valid
 authorization whose nonce is consumed. A creator can cancel
 an unused authorization with `invalidatePoolCreationNonce`. Relayed
 authorization does not bind `msg.sender`, so a copied transaction can pay the
-fee and initialize the pool first but cannot replace the creator or change the
-PoolId, price, or initial hook fees. Creator identity is immutable after
-registration.
+fee and initialize the pool first but cannot change the creator named in the
+authorization, PoolId, price, or initial hook fees.
 Distinct native LP fees or tick spacings for the same pair are distinct PoolIds;
 a different initial price or hook fee alone cannot create a new PoolId, and an
 exact PoolKey duplicate reverts. Selecting the exact live hook default leaves
@@ -728,8 +727,14 @@ the pool inheriting future default changes. Selecting either leg above the
 default stores both selected legs as a fixed PoolId override. Governance may
 replace or clear that override; the creator has no post-creation fee setter.
 
-`protocolPool(poolId)` normalizes both `BasketCanonical` and `General` records,
-and `protocolPoolCreator(poolId)` returns the immutable creator. General
+`protocolPool(poolId)` normalizes registered pool records, and
+`protocolPoolCreator(poolId)` returns the current creator. Canonical basket
+pools retain their recorded creator. In `General` and `PermissionedGeneral`
+pools, the current creator proposes a successor with `proposePoolCreator`, and
+the successor takes control through `acceptPoolCreator`. Acceptance resets the
+revenue recipient to the new creator. The current creator can designate a
+different recipient with `setCreatorRevenueRecipient`. Acceptance also
+invalidates prior configuration authorizations for permissioned pools. General
 registration is market configuration only: it does not admit assets as basket
 backing, Dollar collateral, lending assets, or basket rewards, and a pool's
 spot price, TWAP, or liquidity is never a Statics solvency input. Discovery is
@@ -776,12 +781,16 @@ The launch general-pool split omits the basket-holder share:
 Treasury receives split dust. If the basket has no eligible wallet supply, the
 hook redirects the basket-holder share to managed POL with positive effective
 funding, or to treasury. If global Statics staking cannot accept the reward
-asset, that share redirects to treasury. The fixed creator share always
-credits the immutable creator.
+asset, that share redirects to treasury. The fixed creator share accrues to
+the PoolId and asset.
 
 Basket-holder fees enter the basket-specific holder reward reservation once
 routed by the Diamond. Statics-staker, creator, and treasury shares use the
-Diamond's fee account. Creators pull their accrued revenue in a separate call.
+Diamond's fee account. The recorded creator of a canonical basket pool submits
+its claims and chooses the receiver. Anyone can submit a general or
+permissioned-pool claim to the pool's current configured recipient. Pending
+credits stay with the PoolId through creator and recipient changes, so a claim
+pays according to the configuration at the time of payout.
 The managed-POL share remains as PoolManager claims in the hook until a
 permissionless settlement moves an explicit amount into the PoolId-specific
 POL custody account. An authorized POL operator may then open, increase,
@@ -1707,7 +1716,7 @@ remainder. Clearing the rate override restores the latest global rates.
 
 | Term | Meaning |
 | --- | --- |
-| **BasketToken** | Transferable ERC-20 claim on one basket's fixed constituent bundle |
+| **BasketToken** | ERC-20 claim on one basket's fixed constituent bundle, with distributor and protocol settlement rules for transfers |
 | **Bundle amount** | Constituent quantity represented by 1e18 BasketToken shares |
 | **Basket collateral** | BasketTokens locked in the borrower's wallet against an independent loan tranche |
 | **Basket holder reward** | Basket-and-asset claim indexed over eligible wallet balances, including locked shares |
