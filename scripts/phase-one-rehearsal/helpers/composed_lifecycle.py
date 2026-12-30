@@ -22,6 +22,9 @@ QUOTE = f"quotePool({GENERAL})(({KEY},bytes32,uint160,uint256,uint256,uint256,by
 REGISTERED = "isProtocolPool(bytes32)(bool)"
 GAUGE_ACCOUNT = "gaugeReserveCustodyAccount()(bytes32)"
 NATIVE_FEES = "previewNativeLpFees(uint256,bytes32)(uint256,uint256)"
+POL_IDS = "protocolPolPositionIds(bytes32)(uint256[])"
+PENDING_POL = "pendingProtocolPol(bytes32,address)(uint256)"
+POSM_BINDING = "posmBinding(uint256)(bytes32)"
 
 OPEN = (
     "composed-pool-create", "composed-stake", "composed-gauge-fund", "composed-gauge-schedule",
@@ -173,8 +176,8 @@ class ComposedLifecycle:
                   self.pool, 1, ALLOCATOR_SHARE_BPS)
         coverage_markets.reward_config(run, self.pool, ALLOCATOR_SHARE_BPS)
         duration = self.amount("gaugeRewardDuration()(uint40)")
-        self.send("composed-direct-fund", "fundPoolReward(bytes32,uint8,uint256,uint40,uint16)",
-                  self.pool, 1, REWARD_FUNDING, duration, ALLOCATOR_SHARE_BPS)
+        funding = accounting_outcomes.DirectFunding(self, ALLOCATOR_SHARE_BPS)
+        funding.initial(REWARD_FUNDING, duration)
         self.send("composed-pol-activate", "activateProtocolPoolPol(bytes32)", self.pool,
                   value=self.amount("protocolPolActivationFee()(uint256)"))
         self.send("composed-staker-checkpoint", "checkpointRewardAssets(address[])", self.assets, sender=run.liquidator)
@@ -188,6 +191,7 @@ class ComposedLifecycle:
                     "composed exact-input swap did not exchange currencies")
         run.warp(DAY)
         self.send("composed-gauge-checkpoint", "checkpointGaugePool(bytes32)", self.pool, sender=run.liquidator)
+        funding.top_up(UNIT)
         coverage_markets.observations(run, self.pool)
         require(all(amount > 0 for amount in self.lp_rewards()), "composed LP slot rewards not live")
         require(self.allocator_reward() > 0, "composed allocator reward not live")
@@ -201,20 +205,29 @@ class ComposedLifecycle:
         self.creator_baseline = [self.amount("totalCreatorRevenue(address)(uint256)", token) for token in self.assets]
         reserves = []
         for index, token in enumerate(self.assets):
-            pol = int(run.scalar(self.hook, "pendingProtocolPol(bytes32,address)(uint256)", self.pool, token))
+            pol = int(run.scalar(self.hook, PENDING_POL, self.pool, token))
             creator = int(run.scalar(self.hook, REVENUE, self.pool, token)[2])
             require(pol > 0 and creator > 0, "composed swap did not accrue POL and creator fees")
-            self.send(f"composed-pol-settle-currency{index}", "settleProtocolPoolPol(bytes32,address,uint256)",
-                      self.pool, token, 0, sender=run.liquidator)
+            diamond_before = self.balance(token, run.diamond)
+            reserved_before = self.amount(RESERVED, self.pol_account, token)
+            receipt = self.send(f"composed-pol-settle-currency{index}", "settleProtocolPoolPol(bytes32,address,uint256)",
+                                self.pool, token, 0, sender=run.liquidator)
+            require(int(run.scalar(self.hook, PENDING_POL, self.pool, token)) == 0
+                    and self.amount(RESERVED, self.pol_account, token) - reserved_before == pol
+                    and self.balance(token, run.diamond) - diamond_before == pol
+                    and list(event_words(receipt, run.diamond, "ProtocolPolInventorySettled(bytes32,address,uint256)",
+                                         [self.pool, token], 1)) == [[pol]],
+                    "zero POL maximum did not settle the entire pending inventory")
             fee_lifecycle.settle_revenue(self, f"composed-revenue-settle-currency{index}", token)
             require(self.amount(RESERVED, self.pol_account, token) == pol and self.creator_credit(token) == creator,
                     "composed pool fee settlement changed the amounts accrued")
             reserves.append(pol)
         run.govern("composed-pol-open", "openProtocolPolPosition((bytes32,int24,int24,uint128,uint256,uint256,uint256))",
                    (self.pool, -600, 600, 10**12, *reserves, run.deadline()))
-        ids = self.view("protocolPolPositionIds(bytes32)(uint256[])", self.pool)
+        ids = self.view(POL_IDS, self.pool)
         require(len(ids) == 1 and self.view(POL_POSITION, ids[0])[7], "composed POL position did not open")
         self.pol_id = int(ids[0])
+        self.reject_finalization("accounting-decommission-not-started", (self.pool,))
 
     def lp_rewards(self):
         slot_count, assets, amounts = self.view(LP_REWARDS, self.position, self.pool)
@@ -285,15 +298,23 @@ class ComposedLifecycle:
 
         delta, cap = LIQUIDITY_INCREMENT, LIQUIDITY_INPUT_CAP
         before = liquidity_inputs(run, self.assets, bob)["wallet"]
+        timestamp = accounting_outcomes.schedule_surplus_rounding(self)
         receipt = self.send("composed-lp-increase", INCREASE,
                             self.position, self.pool, (delta, cap, cap, run.deadline()), sender=bob)
+        require(accounting_outcomes.mined_timestamp(run, receipt) == timestamp
+                and int(self.view(coverage_markets.STREAM, self.pool, 1)[10]) == 0,
+                "liquidity resize did not reset the old denominator at the selected WETH checkpoint")
         increased = self.balances(bob)
         debit = [initial - updated for initial, updated in zip(before, increased)]
         require(all(0 < paid <= cap for paid in debit), "composed liquidity addition did not debit both capped inputs")
         self.check_liquidity_change(receipt, indexed, original_leg, original_liquidity, original_liquidity + delta,
                                     bob, [-paid for paid in debit], (cap, cap))
 
-        receipt = self.send("composed-lp-decrease", "decreaseLiquidity(uint256,bytes32,(uint128,uint256,uint256,uint256))",
+        liquidity = original_liquidity + delta
+        accounting_outcomes.reject(run, "accounting-decrease-entire",
+                                   (self.position, self.pool, (liquidity, 1, 1, run.deadline())),
+                                   (self.position, self.pool), self.managed_state, sender=bob)
+        receipt = self.send("composed-lp-decrease", accounting_outcomes.DECREASE,
                             self.position, self.pool, (delta, 1, 1, run.deadline()), sender=bob)
         withdrawn = [updated - prior for updated, prior in zip(self.balances(bob), increased)]
         # v4 rounds the two deposit amounts up and the same withdrawal amounts down.
@@ -311,7 +332,7 @@ class ComposedLifecycle:
             require(unfunded > self.unfunded_baseline[index], "composed swap did not create a global funding liability")
             require(int(run.scalar(self.hook, pending_staker_rewards, token)) > 0,
                     "composed General V2 hook has no pending staker fees")
-            self.send(f"composed-global-fund-currency{index}" if record else None, "settlePublicSwapRewards(address,uint256)",
+            self.send(f"composed-global-fund-currency{index}" if record else None, accounting_outcomes.SETTLE_PUBLIC,
                       token, MAX, sender=run.liquidator)
             remaining.append(self.amount(UNFUNDED, token))
             require(remaining[-1] <= self.unfunded_baseline[index], "composed swap rewards remain unfunded")
@@ -321,39 +342,142 @@ class ComposedLifecycle:
         # Later trades must add to the settled balance, which begins a new round.
         self.unfunded_baseline = remaining
 
+    def managed_state(self):
+        run = self.run
+        leg = self.view(LP_LEG, self.position, self.pool)
+        posm = run.scalar(leg[0], "positionManager()(address)")
+        return dict(leg=leg, gauge=self.view(accounting_outcomes.GAUGE, self.pool),
+                    streams=[self.view(coverage_markets.STREAM, self.pool, slot) for slot in (0, 1)],
+                    binding=self.view(POSM_BINDING, self.posm_id), posmOwner=run.scalar(posm, OWNER, self.posm_id),
+                    posmLiquidity=run.scalar(posm, "getPositionLiquidity(uint256)(uint128)", self.posm_id),
+                    poolLiquidity=run.scalar(run.state_view, "getLiquidity(bytes32)(uint128)", self.pool),
+                    approvals=accounting_outcomes.position_approvals(run, leg[0], posm, self.assets, self.posm_id,
+                                                                    payer=run.bob),
+                    holdings=[self.balances(account) for account in (run.bob, run.diamond, leg[0], run.pool_manager)])
+
+    def exit_managed_liquidity(self):
+        run = self.run
+        liquidity = int(self.view(LP_LEG, self.position, self.pool)[4])
+        expected = accounting_outcomes.in_range_currency0(self, liquidity, deposit=False)
+        args = (self.position, self.pool, expected + 1, 1, run.deadline())
+        accounting_outcomes.reject(run, "accounting-exit-minimum", args, (expected + 1, expected), self.managed_state,
+                                   sender=run.bob,
+                                   required_calls=[accounting_outcomes.successful_call(run.diamond, "checkpointGaugePool(bytes32)")])
+        before = self.balances(run.bob)
+        fees = list(map(int, run.call(run.diamond, NATIVE_FEES, self.position, self.pool)))
+        pool_liquidity = int(run.scalar(run.state_view, "getLiquidity(bytes32)(uint128)", self.pool))
+        receipt = self.send("composed-lp-exit", accounting_outcomes.EXIT, self.position, self.pool, expected, 1,
+                            args[-1], sender=run.bob)
+        received = [after - prior for after, prior in zip(self.balances(run.bob), before)]
+        require(received[0] == expected + fees[0] and received[1] > fees[1]
+                and int(run.scalar(run.state_view, "getLiquidity(bytes32)(uint128)", self.pool)) == pool_liquidity - liquidity
+                and int(self.view(POSM_BINDING, self.posm_id), 16) == 0
+                and int(self.view(LP_LEG, self.position, self.pool)[4]) == 0
+                and list(event_words(receipt, run.diamond,
+                    "ManagedLiquidityExited(uint256,bytes32,uint256,(uint128,uint128,address,address,uint256,uint256,uint256,uint256))",
+                    [hex(self.position), self.pool, hex(self.posm_id)], 8))
+                == [[liquidity, 0, 0, int(run.bob, 16), 0, received[0], 0, received[1]]],
+                "composed LP exit did not settle fees, return principal and remove the original range")
+
+    def staking_state(self):
+        run = self.run
+        account = self.view("stakingCustodyAccount()(bytes32)")
+        return dict(stake=self.view(STAKE_POSITION, self.position), totalStake=self.amount("totalStaked()(uint256)"),
+                    allocation=run.call(run.diamond, ALLOCATIONS, self.position),
+                    stakingCustody=self.amount(RESERVED, account, run.statics),
+                    globalReserve=self.amount(accounting_outcomes.GLOBAL_RESERVE, run.statics),
+                    wallet=self.balance(run.statics, run.bob), diamond=self.balance(run.statics, run.diamond),
+                    pendingGlobal=self.global_rewards())
+
+    def check_allocation_and_unstake(self):
+        run = self.run
+        signature = accounting_outcomes.SET_ALLOCATION
+
+        def state():
+            weight = self.view(coverage_markets.POOL_WEIGHT, self.pool)
+            # The preview at index 5 accrues with time. The stored weight and
+            # checkpoint cursor must roll back together with the reward books.
+            return self.staking_state() | dict(weight=weight[:5] + weight[6:], reserve=self.view(GAUGE_RESERVE),
+                                               allocatorStream=self.view(ALLOCATOR_STREAM, self.pool, 1),
+                                               lpStreams=[self.view(coverage_markets.STREAM, self.pool, s) for s in (0, 1)])
+
+        prior_global, prior_allocator = self.global_rewards(), self.allocator_reward()
+        require(min(prior_global) > 0 and prior_allocator > 0, "allocation retry needs earned rewards")
+        self.send(None, signature, self.position, [self.pool], [STAKE], sender=run.bob)
+        cutoff = int(run.call(run.diamond, ALLOCATIONS, self.position)[0])
+        reduced, increased = STAKE // 2, STAKE * 3 // 4
+        self.send("accounting-allocation-reduce", signature, self.position, [self.pool], [reduced], sender=run.bob)
+        for label, amount in (("reduction", reduced), ("increase", increased)):
+            if label == "increase":
+                require(self.now() < cutoff - 1, "allocation reduction missed the cooldown window")
+                run.rpc("evm_setNextBlockTimestamp", [cutoff - 1])
+                args = (self.position, [self.pool], [increased])
+                receipt = accounting_outcomes.reject(run, "accounting-allocation-cooldown", args,
+                    (self.pool, reduced, increased), state, sender=run.bob)
+                require(accounting_outcomes.mined_timestamp(run, receipt) == cutoff - 1,
+                        "gauge allocation rejection missed the pre-boundary block")
+                run.rpc("evm_setNextBlockTimestamp", [cutoff])
+                receipt = self.send("accounting-allocation-increase", signature, *args, sender=run.bob)
+                require(accounting_outcomes.mined_timestamp(run, receipt) == cutoff,
+                        "gauge allocation retry missed the cooldown boundary")
+            next_at, allocated, active, locked = run.call(run.diamond, ALLOCATIONS, self.position)
+            expected = cutoff if label == "reduction" else cutoff + self.amount("gaugeAllocationCooldown()(uint40)")
+            require(int(next_at) == expected and int(allocated) == int(locked) == amount and len(active) == 1
+                    and active[0][0].lower() == self.pool.lower() and int(active[0][1]) == amount
+                    and int(self.view(coverage_markets.POOL_WEIGHT, self.pool)[0]) == amount
+                    and self.global_rewards() == prior_global and self.allocator_reward() >= prior_allocator,
+                    f"allocation {label} changed historical earnings or recorded the wrong weight")
+
+        free = STAKE - increased
+        accounting_outcomes.reject(run, "accounting-unstake-locked", (self.position, free + 1, run.bob),
+                                   (free + 1, free), self.staking_state, sender=run.bob)
+        self.withdraw_stake("accounting-unstake-free", free, increased)
+        require(int(run.call(run.diamond, ALLOCATIONS, self.position)[3]) == increased,
+                "withdrawing free stake changed the locked allocation")
+        return increased
+
+    def withdraw_stake(self, label, amount, remaining):
+        run = self.run
+        before = self.staking_state()
+        receipt = self.pay(label, run.bob, accounting_outcomes.UNSTAKE, (self.position, amount, run.bob),
+                           run.bob, [run.statics], [amount])
+        after = self.staking_state()
+        require(int(after["stake"][0]) == remaining
+                and all(before[key] - after[key] == amount
+                        for key in ("totalStake", "stakingCustody", "globalReserve", "diamond"))
+                and after["pendingGlobal"] == before["pendingGlobal"]
+                and list(event_words(receipt, run.diamond, "Unstaked(uint256,address,uint256,uint256)",
+                                     [hex(self.position), run.bob], 2)) == [[amount, remaining]],
+                f"{label} did not reconcile principal, custody and earned rewards")
+
     def unwind_position(self):
         run = self.run
         self.adjust_managed_liquidity()
+        fee_lifecycle.check_zero_public_settlement(self, self.assets[0])
         self.fund_global_rewards()
+        remaining_stake = self.check_allocation_and_unstake()
         self.send("composed-deallocate", "setGaugeAllocations(uint256,bytes32[],uint256[])",
                   self.position, [], [], sender=run.bob)
         run.govern("composed-decommission-start", "beginGeneralPoolDecommission(bytes32)", self.pool)
-        before = self.balances(run.bob)
-        self.send("composed-lp-exit", "exitLiquidity(uint256,bytes32,uint256,uint256,uint256)",
-                  self.position, self.pool, 1, 1, run.deadline(), sender=run.bob)
-        require(all(after > prior for after, prior in zip(self.balances(run.bob), before)),
-                "composed LP exit did not return both currencies to Bob")
+        self.reject_finalization("accounting-decommission-active-pol", (self.pool, 1))
+        self.exit_managed_liquidity()
+        accounting_outcomes.reconcile_surplus(self, reject_unpaid=True)
+        self.send(None, accounting_outcomes.EXIT, self.reward_leg, self.pool, 1, 1, run.deadline())
+        accounting_outcomes.reject_unresolved_position(self, self.reward_leg)
         supplemental_reward = coverage_markets.settle_reward_leg(run, self.pool, self.reward_leg)
-        accounting_outcomes.BatchSettlement(self).reject_late_minimum()
-
-        lp = self.lp_rewards()
-        self.pay("composed-lp-claim", run.bob, "claimLpRewards(uint256,bytes32,uint8[],uint256[],address)",
-                 (self.position, self.pool, [0, 1], lp, run.bob), run.bob, [run.statics, run.weth], lp)
+        settlement = accounting_outcomes.BatchSettlement(self)
+        settlement.reject_late_minimum()
+        lp = settlement.claim_lp()
         self.protocol_reward_paid = lp[0] + supplemental_reward
         allocator = [self.allocator_reward()]
         self.pay("composed-allocator-claim", run.bob, "claimGaugeAllocatorRewards(uint256,bytes32,uint8[],uint256[],address)",
                  (self.position, self.pool, [1], allocator, run.bob), run.bob, [run.weth], allocator)
         self.send("composed-allocator-dust", "forfeitGaugeAllocatorReward(uint256,bytes32,uint8)",
                   self.position, self.pool, 1, sender=run.bob)
-        pending = self.global_rewards()
-        self.pay("composed-global-claim", run.bob, "claimRewards(uint256,address[],address,uint256[])",
-                 (self.position, self.assets, run.bob, pending), run.bob, self.assets, pending)
-        require(self.global_rewards() == [0, 0], "composed global rewards remain claimable")
-        for slot in (0, 1):
-            self.send(f"composed-slot-reconcile-{slot}", "reconcilePoolRewardSurplus(bytes32,uint8)",
-                      self.pool, slot, sender=run.liquidator)
-        self.pay("composed-unstake", run.bob, "unstake(uint256,uint256,address)",
-                 (self.position, STAKE, run.bob), run.bob, [run.statics], [STAKE])
+        settlement.claim_global()
+        self.send("composed-slot-reconcile-0", accounting_outcomes.RECONCILE, self.pool, 0, sender=run.liquidator)
+        accounting_outcomes.reconcile_surplus(self, reject_unpaid=False)
+        self.withdraw_stake("composed-unstake", remaining_stake, 0)
         self.reconcile_position()
         self.send("composed-position-close", "closePosition(uint256)", self.position, sender=run.bob)
         require(not self.view(POSITION_STATE, self.position)[0], "composed position still exists after close")
@@ -375,9 +499,28 @@ class ComposedLifecycle:
 
     def finish_pool(self):
         run = self.run
-        run.govern("composed-pol-close", "closeProtocolPolPosition(uint256,uint256,uint256,uint256)",
-                   self.pol_id, 0, 0, run.deadline())
-        run.govern("composed-decommission-finish", "finalizeGeneralPoolDecommission(bytes32)", self.pool)
+        before_close = self.finalization_state()
+        receipt = run.govern("composed-pol-close", "closeProtocolPolPosition(uint256,uint256,uint256,uint256)",
+                             self.pol_id, 0, 0, run.deadline())
+        (returned,) = list(event_words(receipt, run.diamond, "ProtocolPolPositionClosed(bytes32,uint256,uint256,uint256)",
+                                      [self.pool, hex(self.pol_id)], 2))
+        before = self.finalization_state()
+        require(min(returned) > 0 and not before["polPosition"][7]
+                and [after - prior for after, prior in zip(before["polCustody"], before_close["polCustody"])] == returned,
+                "closing the active POL position did not return its principal to reserved inventory")
+        receipt = run.govern("composed-decommission-finish", accounting_outcomes.FINALIZE, self.pool)
+        after = self.finalization_state()
+        routed = before["polCustody"]
+        require(min(routed) > 0 and before["pendingPol"] == [0, 0]
+                and all(tuple(revenue) == (0, 0, 0, 0) for revenue in before["hookRevenue"])
+                and after["polCustody"] == [0, 0] and after["diamond"] == before["diamond"]
+                and after["globalReserve"] == before["globalReserve"]
+                and all([new - old for new, old in zip(after[key], before[key])] == routed
+                        for key in ("feeCustody", "treasury"))
+                and list(event_words(receipt, run.diamond, "GeneralPoolDecommissionFinalized(bytes32,address,address,uint256,uint256)",
+                                     [self.pool, *self.assets], 2)) == [routed],
+                "decommission finalization did not move all retained POL into Treasury exactly once")
+        self.reject_finalization("accounting-decommission-finalized", (self.pool,))
         treasury = self.view("treasury()(address)")
         for index, token in enumerate(self.assets):
             credit = self.creator_credit(token)
@@ -401,6 +544,22 @@ class ComposedLifecycle:
                 and not self.view(POL_POSITION, self.pol_id)[7]
                 and int(run.scalar(run.state_view, "getLiquidity(bytes32)(uint128)", self.pool)) == 0,
                 "composed pool still has active liquidity or POL")
+
+    def finalization_state(self):
+        run = self.run
+        fee_account = self.view(FEE_ACCOUNT)
+        return dict(pool=self.view(POOL, self.pool), polIds=self.view(POL_IDS, self.pool),
+                    polPosition=self.view(POL_POSITION, self.pol_id),
+                    polCustody=[self.amount(RESERVED, self.pol_account, asset) for asset in self.assets],
+                    feeCustody=[self.amount(RESERVED, fee_account, asset) for asset in self.assets],
+                    treasury=[self.amount(coverage_markets.TREASURY, asset) for asset in self.assets],
+                    hookRevenue=[run.scalar(self.hook, REVENUE, self.pool, asset) for asset in self.assets],
+                    pendingPol=[int(run.scalar(self.hook, PENDING_POL, self.pool, asset)) for asset in self.assets],
+                    diamond=self.balances(run.diamond),
+                    globalReserve=[self.amount(accounting_outcomes.GLOBAL_RESERVE, asset) for asset in self.assets])
+
+    def reject_finalization(self, label, args):
+        accounting_outcomes.reject(self.run, label, (self.pool,), args, self.finalization_state)
 
     def reconcile_gauge(self):
         gauge = self.view("gaugePool(bytes32)((bool,bool,uint40,int24,uint128,uint64,uint64))", self.pool)

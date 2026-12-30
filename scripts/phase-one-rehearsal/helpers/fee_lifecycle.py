@@ -262,3 +262,21 @@ def settle_revenue(cycle, label, token):
         run.govern(None, SET_MAINTENANCE, (original_rate,))
         require(int(cycle.view(MAINTENANCE)[0]) == original_rate, "maintenance tip was not restored")
     return receipt
+
+
+def check_zero_public_settlement(cycle, token):
+    run = cycle.run
+    account = cycle.view(FEE_ACCOUNT)
+
+    def state():
+        return dict(source=run.reward_source_state(cycle.hook, token), unfunded=cycle.amount(UNFUNDED, token),
+                    funded=cycle.amount("fundedGlobalRewards(address)(uint256)", token),
+                    feeCustody=cycle.amount(RESERVED, account, token),
+                    globalReserve=cycle.amount(GLOBAL_RESERVED, token), diamond=cycle.balance(token, run.diamond))
+
+    before = state()
+    require(before["source"]["pending"] > 0 and before["unfunded"] > 0,
+            "zero public settlement must leave a real pending liability untouched")
+    receipt = cycle.send("accounting-public-settlement-zero", "settlePublicSwapRewards(address,uint256)",
+                         token, 0, sender=run.liquidator)
+    require(not receipt["logs"] and state() == before, "zero public settlement moved pending fees or reward books")

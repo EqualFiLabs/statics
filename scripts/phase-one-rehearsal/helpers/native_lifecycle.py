@@ -1,4 +1,5 @@
 """Exercise native ETH on an isolated General V2 PoolId within the active rehearsal."""
+import accounting_outcomes
 from execution_evidence import require
 from lifecycle_outcomes import public_swap_args, public_swap_state, reject
 from phase_two_runtime import (
@@ -375,11 +376,27 @@ class NativeLifecycle:
                 and self.pol_leg(position, -600, 600, liquidity) == token_id, "native POL decrease drift")
 
         before = self.pol_custody()
-        receipt = run.govern("native-pol-rebalance",
-                             "rebalanceProtocolPolPositions((bytes32,(uint256,uint256,uint256)[],"
-                             "(int24,int24,uint128,uint256,uint256)[],uint256,uint256,uint256))",
-                             (self.pool, [(position, 0, 0)], [(-1200, 1200, liquidity, *before[0])],
-                              *before[0], run.deadline()))
+        amount0 = accounting_outcomes.in_range_currency0(self, liquidity, deposit=True)
+        require(1 < amount0 <= before[0][0], "funded native POL replacement needs a positive ETH maximum")
+        closes, deadline = [(position, 0, 0)], run.deadline()
+
+        def state():
+            return dict(inventory=self.pol_custody(), ids=self.view(ids_sig, self.pool),
+                        position=self.view(POL_POSITION, position),
+                        posmOwner=run.scalar(self.posm, OWNER, token_id),
+                        posmLiquidity=run.scalar(self.posm, "getPositionLiquidity(uint256)(uint128)", token_id),
+                        binding=self.view("posmBinding(uint256)(bytes32)", token_id),
+                        poolLiquidity=run.scalar(run.state_view, "getLiquidity(bytes32)(uint128)", self.pool),
+                        approvals=accounting_outcomes.position_approvals(run, self.manager, self.posm, self.assets, token_id),
+                        holdings=[self.balances(account) for account in (self.manager, self.posm, run.pool_manager)],
+                        wethSupply=self.supply(), treasury=[int(self.view(TREASURY, asset)) for asset in (self.weth, self.statics)])
+
+        failed_open = (-1200, 1200, liquidity, amount0 - 1, before[0][1])
+        accounting_outcomes.reject(run, "accounting-pol-replacement-max",
+            ((self.pool, closes, [failed_open], *before[0], deadline),), (amount0 - 1, amount0), state,
+            required_calls=[accounting_outcomes.successful_call(self.manager, accounting_outcomes.MANAGER_EXIT)])
+        receipt = run.govern("native-pol-rebalance", accounting_outcomes.REBALANCE_POL,
+                             (self.pool, closes, [(-1200, 1200, liquidity, *before[0])], *before[0], deadline))
         ids = list(map(int, self.view(ids_sig, self.pool)))
         require(len(ids) == 2 and ids[0] == position and not self.view(POL_POSITION, position)[7]
                 and int(self.view("posmBinding(uint256)(bytes32)", token_id), 16) == 0, "native POL old leg did not retire")
@@ -388,7 +405,7 @@ class NativeLifecycle:
         returned = self.event(receipt, CLOSED, indexed, 2)
         opened = self.event(receipt, OPENED, [self.pool, hex(replacement), self.manager], 6)
         check_mined_range(opened[1:3], -1200, 1200)
-        require(opened[0] == replacement_token and opened[3] == liquidity
+        require(opened[0] == replacement_token and opened[3] == liquidity and opened[-2] == amount0
                 and all(value > 0 for value in (*returned, *opened[-2:])),
                 "native POL replacement receipt disagrees with custody, liquidity or funding")
         self.check_pol_custody(before, tuple(receipt_amount - debit for receipt_amount, debit in zip(returned, opened[-2:])))

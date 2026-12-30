@@ -217,10 +217,13 @@ class ComposedLifecycleTest(unittest.TestCase):
             [[increased[4], leg[4], 0, int(bob, 16), 0, 9, 0, 10]],
         ]
         with (
-            patch.object(self.cycle, "view", side_effect=[leg, leg, increased, leg]),
+            patch.object(self.cycle, "view", side_effect=[leg, leg, [0] * 14, increased, leg]),
             patch.object(self.cycle, "balances", side_effect=[[cap - 10, cap - 11], [cap - 1, cap - 1]]),
             patch.object(self.cycle, "pay", return_value="collect-receipt") as pay,
             patch.object(self.cycle, "send", side_effect=["increase-receipt", "decrease-receipt"]) as send,
+            patch.object(composed.accounting_outcomes, "reject") as reject,
+            patch.object(composed.accounting_outcomes, "schedule_surplus_rounding", return_value=120),
+            patch.object(composed.accounting_outcomes, "mined_timestamp", return_value=120),
             patch.object(composed, "data", side_effect=lambda signature, *args: (signature, *args)),
             patch.object(composed, "event_words", side_effect=event_data) as events,
         ):
@@ -229,6 +232,9 @@ class ComposedLifecycleTest(unittest.TestCase):
         self.assertEqual(pay.call_args.args[3], (self.cycle.position, self.cycle.pool, 9, 8, 250))
         self.run.approve.assert_not_called()
         self.run.send.assert_not_called()
+        reject.assert_called_once_with(self.run, "accounting-decrease-entire",
+            (self.cycle.position, self.cycle.pool, (increased[4], 1, 1, 250)),
+            (self.cycle.position, self.cycle.pool), self.cycle.managed_state, sender=bob)
         self.assertEqual(self.run.scalar.call_args_list, [
             *[call(token, "balanceOf(address)(uint256)", bob) for token in self.cycle.assets],
             *[call(token, "allowance(address,address)(uint256)", bob, self.run.diamond) for token in self.cycle.assets],
