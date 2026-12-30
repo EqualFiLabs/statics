@@ -15,6 +15,12 @@ def address(number):
     return f"0x{number:040x}"
 
 
+def event_log(emitter, signature, indexed, words):
+    return dict(address=emitter,
+                topics=["0x" + keccak(signature.encode()).hex(), *(f"0x{int(value, 16):064x}" for value in indexed)],
+                data="0x" + "".join(f"{word:064x}" for word in words))
+
+
 class NativeLifecycleTest(unittest.TestCase):
     def setUp(self):
         self.run = SimpleNamespace(
@@ -74,6 +80,57 @@ class NativeLifecycleTest(unittest.TestCase):
             self.cycle.check_pol_custody(before, change)
             with self.assertRaisesRegex(ValueError, "reservation and Diamond balance"):
                 self.cycle.check_pol_custody(before, change)
+
+    def test_pol_settlement_state_reuses_custody_and_hook_claim_reads(self):
+        cycle = self.cycle
+        self.run.pool_manager = address(9)
+        self.run.reward_source_state.side_effect = [dict(claims=9, liability=8), dict(claims=7, liability=6)]
+        with (
+            patch.object(cycle, "pending_pol", return_value=(1, 2)),
+            patch.object(cycle, "pol_custody", return_value=((3, 4), (20, 30))),
+            patch.object(cycle, "balances", return_value=(40, 50)) as balances,
+            patch.object(cycle, "view", side_effect=[60, 70]),
+            patch.object(cycle, "supply", return_value=100),
+        ):
+            self.assertEqual(cycle.pol_settlement_state(), dict(
+                pending=(1, 2), inventory=(3, 4), diamond=(20, 30), manager=(40, 50), reserved=(60, 70),
+                claim=(9, 7), liability=(8, 6), weth_supply=100,
+            ))
+        balances.assert_called_once_with(self.run.pool_manager)
+        self.assertEqual(self.run.reward_source_state.call_args_list, [call(cycle.hook, asset) for asset in cycle.assets])
+
+    def test_pol_currency_settlement_reconciles_deltas_and_a_zero_replay(self):
+        cycle = self.cycle
+        manager = self.run.pool_manager = address(9)
+        asset = self.run.statics
+        before = dict(pending=(7, 8), inventory=(10, 20), diamond=(200, 300), manager=(500, 600),
+                      reserved=(20, 30), claim=(10, 11), liability=(10, 11), weth_supply=99)
+        after = before | dict(pending=(7, 4), inventory=(10, 24), diamond=(200, 304), manager=(500, 596),
+                              reserved=(20, 34), claim=(10, 7), liability=(10, 7))
+        settled_logs = [event_log(self.run.diamond, native.POL_SETTLED, [cycle.pool, asset], [4]),
+                        event_log(cycle.hook, native.HOOK_POL_SETTLED, [cycle.pool, asset, self.run.diamond], [4]),
+                        event_log(manager, native.CLAIM_TRANSFER, [cycle.hook, native.ZERO, asset], [int(cycle.hook, 16), 4]),
+                        event_log(asset, "Transfer(address,address,uint256)", [manager, self.run.diamond], [4])]
+        replay = event_log(self.run.diamond, native.POL_SETTLED, [cycle.pool, asset], [0])
+        exhausted = after | {"pending": (7, 0)}
+        for opening, ending, logs, expected, message in (
+            (before, after, settled_logs, 4, None),
+            (before, after | {"inventory": (11, 24)}, settled_logs, 4, "both currencies of inventory"),
+            (before, after, settled_logs[:-1], 4, "ERC20 POL inventory transfer"),
+            (exhausted, exhausted, [replay], 0, None),
+            (before, before, [replay], 0, "does not match pending inventory"),
+        ):
+            with (
+                self.subTest(ending=ending, expected=expected),
+                patch.object(cycle, "pol_settlement_state", side_effect=[opening, ending]),
+                patch.object(cycle, "send", return_value={"logs": logs}) as send,
+            ):
+                if message:
+                    with self.assertRaisesRegex(ValueError, message):
+                        cycle.settle_pol_currency("settlement", 1, expected, expected)
+                else:
+                    cycle.settle_pol_currency("settlement", 1, expected, expected)
+                    send.assert_called_once_with("settlement", native.SETTLE_POL, cycle.pool, asset, expected)
 
     def test_mined_bounds_require_the_signed_abi_words(self):
         native.check_mined_range([2**256 - 1200, 1200], -1200, 1200)

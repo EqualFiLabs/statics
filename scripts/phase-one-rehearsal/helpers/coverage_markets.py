@@ -2,7 +2,8 @@
 
 from execution_evidence import require
 from phase_two_runtime import (
-    GAUGE_RESERVE, KEY, LP_REWARDS, OWNER, POSITION_STATE, RESERVED, UNIT, abi, command, data, event_words,
+    FEE_ACCOUNT, GAUGE_RESERVE, KEY, LP_LEG, LP_REWARDS, OWNER, POSITION_STATE, RESERVED, UNIT,
+    abi, command, data, event_words,
 )
 from position_lifecycle import _owner_positions
 
@@ -14,6 +15,13 @@ POOL_WEIGHT = "gaugePoolWeight(bytes32)((uint256,bytes32,bytes32,uint64,uint256,
 PREVIEW = "previewGaugePoolReward(bytes32)(uint256,bool)"
 REWARD_CONFIG = "poolRewardConfig(bytes32)((bool,uint8,address[5],uint16[5]))"
 TREASURY = "treasuryAccrued(address)(uint256)"
+GAUGE_ACCOUNT = "gaugeReserveCustodyAccount()(bytes32)"
+GLOBAL_RESERVE = "globalReservedByToken(address)(uint256)"
+FORFEIT = "forfeitLpReward(uint256,bytes32,uint8)"
+FORFEITED = "LpRewardForfeited(uint256,bytes32,address,uint8,uint256)"
+GAUGE_CHECKPOINT = "checkpointGaugeSchedule(uint16)"
+REWARD_ACCOUNT = "poolRewardCustodyAccount(bytes32,uint8)(bytes32,bool)"
+CLOSABLE = "isPositionClosable(uint256)(bool)"
 STREAM = (
     "poolRewardStream(bytes32,uint8)((bool,uint8,address,uint40,uint40,uint40,uint256,uint256,uint256,"
     "uint256,uint256,uint256,uint256,uint256))"
@@ -22,7 +30,11 @@ BATCH = (
     "batchClaimRewards((uint256,address[],uint256[])[],"
     "(uint256,bytes32,uint8[],uint256[])[],(uint256,bytes32,uint8[],uint256[])[],address)"
 )
-MARKET_CASES = ("coverage-market-observation-config", "coverage-recover-posm", "coverage-forfeit-lp", "coverage-batch-claim")
+MARKET_CASES = (
+    "coverage-market-observation-config", "coverage-recover-posm", "coverage-forfeit-lp", "coverage-batch-claim",
+    "coverage-statics-forfeit-exit", "coverage-statics-forfeit-weth-claim", "coverage-statics-forfeit-lp",
+    "coverage-statics-forfeit-close", "coverage-statics-forfeit-before-maturity", "coverage-statics-forfeit-maturity",
+)
 
 
 def configure_observations(run, pool):
@@ -93,21 +105,31 @@ def owner_index(run, wallet):
     return len(ids), sorted(ids)
 
 
+def close_reward_position(run, label, position):
+    diamond, wallet = run.diamond, run.alice
+    count, positions = owner_index(run, wallet)
+    receipt = run.send(label, diamond, data("closePosition(uint256)", position), sender=wallet)
+    count_after, positions_after = owner_index(run, wallet)
+    closed_events = list(event_words(receipt, diamond, "PositionClosed(uint256)", [hex(position)], 0))
+    require(position in positions and not run.scalar(diamond, POSITION_STATE, position)[0]
+            and count_after == count - 1 and set(positions_after) == set(positions) - {position}
+            and closed_events == [[]], "reward position close did not reconcile the NFT, owner index and receipt")
+
+
 def settle_reward_leg(run, pool, position):
     diamond, wallet = run.diamond, run.alice
-    count_before, positions_before = owner_index(run, wallet)
     count, assets, claimable = run.scalar(diamond, LP_REWARDS, position, pool)
     statics, weth = map(int, claimable[:2])
     require(int(count) == 2 and [asset.lower() for asset in assets[:2]] == [run.statics.lower(), run.weth.lower()]
             and statics > 0 and weth > 0, "supplemental LP rewards did not accrue both funded assets")
 
-    account, assigned = run.call(diamond, "poolRewardCustodyAccount(bytes32,uint8)(bytes32,bool)", pool, 1)
+    account, assigned = run.call(diamond, REWARD_ACCOUNT, pool, 1)
     require(assigned, "supplemental WETH reward slot custody missing")
     treasury = int(run.scalar(diamond, TREASURY, run.weth))
     reserved = int(run.scalar(diamond, RESERVED, account, run.weth))
     liability = int(run.scalar(diamond, STREAM, pool, 1)[12])
-    receipt = run.send("coverage-forfeit-lp", diamond, data("forfeitLpReward(uint256,bytes32,uint8)", position, pool, 1))
-    forfeited = list(event_words(receipt, diamond, "LpRewardForfeited(uint256,bytes32,address,uint8,uint256)",
+    receipt = run.send("coverage-forfeit-lp", diamond, data(FORFEIT, position, pool, 1))
+    forfeited = list(event_words(receipt, diamond, FORFEITED,
                                  [hex(position), pool, run.weth], 2))
     require(forfeited == [[1, weth]] and int(run.scalar(diamond, TREASURY, run.weth)) - treasury == weth
             and reserved - int(run.scalar(diamond, RESERVED, account, run.weth)) == weth
@@ -118,15 +140,104 @@ def settle_reward_leg(run, pool, position):
     balance = int(run.scalar(run.statics, "balanceOf(address)(uint256)", wallet))
     run.send("coverage-batch-claim", diamond, data(BATCH, [], [(position, pool, [0], [statics])], [], wallet))
     require(int(run.scalar(run.statics, "balanceOf(address)(uint256)", wallet)) - balance == statics
-            and run.scalar(diamond, "isPositionClosable(uint256)(bool)", position) is True,
+            and run.scalar(diamond, CLOSABLE, position) is True,
             "batch LP reward did not pay the exact remaining claim and resolve the position")
-    receipt = run.send("accounting-position-close", diamond, data("closePosition(uint256)", position))
-    count_after, positions_after = owner_index(run, wallet)
-    require(not run.scalar(diamond, POSITION_STATE, position)[0]
-            and count_after == count_before - 1 and set(positions_before) == {*positions_after, position}
-            and list(event_words(receipt, diamond, "PositionClosed(uint256)", [hex(position)], 0)) == [[]],
-            "settling the last reward leg did not allow the PositionNFT to close")
+    close_reward_position(run, "accounting-position-close", position)
     return statics
+
+
+def settle_protocol_reward_leg(cycle, position):
+    run, pool = cycle.run, cycle.pool
+    diamond, statics, weth, wallet = run.diamond, run.statics, run.weth, run.alice
+    indexed = [hex(position), pool]
+    count, assets, amounts = cycle.view(LP_REWARDS, position, pool)
+    protocol, other = map(int, amounts[:2])
+    require(int(count) == 2 and [asset.lower() for asset in assets[:2]] == [statics.lower(), weth.lower()]
+            and min(protocol, other) > 0 and int(cycle.view(LP_LEG, position, pool)[4]) == 0,
+            "protocol forfeit requires both funded rewards on a separate exited LP leg")
+
+    before_weth = cycle.balance(weth, wallet)
+    receipt = cycle.send("coverage-statics-forfeit-weth-claim",
+                         "claimLpRewards(uint256,bytes32,uint8[],uint256[],address)",
+                         position, pool, [1], [other], wallet)
+    require(cycle.balance(weth, wallet) - before_weth == other
+            and list(event_words(receipt, diamond, "LpRewardsClaimed(uint256,bytes32,address,uint8,address,uint256,uint256)",
+                                 [*indexed, weth], 4)) == [[1, int(wallet, 16), other, other]]
+            and tuple(map(int, cycle.view(LP_REWARDS, position, pool)[2][:2])) == (protocol, 0)
+            and cycle.view(CLOSABLE, position) is False,
+            "separate LP leg did not retain exactly its funded protocol reward")
+
+    account, assigned = run.call(diamond, REWARD_ACCOUNT, pool, 0)
+    require(assigned, "protocol reward slot custody is missing")
+    reserve_account = cycle.view(GAUGE_ACCOUNT)
+    fee_account = cycle.view(FEE_ACCOUNT)
+
+    def custody():
+        return dict(reward=cycle.amount(RESERVED, account, statics),
+                    gauge=cycle.amount(RESERVED, reserve_account, statics),
+                    fees=cycle.amount(RESERVED, fee_account, statics),
+                    total=cycle.amount(GLOBAL_RESERVE, statics), treasury=cycle.amount(TREASURY, statics),
+                    treasury_wallet=cycle.balance(statics, cycle.view("treasury()(address)")),
+                    diamond=cycle.balance(statics, diamond), wallet=cycle.balance(statics, wallet))
+
+    before = custody()
+    reserve = list(map(int, cycle.view(GAUGE_RESERVE)))
+    liability = int(cycle.view(STREAM, pool, 0)[12])
+    receipt = cycle.send("coverage-statics-forfeit-lp", FORFEIT, position, pool, 0)
+    after = custody()
+    deferred = list(map(int, cycle.view(GAUGE_RESERVE)))
+    # The checkpoint also routes newly emitted STATICS, some of which may be
+    # recycled from abstaining allocations. Account for it independently.
+    recycled = (deferred[15] - reserve[15]) - (deferred[18] - reserve[18])
+    require(reserve[9] == deferred[9] and reserve[8] == deferred[8] == deferred[4]
+            and reserve[11] == deferred[11] and recycled >= 0
+            and deferred[12] - reserve[12] == reserve[13] - deferred[13] == protocol + recycled,
+            "forfeited protocol reward did not leave committed funds and defer to the next period")
+    require(list(event_words(receipt, diamond, FORFEITED, [*indexed, statics], 2)) == [[0, protocol]]
+            and after == dict(before, reward=before["reward"] - protocol, gauge=before["gauge"] + protocol)
+            and liability - int(cycle.view(STREAM, pool, 0)[12]) == protocol
+            and int(cycle.view("activeLegCount(uint256)(uint256)", position)) == 0
+            and cycle.view(CLOSABLE, position) is True,
+            "protocol reward forfeit did not clear liability and return only reserved STATICS to the gauge")
+
+    close_reward_position(run, "coverage-statics-forfeit-close", position)
+    return deferred[4], deferred[9], protocol
+
+
+def checkpoint_protocol_forfeit_maturity(cycle, forfeit):
+    run, statics = cycle.run, cycle.run.statics
+    cutoff, period, amount = forfeit
+    require(cycle.now() < cutoff - 1, "forfeited STATICS maturity boundary already reached")
+    maximum = cycle.amount("maxGaugeCatchupPeriods()(uint16)")
+    account = cycle.view(GAUGE_ACCOUNT)
+
+    def holdings():
+        return (cycle.amount(RESERVED, account, statics), cycle.amount(GLOBAL_RESERVE, statics),
+                cycle.balance(statics, run.diamond), cycle.amount(TREASURY, statics))
+
+    def checkpoint(label, timestamp):
+        run.rpc("evm_setNextBlockTimestamp", [timestamp])
+        receipt = cycle.send(label, GAUGE_CHECKPOINT, maximum, sender=run.liquidator)
+        block = run.rpc("eth_getBlockByHash", [receipt["blockHash"], False])
+        require(int(block["timestamp"], 16) == timestamp, "forfeit checkpoint missed its boundary timestamp")
+        return receipt, list(map(int, cycle.view(GAUGE_RESERVE)))
+
+    starting = holdings()
+    _, before = checkpoint("coverage-statics-forfeit-before-maturity", cutoff - 1)
+    require(before[9] == period and before[4] == before[8] == cutoff
+            and before[12] >= amount > 0 and holdings() == starting,
+            "forfeited STATICS did not remain deferred until its maturity boundary")
+
+    receipt, at = checkpoint("coverage-statics-forfeit-maturity", cutoff)
+    final_emission = before[14] - before[15]
+    recycled = final_emission - (at[18] - before[18])
+    available = before[11] + before[12] + recycled
+    require(recycled >= 0 and at[4] == at[12] == at[15] == 0 and at[7] == cutoff and at[9] == period + 1
+            and at[11] + at[14] == available and at[14] == available * at[1] // 10_000
+            and at[13] == before[13] - recycled + at[14] and holdings() == starting
+            and list(event_words(receipt, run.diamond, "GaugePeriodStarted(uint64,uint40,uint40,uint16,uint256,uint256)",
+                                 [hex(period + 1), hex(cutoff), hex(at[8])], 3)) == [[at[1], at[14], at[16]]],
+            "forfeited STATICS did not mature into the next period's funded gauge budget")
 
 
 def recover_posm(run, pool, key):

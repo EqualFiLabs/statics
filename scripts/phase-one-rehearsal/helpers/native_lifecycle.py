@@ -1,11 +1,14 @@
 """Exercise native ETH on an isolated General V2 PoolId within the active rehearsal."""
+from eth_abi import decode
+
 import accounting_outcomes
-from execution_evidence import require
+import coverage_markets
+from execution_evidence import calls, read_inside, require
 from lifecycle_outcomes import public_swap_args, public_swap_state, reject
 from phase_two_runtime import (
     ALLOCATIONS, DAY, FEE_ACCOUNT, FEES_COLLECTED, GENERAL, KEY, LP_CHANGED, LP_LEG, LP_REWARDS,
-    MAX, OWNER, POL_POSITION, POOL, Q96, RESERVED, REVENUE, STAKE_POSITION, UNFUNDED, UNIT, ZERO,
-    abi, command, data, event_words, swap_reward,
+    MAX, OWNER, POL_POSITION, POOL, POSITION_STATE, Q96, RESERVED, REVENUE, STAKE_POSITION, UNFUNDED, UNIT, ZERO,
+    abi, command, data, event_words, selector, swap_leg_fees, swap_reward,
 )
 
 GAUGE = "gaugePool(bytes32)((bool,bool,uint40,int24,uint128,uint64,uint64))"
@@ -18,6 +21,13 @@ OUTSTANDING = "outstandingGlobalRewardLiability(address)(uint256)"
 WETH_WRAPPED = "NativeRevenueWrappedToWeth(address,uint256)"
 WETH_FUNDED = "SwapRewardFunded(address,uint256,uint256)"
 PENDING_POL = "pendingProtocolPol(bytes32,address)(uint256)"
+SETTLE_POL = "settleProtocolPoolPol(bytes32,address,uint256)"
+POL_SETTLED = "ProtocolPolInventorySettled(bytes32,address,uint256)"
+HOOK_POL_SETTLED = "ProtocolPolSettled(bytes32,address,address,uint256)"
+CLAIM_TRANSFER = "Transfer(address,address,address,uint256,uint256)"
+REBALANCE_LP = "rebalanceLiquidity(uint256,bytes32,(int24,int24,uint128,uint256,uint256,uint256,uint256,uint256))"
+REBALANCE_REJECTION = "native-lp-rebalance-underfunded"
+REBALANCE_ERROR = "InsufficientAllowance()"
 MOVEMENT = "(uint128,uint128,address,address,uint256,uint256,uint256,uint256)"
 REBALANCE = (
     "ManagedLiquidityRebalanced(uint256,bytes32,uint256,uint256,address,int24,int24,"
@@ -36,7 +46,10 @@ NATIVE = (
     "native-swap-in-eth", "native-swap-in-statics", "native-swap-out-statics", "native-swap-out-eth",
     "native-lp-fees", "native-lp-increase", "native-lp-decrease", "native-lp-rebalance",
     "native-posm-mint", "native-posm-approve", "native-attach",
-    "native-pol-settle-eth", "native-pol-settle-statics", "native-pol-open", "native-pol-increase",
+    "native-pol-partial-eth", "native-pol-partial-statics",
+    "native-pol-between-eth", "native-pol-between-statics",
+    "native-pol-settle-eth", "native-pol-settle-statics",
+    "native-pol-replay-eth", "native-pol-replay-statics", "native-pol-open", "native-pol-increase",
     "native-pol-swap-eth", "native-pol-swap-statics", "native-pol-harvest", "native-pol-decrease",
     "native-pol-rebalance", "native-pol-close", "native-revenue-settle", "native-creator-claim",
     "native-staker-fund", "native-gauge-checkpoint", "native-deallocate", "native-stop",
@@ -60,6 +73,33 @@ def check_statement(statement, position_amounts, payer, receiver, paid, wallet_d
 def check_mined_range(words, lower, upper):
     expected = [lower % 2**256, upper % 2**256]
     require(words == expected, "native liquidity receipt has unexpected signed ticks")
+
+
+def check_rebalance_rejection(frame, *, diamond, manager, statics, sender, token_id, params):
+    """Verify the successful old exit precedes the rejected replacement funding call."""
+    error = selector(REBALANCE_ERROR)
+    require(frame.get("output", "").lower() == error and frame.get("error"),
+            "native replacement did not bubble the exact STATICS funding failure")
+    relevant = []
+    for _, call, _ in calls(frame):
+        if call.get("type") != "CALL" or call.get("from", "").lower() != diamond.lower():
+            continue
+        target, calldata = call["to"].lower(), call.get("input", "").lower()
+        if target == manager.lower() and calldata.startswith(selector(accounting_outcomes.MANAGER_EXIT)):
+            request, = decode(["(uint256,uint128,uint256,uint256,uint256,address)"], bytes.fromhex(calldata[10:]))
+            require(request == (token_id, 0, *params[5:7], params[7], diamond.lower()) and not call.get("error"),
+                    "native replacement did not complete the old manager exit")
+            movement, = decode(["(uint256,uint128,uint128,uint256,uint256,uint256,uint256,uint256,uint256)"],
+                               bytes.fromhex(call["output"][2:]))
+            require(movement[0] == token_id and movement[1] > 0 == movement[2] and min(movement[5:7]) > 0,
+                    "old manager exit did not return both currencies")
+            relevant.append("exit")
+        if target == statics.lower() and calldata.startswith(selector(accounting_outcomes.TRANSFER_FROM)):
+            transfer = decode(["address", "address", "uint256"], bytes.fromhex(calldata[10:]))
+            require(transfer == (sender.lower(), diamond.lower(), params[4]) and call.get("error")
+                    and call.get("output", "").lower() == error, "wrong replacement funding transfer failed")
+            relevant.append("fund")
+    require(relevant == ["exit", "fund"], "replacement funding failure did not follow the old exit")
 
 
 class NativeLifecycle:
@@ -220,6 +260,56 @@ class NativeLifecycle:
         require(spent > 0 and received > 0 and (spent == -amount if amount < 0 else received == amount)
                 and self.supply() == supply, "native swap did not realize its amount with deferred wrapping")
         self.swap_receipts.append(receipt)
+        return receipt
+
+    def check_rebalance_funding(self, params):
+        run = self.run
+        token_id = self.token_id
+        cap = params[4]
+        allowance = lambda: int(run.scalar(self.statics, accounting_outcomes.ALLOWANCE, self.owner, run.diamond))
+        previous = allowance()
+        require(previous >= cap > 1 and self.balance(self.statics, self.owner) >= cap,
+                "native rebalance requires a funded payer with an existing approval")
+        accounts = [run.call(run.diamond, coverage_markets.REWARD_ACCOUNT, self.pool, slot) for slot in (0, 1)]
+        require(all(assigned for _, assigned in accounts), "native reward accounts are not assigned")
+
+        def state():
+            next_token = run.scalar(self.posm, "nextTokenId()(uint256)")
+            bindings = "posmBinding(uint256)(bytes32)"
+            tokens = (self.statics, self.weth)
+            return dict(
+                leg=self.view(LP_LEG, self.position, self.pool),
+                binding=self.view(bindings, token_id),
+                posmOwner=run.scalar(self.posm, OWNER, token_id),
+                posmLiquidity=run.scalar(self.posm, "getPositionLiquidity(uint256)(uint128)", token_id),
+                nextPosm=next_token, nextBinding=self.view(bindings, next_token),
+                position=self.view(POSITION_STATE, self.position),
+                positionOwner=self.view(OWNER, self.position),
+                pool=(run.scalar(run.state_view, "getLiquidity(bytes32)(uint128)", self.pool),
+                      run.call(run.state_view, "getSlot0(bytes32)(uint160,int24,uint24,uint24)", self.pool)),
+                weight=self.view(WEIGHT, self.pool), gauge=self.view(GAUGE, self.pool),
+                boundaries=[self.view(BOUNDARY, self.pool, tick) for tick in (-1800, -1200, 1200, 1800)],
+                streams=[self.view(coverage_markets.STREAM, self.pool, slot) for slot in (0, 1)],
+                rewardCustody=[self.view(RESERVED, account, token) for (account, _), token in zip(accounts, tokens)],
+                holdings=[self.balances(account) for account in (*self.eth_accounts, run.pool_manager)],
+                wallet=[self.balance(token, self.owner) for token in tokens],
+                approvals=accounting_outcomes.position_approvals(run, self.manager, self.posm, self.assets,
+                                                                 token_id, payer=self.owner))
+
+        run.approve(self.statics, run.diamond, amount=cap - 1)
+        require(allowance() == cap - 1, "replacement fixture approval did not land one wei below the cap")
+        native_before = self.balance(ZERO, self.owner)
+        receipt = run.send(REBALANCE_REJECTION, run.diamond, data(REBALANCE_LP, self.position, self.pool, params),
+                           sender=self.owner, value=params[3], error=REBALANCE_ERROR, exact_error=True,
+                           rollback_state=state, required_calls=[
+                               accounting_outcomes.successful_call(self.manager, accounting_outcomes.MANAGER_EXIT)])
+        require(native_delta(receipt, native_before, self.balance(ZERO, self.owner)) == 0
+                and not receipt["logs"], "failed native replacement retained value or logs")
+        frame = read_inside(run.root, f'execution/{receipt["blockHash"]}-{receipt["transactionHash"]}-trace.json')
+        check_rebalance_rejection(frame, diamond=run.diamond, manager=self.manager, statics=self.statics,
+                                  sender=self.owner, token_id=token_id, params=params)
+        run.approve(self.statics, run.diamond, amount=previous)
+        require(allowance() == previous, "replacement fixture approval was not restored")
 
     def managed(self):
         run = self.run
@@ -249,10 +339,10 @@ class NativeLifecycle:
                     "native LP liquidity change did not reconcile")
             require(self.leg(self.position, -1200, 1200, new * UNIT) == self.token_id, "native LP change replaced the POSM")
 
+        params = (-1800, 1800, 10 * UNIT, UNIT, UNIT, 0, 0, run.deadline())
+        self.check_rebalance_funding(params)
         before = self.balances(self.owner)
-        receipt = self.send("native-lp-rebalance",
-                            "rebalanceLiquidity(uint256,bytes32,(int24,int24,uint128,uint256,uint256,uint256,uint256,uint256))",
-                            self.position, self.pool, (-1800, 1800, 10 * UNIT, UNIT, UNIT, 0, 0, run.deadline()), value=UNIT)
+        receipt = self.send("native-lp-rebalance", REBALANCE_LP, self.position, self.pool, params, value=UNIT)
         new_id = self.leg(self.position, -1800, 1800, 10 * UNIT)
         words = self.event(receipt, REBALANCE, indexed, 18)
         delta = self.wallet_delta(receipt, before)
@@ -313,6 +403,72 @@ class NativeLifecycle:
         expected = tuple(tuple(old + change for old, change in zip(pair, delta)) for pair in before)
         require(self.pol_custody() == expected, "native POL reservation and Diamond balance did not reconcile")
 
+    def pending_pol(self):
+        return tuple(int(self.run.scalar(self.hook, PENDING_POL, self.pool, asset)) for asset in self.assets)
+
+    def pol_settlement_state(self):
+        run = self.run
+        books = [run.reward_source_state(self.hook, asset) for asset in self.assets]
+        inventory, diamond = self.pol_custody()
+        return dict(
+            pending=self.pending_pol(), inventory=inventory, diamond=diamond,
+            manager=self.balances(run.pool_manager),
+            reserved=tuple(int(self.view(accounting_outcomes.GLOBAL_RESERVE, asset)) for asset in self.assets),
+            claim=tuple(book["claims"] for book in books), liability=tuple(book["liability"] for book in books),
+            weth_supply=self.supply(),
+        )
+
+    def settle_pol_currency(self, label, index, maximum, expected):
+        run, asset = self.run, self.assets[index]
+        before = self.pol_settlement_state()
+        pending = before["pending"][index]
+        require(expected == (min(pending, maximum) if maximum else pending),
+                "expected POL credit does not match pending inventory and the requested cap")
+        receipt = self.send(label, SETTLE_POL, self.pool, asset, maximum)
+        after = self.pol_settlement_state()
+        amount = self.event(receipt, POL_SETTLED, [self.pool, asset], 1)
+        require(amount == [expected], "Diamond POL settlement amount differs from the expected currency credit")
+        hook = list(event_words(receipt, self.hook, HOOK_POL_SETTLED, [self.pool, asset, run.diamond], 1))
+        claim = list(event_words(receipt, run.pool_manager, CLAIM_TRANSFER,
+                                 [self.hook, ZERO, asset], 2))
+        require(hook == ([[expected]] if expected else [])
+                and claim == ([[int(self.hook, 16), expected]] if expected else []),
+                "POL settlement receipt did not redeem the exact currency claim")
+        if asset != ZERO:
+            transfer = list(event_words(receipt, asset, "Transfer(address,address,uint256)",
+                                        [run.pool_manager, run.diamond], 1))
+            require(transfer == ([[expected]] if expected else []), "ERC20 POL inventory transfer drifted")
+        for field, sign in (("pending", -1), ("inventory", 1), ("diamond", 1), ("manager", -1),
+                            ("reserved", 1), ("claim", -1), ("liability", -1)):
+            expected_delta = tuple(sign * expected if i == index else 0 for i in range(len(self.assets)))
+            require(tuple(new - old for old, new in zip(before[field], after[field])) == expected_delta,
+                    f"{label} did not reconcile both currencies of {field}")
+        require(before["claim"] == before["liability"] and after["claim"] == after["liability"]
+                and before["weth_supply"] == after["weth_supply"], "POL settlement changed claim backing or WETH supply")
+
+    def settle_pol_inventory(self):
+        suffixes = ("eth", "statics")
+        original = self.pending_pol()
+        caps = tuple(pending // 2 for pending in original)
+        require(all(0 < cap < pending for cap, pending in zip(caps, original)),
+                "both native pool currencies need positive POL inventory for a partial settlement")
+        for i, suffix in enumerate(suffixes):
+            self.settle_pol_currency(f"native-pol-partial-{suffix}", i, caps[i], caps[i])
+        remainder = tuple(pending - cap for pending, cap in zip(original, caps))
+        require(self.pending_pol() == remainder, "partial POL settlement did not leave both remainders")
+
+        receipts = [self.swap(f"native-pol-between-{suffix}", i == 0, -UNIT // 10)
+                    for i, suffix in enumerate(suffixes)]
+        accrued = tuple(sum(words[2] for words in swap_leg_fees(receipts, self.hook, self.pool, asset))
+                        for asset in self.assets)
+        full = tuple(pending + added for pending, added in zip(remainder, accrued))
+        require(min(accrued) > 0 and self.pending_pol() == full,
+                "trading after partial POL settlement did not accrue exact additional inventory")
+        for i, suffix in enumerate(suffixes):
+            self.settle_pol_currency(f"native-pol-settle-{suffix}", i, 0, full[i])
+        for i, suffix in enumerate(suffixes):
+            self.settle_pol_currency(f"native-pol-replay-{suffix}", i, 0, 0)
+
     def pol_leg(self, position, lower, upper, liquidity):
         _, pool, manager, token_id, tick_lower, tick_upper, amount, active = self.view(POL_POSITION, position)
         require(pool.lower() == self.pool.lower() and manager.lower() == self.manager.lower() and active
@@ -324,13 +480,7 @@ class NativeLifecycle:
 
     def pol(self):
         run = self.run
-        for suffix, asset in zip(("eth", "statics"), self.assets):
-            pending = int(run.call(self.hook, PENDING_POL, self.pool, asset)[0])
-            before = self.pol_custody()
-            self.send(f"native-pol-settle-{suffix}", "settleProtocolPoolPol(bytes32,address,uint256)", self.pool, asset, 0)
-            require(pending > 0 and int(run.call(self.hook, PENDING_POL, self.pool, asset)[0]) == 0,
-                    "native POL fees did not settle")
-            self.check_pol_custody(before, tuple(pending if token == asset else 0 for token in self.assets))
+        self.settle_pol_inventory()
 
         ids_sig = "protocolPolPositionIds(bytes32)(uint256[])"
         liquidity = 10**14
