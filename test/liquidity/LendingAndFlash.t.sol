@@ -2,6 +2,7 @@
 pragma solidity 0.8.33;
 
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
+import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -735,6 +736,88 @@ contract LendingAndFlashTest is StaticsTestBase {
         vm.expectRevert();
         receiver.execute(basketId, 1 ether, bytes(""));
         assertEq(baskets.vaultBalance(basketId, address(assetA)), vaultBefore);
+    }
+
+    struct FlashRepaymentSnapshot {
+        uint256 vault;
+        uint256 basketReserved;
+        uint256 globalReserved;
+        uint256 feeReserved;
+        uint256 treasury;
+        uint256 diamondBalance;
+        uint256 borrowerBalance;
+        uint256 allowance;
+        uint256 unreserved;
+    }
+
+    function testFlashLoanRollsBackFirstCollectionWhenFinalAssetIsShortAndRetries() public {
+        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
+        _mintShares(basketId, token, alice, 10 ether);
+        uint256 supply = IERC20(token).totalSupply();
+        MockFlashBorrower receiver = new MockFlashBorrower(address(diamond));
+        (address[] memory assets, uint256[] memory amounts, uint256[] memory fees) =
+            flashLoans.quoteFlashLoan(basketId, 1 ether);
+        assertEq(assets.length, 2);
+        assertGt(fees[0], 1);
+        assertGt(fees[1], 1);
+        MockERC20(assets[0]).mint(address(receiver), fees[0]);
+        MockERC20(assets[1]).mint(address(receiver), fees[1] - 1);
+
+        FlashRepaymentSnapshot[] memory before = new FlashRepaymentSnapshot[](assets.length);
+        for (uint256 i; i < assets.length; ++i) {
+            // Finite, nonzero allowances must survive the callback's reverted approvals.
+            receiver.approveProtocol(assets[i], fees[i] / 2);
+            before[i] = _flashRepaymentSnapshot(basketId, assets[i], address(receiver));
+        }
+
+        vm.expectCall(
+            assets[0], abi.encodeCall(IERC20.transferFrom, (address(receiver), address(diamond), amounts[0] + fees[0]))
+        );
+        uint256 finalRepayment = amounts[1] + fees[1];
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IERC20Errors.ERC20InsufficientBalance.selector, address(receiver), finalRepayment - 1, finalRepayment
+            ),
+            assets[1]
+        );
+        receiver.execute(basketId, 1 ether, "");
+        assertEq(IERC20(token).totalSupply(), supply);
+        for (uint256 i; i < assets.length; ++i) {
+            FlashRepaymentSnapshot memory afterFailure = _flashRepaymentSnapshot(basketId, assets[i], address(receiver));
+            assertEq(abi.encode(afterFailure), abi.encode(before[i]), "repayment rollback");
+        }
+
+        MockERC20(assets[1]).mint(address(receiver), 1);
+        receiver.execute(basketId, 1 ether, "");
+        assertEq(IERC20(token).totalSupply(), supply);
+        for (uint256 i; i < assets.length; ++i) {
+            FlashRepaymentSnapshot memory afterRetry = _flashRepaymentSnapshot(basketId, assets[i], address(receiver));
+            assertEq(afterRetry.vault, before[i].vault);
+            assertEq(afterRetry.basketReserved, before[i].basketReserved);
+            assertEq(afterRetry.unreserved, before[i].unreserved);
+            assertEq(afterRetry.globalReserved, before[i].globalReserved + fees[i]);
+            assertEq(afterRetry.feeReserved, before[i].feeReserved + fees[i]);
+            assertEq(afterRetry.treasury, before[i].treasury + fees[i]);
+            assertEq(afterRetry.diamondBalance, before[i].diamondBalance + fees[i]);
+            assertEq(afterRetry.borrowerBalance, 0);
+            assertEq(afterRetry.allowance, 0);
+        }
+    }
+
+    function _flashRepaymentSnapshot(uint256 basketId, address asset, address borrower)
+        private
+        view
+        returns (FlashRepaymentSnapshot memory state)
+    {
+        state.vault = baskets.vaultBalance(basketId, asset);
+        state.basketReserved = custody.reservedByAccount(custody.basketCustodyAccount(basketId), asset);
+        state.globalReserved = custody.globalReservedByToken(asset);
+        state.feeReserved = custody.reservedByAccount(custody.feeCustodyAccount(), asset);
+        state.treasury = globalRewards.treasuryAccrued(asset);
+        state.diamondBalance = IERC20(asset).balanceOf(address(diamond));
+        state.borrowerBalance = IERC20(asset).balanceOf(borrower);
+        state.allowance = IERC20(asset).allowance(borrower, address(diamond));
+        state.unreserved = custody.unreservedBalance(asset);
     }
 
     function testFlashCallbackCanMintThroughOrdinaryBasketEntrypoint() public {

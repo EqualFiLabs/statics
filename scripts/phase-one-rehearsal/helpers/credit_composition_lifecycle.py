@@ -4,7 +4,7 @@ from copy import copy
 
 from eth_abi import decode, encode
 
-from accounting_outcomes import ASSET_FLASH, BORROW
+from accounting_outcomes import ASSET_FLASH, BORROW, REWARD_BOOK, TRANSFER_FROM, successful_call
 from execution_evidence import calls, read_inside, require
 from phase_two_runtime import BASKET, KEY, LAUNCH, MAX, Q96, RESERVED, UNIT, data, keccak, pack_amounts_hex, selector
 
@@ -19,6 +19,8 @@ SINGLE_FEE = "singleAssetFlashFeeBps()(uint16)"
 SET_FEE = "setSingleAssetFlashFeeBps(uint16)"
 FLASH = "flashLoan(uint256,uint256,address,bytes)"
 FLASH_QUOTE = "quoteFlashLoan(uint256,uint256)(address[],uint256[],uint256[])"
+FLASH_CALLBACK = "onStaticsFlashLoan(address,uint256,address[],uint256[],uint256[],bytes)"
+FLASH_SHORTFALL = "ERC20InsufficientBalance(address,uint256,uint256)"
 BORROW_QUOTE = "quoteBorrow(uint256,uint256)((uint256,uint256,uint256,uint256,address[],uint256[]))"
 LOAN = "loan(uint256)((address,uint256,uint256,uint256,uint256,uint256,uint40,address[],uint256[]))"
 DEPLOY = "deployBasketArbitrageReceiver()"
@@ -91,6 +93,34 @@ def _complete_calls(trace, target, sender, signature):
         and call.get("to", "").lower() == target.lower() and call.get("from", "").lower() == sender.lower()
         and call.get("input", "")[:10] == expected_selector
     ]
+
+
+def check_flash_repayment_progress(frame, diamond, actor, basket, quotes, reason):
+    """Check the successful callback and exact ordered repayments in a reverted frame."""
+    require(len(quotes) >= 2, "basket flash repayment trace needs two or more constituents")
+    quotes = [(asset.lower(), principal, fee) for asset, principal, fee in quotes]
+    assets, principals, fees = map(list, zip(*quotes))
+    callback_data = data(FLASH_CALLBACK, actor, basket, assets, principals, fees, "0x").lower()
+    repayment_selector = selector(TRANSFER_FROM).lower()
+    progress = [
+        call for _, call, _ in calls(frame)
+        if call.get("type") == "CALL" and call.get("from", "").lower() == diamond.lower()
+        and ((call.get("to", "").lower() == actor.lower()
+              and call.get("input", "").lower()[:10] == callback_data[:10])
+             or (call.get("to", "").lower() in assets
+                 and call.get("input", "").lower()[:10] == repayment_selector))
+    ]
+    require(len(progress) == len(assets) + 1 and not progress[0].get("error")
+            and progress[0]["input"].lower() == callback_data, "basket flash did not complete its repayment callback")
+    for index, (call, (asset, principal, fee)) in enumerate(zip(progress[1:], quotes, strict=True)):
+        require(call["to"].lower() == asset and call["input"].lower() ==
+                data(TRANSFER_FROM, actor, diamond, principal + fee).lower(), "wrong ordered basket flash repayment")
+        if index == len(quotes) - 1:
+            require(call.get("error") and call.get("output", "").lower() == reason.lower(),
+                    "last basket repayment did not fail with the exact shortfall")
+        else:
+            require(not call.get("error") and call.get("output", "").lower() == _word(1),
+                    "earlier basket repayment did not complete successfully")
 
 
 class CreditComposition:
@@ -166,11 +196,12 @@ class CreditComposition:
             int(self.view("treasuryAccrued(address)(uint256)", asset)),
         )
 
-    def execute_flash(self, label, signature, args, quotes):
+    def execute_flash(self, label, signature, args, quotes, *, prefunded=False):
         run = self.run
         for asset, _, fee in quotes:
-            require(self.balance(asset, self.actor) == 0, "flash actor holds prior funds")
-            run.send(None, asset, data("transfer(address,uint256)", self.actor, fee))
+            require(self.balance(asset, self.actor) == (fee if prefunded else 0), "unexpected flash actor funding")
+            if not prefunded:
+                run.send(None, asset, data("transfer(address,uint256)", self.actor, fee))
         before = [self.flash_book(asset) for asset, _, _ in quotes]
         payload = data(signature, *args, self.actor, "0x")
         receipt = run.send(label, self.actor, data("executeFlash(address,bytes)", self.core, payload),
@@ -186,6 +217,61 @@ class CreditComposition:
                     "flash repayment does not reconcile with custody")
             require(self.balance(asset, self.actor) == 0 and self.num(asset, ALLOWANCE, self.actor, self.core) == 0,
                     "flash actor retains assets or repayment approval")
+        return receipt
+
+    def basket_flash_retry(self, basket, shares, quotes):
+        run = self.run
+        quotes = [(asset.lower(), principal, fee) for asset, principal, fee in quotes]
+        basket_account = self.view("basketCustodyAccount(uint256)(bytes32)", basket)
+        require(len(quotes) >= 2 and all(principal > 0 and fee > 0 for _, principal, fee in quotes),
+                "basket flash rollback needs positive principals and fees")
+        for asset, _, _ in quotes:
+            require(self.balance(asset, self.actor) == 0 and self.num(asset, ALLOWANCE, self.actor, self.core) == 0,
+                    "basket borrower holds prior funds or approvals")
+        for asset, _, fee in quotes[:-1]:
+            run.send(None, asset, data("transfer(address,uint256)", self.actor, fee))
+
+        def rollback():
+            return dict(basket=basket, assetOrder=[asset for asset, _, _ in quotes], assets={asset: dict(
+                principal=principal, fee=fee, custody=self.flash_book(asset),
+                backing=(int(self.view(VAULT, basket, asset)), int(self.view(OUTSTANDING, basket, asset)),
+                         int(self.view(RESERVED, basket_account, asset))),
+                rewards=tuple(map(int, self.view(REWARD_BOOK, asset))) + tuple(int(self.view(signature, asset))
+                    for signature in ("outstandingGlobalRewardLiability(address)(uint256)",
+                                      "fundedGlobalRewards(address)(uint256)", "unfundedSwapRewards(address)(uint256)")),
+                allowance=self.num(asset, ALLOWANCE, self.actor, self.core), borrower=self.balance(asset, self.actor),
+            ) for asset, principal, fee in quotes})
+
+        opening = rollback()["assets"]
+        require([opening[asset]["borrower"] for asset, _, _ in quotes] == [fee for _, _, fee in quotes[:-1]] + [0],
+                "basket borrower funding must cover every fee except the last")
+        last, last_principal, last_fee = quotes[-1]
+        error = data(FLASH_SHORTFALL, self.actor, last_principal, last_principal + last_fee)
+        payload = data(FLASH, basket, shares, self.actor, "0x")
+        failed = run.send("accounting-flash-late-repayment", self.actor,
+                          data("executeFlash(address,bytes)", self.core, payload), case_target=self.core,
+                          case_data=payload, error=error, exact_error=True, rollback_state=rollback,
+                          required_calls=(successful_call(self.actor, FLASH_CALLBACK),
+                                          successful_call(quotes[0][0], TRANSFER_FROM)))
+        frames = [call for _, call, _ in calls(_trace(run, failed))
+                  if call.get("type") == "CALL" and call.get("to", "").lower() == self.core.lower()
+                  and call.get("from", "").lower() == self.actor.lower()
+                  and call.get("input", "").lower() == payload.lower()]
+        require(len(frames) == 1 and not failed["logs"], "missing reverted basket flash call or leaked receipt logs")
+        check_flash_repayment_progress(frames[0], self.core, self.actor, basket, quotes, error)
+
+        run.send(None, last, data("transfer(address,uint256)", self.actor, last_fee))
+        receipt = self.execute_flash("composition-flash-basket", FLASH, (basket, shares), quotes, prefunded=True)
+        closing = rollback()["assets"]
+        for asset, _, fee in quotes:
+            _, (_, stakers, _, index) = _event(receipt, self.core, "GlobalFeeAccrued(address,uint256,uint256,uint256,uint256)",
+                                             (asset,), ("uint256",) * 4)
+            prior, current = opening[asset], closing[asset]
+            require(current["backing"] == prior["backing"], "basket flash retry changed principal backing")
+            _, indexed, claimable, liability, _, unfunded = prior["rewards"][4:]
+            require(current["rewards"][4:] == (index, indexed + stakers, claimable, liability + fee,
+                                               max(liability + fee - unfunded, 0), unfunded),
+                    "basket flash retry fee did not reconcile with reward accounting")
         return receipt
 
     def flash(self, basket, bundles):
@@ -232,7 +318,7 @@ class CreditComposition:
         assets, principals, fees = self.flash_quote(basket, shares)
         require(assets == tuple(a.lower() for a in self.assets) and principals == tuple(b * shares // UNIT for b in bundles)
                 and fees == tuple(ceil_bps(p, 5) for p in principals), "basket flash quote mismatch")
-        receipt = self.execute_flash("composition-flash-basket", FLASH, (basket, shares), list(zip(assets, principals, fees)))
+        receipt = self.basket_flash_retry(basket, shares, list(zip(assets, principals, fees)))
         _, values = _event(receipt, self.core, "BasketFlashLoan(uint256,address,address,uint256,uint256[],uint256[])",
                            (basket, self.actor, self.actor), ("uint256", "uint256[]", "uint256[]"))
         require(values == (shares, principals, fees), "basket flash receipt differs from quote")

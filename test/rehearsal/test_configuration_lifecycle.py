@@ -239,6 +239,29 @@ class LocalRun:
             raise AssertionError(signature)
 
 
+class CreateStakeTraceTests(unittest.TestCase):
+    def test_requires_position_return_and_fee_forwarding_inside_successful_self_call(self):
+        diamond, bob, treasury = map(address, range(1, 4))
+        position, fee = 35, 2 * 10**15
+        module = "0x" + lifecycle.keccak(b"statics.position.module.staking").hex()
+        payload = lifecycle.data(lifecycle.CREATE_MODULE_POSITION, bob, module, f"0x{1:064x}")
+        forward = {"type": "CALL", "from": diamond, "to": treasury, "input": "0x", "value": hex(fee)}
+        created = {"type": "CALL", "from": diamond, "to": diamond, "input": payload, "value": hex(fee),
+                   "output": f"0x{position:064x}", "calls": [forward]}
+
+        def check(creation, *siblings):
+            frame = {"error": "execution reverted", "calls": [{"type": "DELEGATECALL", "calls": [creation, *siblings]}]}
+            lifecycle.check_create_stake_progress(frame, diamond, bob, treasury, fee, position)
+
+        check(created)
+        with self.assertRaisesRegex(ValueError, "did not complete position creation"):
+            check(created | {"output": f"0x{position+1:064x}"})
+        with self.assertRaisesRegex(ValueError, "did not forward the position fee"):
+            check(created | {"calls": [forward | {"value": "0x0"}]})
+        with self.assertRaisesRegex(ValueError, "did not forward the position fee"):
+            check(created | {"calls": []}, forward)
+
+
 class ConfigurationLifecycleTests(unittest.TestCase):
     def setUp(self):
         encoder = patch.object(lifecycle, "data", side_effect=lambda *args: args)
@@ -250,6 +273,22 @@ class ConfigurationLifecycleTests(unittest.TestCase):
         resume = patch.object(lifecycle, "require_swap_resume")
         self.resume = resume.start()
         self.addCleanup(resume.stop)
+        retry = patch.object(lifecycle, "CreateStakeRetry", side_effect=self.record_create_stake)
+        retry.start()
+        self.addCleanup(retry.stop)
+
+    @staticmethod
+    def record_create_stake(run, *_):
+        class Retry:
+            def reject(self):
+                assert run.restrictions[run.weth] and run.stake_balance == 0 and not run.reward_assets
+                run.calls.append(("accounting-create-stake-restricted", run.bob, lifecycle.CREATE_STAKE, ()))
+
+            def retry(self):
+                assert not run.restrictions[run.weth]
+                run.calls.append(("accounting-create-stake-retry", run.bob, lifecycle.CREATE_STAKE, ()))
+
+        return Retry()
 
     def test_governance_and_configuration_record_every_mandatory_case(self):
         run = LocalRun()
@@ -261,6 +300,10 @@ class ConfigurationLifecycleTests(unittest.TestCase):
         self.assertEqual([sig for _, _, sig, _ in run.calls[:2]], ["transfer(address,uint256)"] * 2)
         self.assertEqual([args[0] for _, _, sig, args in run.calls if sig == "pause(uint256)"], [32, 64, 128])
         lifecycle.exercise_reward_policy(run)
+        labels = [label for label, *_ in run.calls]
+        self.assertLess(labels.index("config-unstake"), labels.index("accounting-create-stake-restricted"))
+        self.assertLess(labels.index("accounting-create-stake-restricted"), labels.index("config-reward-restriction-remove"))
+        self.assertLess(labels.index("config-reward-restriction-remove"), labels.index("accounting-create-stake-retry"))
         self.assertEqual({sender for label, sender, sig, _ in run.calls
                           if label and sig.startswith(("pause", "quarantine"))}, {run.alice})
         self.assertEqual([item.args[1] for item in self.reject.call_args_list], [
@@ -273,7 +316,9 @@ class ConfigurationLifecycleTests(unittest.TestCase):
         ])
         lifecycle.configure(run)
         named = [label for label, _, _, _ in run.calls if label and not label.startswith("policy-")]
-        self.assertEqual(tuple(named), lifecycle.CONTROLS + lifecycle.REWARD_POLICY + lifecycle.CONFIGURE)
+        supplemental = {"accounting-create-stake-restricted", "accounting-create-stake-retry"}
+        self.assertEqual(tuple(label for label in named if label not in supplemental),
+                         lifecycle.CONTROLS + lifecycle.REWARD_POLICY + lifecycle.CONFIGURE)
         self.assertEqual(run.settings["treasury()(address)"], run.bob)
         self.assertEqual(run.settings["maxRewardAssetsPerPosition()(uint256)"], 18)
         self.assertFalse(run.trusted)

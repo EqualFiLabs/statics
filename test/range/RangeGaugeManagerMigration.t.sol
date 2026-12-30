@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {SlippageCheck} from "@uniswap/v4-periphery/src/libraries/SlippageCheck.sol";
+import {IStaticsLiquidityManager} from "../../src/interfaces/IStaticsLiquidityManager.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
@@ -97,6 +99,127 @@ contract RangeGaugeManagerMigrationTest is RangeGaugeFeatureTestBase {
         IERC721(address(rangePositionManager)).ownerOf(legacy.posmTokenId);
         assertEq(rangeGauge.posmBinding(legacy.posmTokenId), bytes32(0));
         assertEq(rangeGauge.posmBinding(migrated.posmTokenId), LibRangeGauge.bindingFor(positionId, poolId));
+    }
+
+    function testRebalanceRollsBackReplacementMintAndPreservesRewardsBeforeRetry() public {
+        PoolId poolId = _createRangeGaugePool(alice);
+        PoolKey memory key = _poolKey(poolId);
+        uint256 positionId = _createPosition(alice);
+        IStaticsRangeGauge.LiquidityMovement memory initial = _provide(positionId, poolId, key);
+        _fundStatics(poolId, 700 ether);
+        vm.warp(block.timestamp + 1 days);
+        StaticsLiquidityManager replacement =
+            _replacement(address(diamond), address(rangePositionManager), address(poolManager), address(rangePermit2));
+        IStaticsProtocolPools(address(diamond)).replaceLiquidityManager(address(replacement));
+
+        _fundAndApprovePoolAssets(key, alice, 20 ether);
+        vm.startPrank(alice);
+        IERC20(Currency.unwrap(key.currency0)).approve(address(diamond), 20 ether);
+        IERC20(Currency.unwrap(key.currency1)).approve(address(diamond), 20 ether);
+        vm.stopPrank();
+
+        IStaticsRangeGauge.RebalanceLiquidityParams memory params = IStaticsRangeGauge.RebalanceLiquidityParams({
+            tickLower: -1200,
+            tickUpper: 1200,
+            liquidity: 200 ether,
+            amount0Maximum: 1 ether,
+            amount1Maximum: 1 ether,
+            amount0Minimum: 0,
+            amount1Minimum: 0,
+            deadline: block.timestamp + 1 hours
+        });
+        _assertReplacementMintRollback(positionId, poolId, key, replacement, initial.posmTokenId, params);
+
+        params.amount0Maximum = 20 ether;
+        params.amount1Maximum = 20 ether;
+        vm.prank(alice);
+        IStaticsRangeGauge.LiquidityMovement memory retry = rangeGauge.rebalanceLiquidity(positionId, poolId, params);
+
+        IStaticsRangeGauge.LpLegView memory active = rangeGauge.lpLeg(positionId, poolId);
+        assertEq(active.manager, address(replacement));
+        assertEq(active.posmTokenId, retry.posmTokenId);
+        assertNotEq(active.posmTokenId, initial.posmTokenId);
+        assertEq(active.tickLower, params.tickLower);
+        assertEq(active.tickUpper, params.tickUpper);
+        assertEq(active.liquidity, params.liquidity);
+        assertEq(rangePositionManager.getPositionLiquidity(active.posmTokenId), params.liquidity);
+        assertEq(rangeGauge.gaugePool(poolId).activeGaugeLiquidity, params.liquidity);
+        assertEq(IERC721(address(rangePositionManager)).ownerOf(active.posmTokenId), address(replacement));
+        assertEq(rangeGauge.posmBinding(active.posmTokenId), LibRangeGauge.bindingFor(positionId, poolId));
+        assertEq(rangeGauge.posmBinding(initial.posmTokenId), bytes32(0));
+        vm.expectRevert();
+        IERC721(address(rangePositionManager)).ownerOf(initial.posmTokenId);
+
+        uint8[] memory slots = new uint8[](1);
+        slots[0] = 1;
+        uint256[] memory minimums = new uint256[](1);
+        minimums[0] = 100 ether;
+        vm.prank(alice);
+        uint256[] memory paid = rangeGauge.claimLpRewards(positionId, poolId, slots, minimums, alice);
+        assertEq(paid[0], 100 ether);
+        assertEq(stakingAsset.balanceOf(alice), 100 ether);
+        assertEq(rangeGauge.poolRewardStream(poolId, 1).claimLiability, 0);
+    }
+
+    function _assertReplacementMintRollback(
+        uint256 positionId,
+        PoolId poolId,
+        PoolKey memory key,
+        StaticsLiquidityManager replacement,
+        uint256 oldTokenId,
+        IStaticsRangeGauge.RebalanceLiquidityParams memory params
+    ) private {
+        bytes memory gaugeBefore = _gaugePositionState(positionId, poolId);
+        assertEq(rangeGauge.previewLpRewards(positionId, poolId).amounts[1], 100 ether);
+        bytes memory balances0 = _liquidityAssetState(key.currency0, address(replacement));
+        bytes memory balances1 = _liquidityAssetState(key.currency1, address(replacement));
+        uint256 nextTokenId = rangePositionManager.nextTokenId();
+
+        vm.expectCall(
+            address(rangeLiquidityManager), abi.encodePacked(IStaticsLiquidityManager.exitManagedPosition.selector)
+        );
+        vm.expectCall(address(replacement), abi.encodePacked(IStaticsLiquidityManager.mintManagedPosition.selector));
+        vm.expectPartialRevert(SlippageCheck.MaximumAmountExceeded.selector);
+        vm.prank(alice);
+        rangeGauge.rebalanceLiquidity(positionId, poolId, params);
+
+        assertEq(IERC721(address(diamond)).ownerOf(positionId), alice);
+        assertEq(IERC721(address(rangePositionManager)).ownerOf(oldTokenId), address(rangeLiquidityManager));
+        assertEq(rangeGauge.posmBinding(oldTokenId), LibRangeGauge.bindingFor(positionId, poolId));
+        assertEq(rangePositionManager.getPositionLiquidity(oldTokenId), INITIAL_LIQUIDITY);
+        assertEq(rangePositionManager.nextTokenId(), nextTokenId);
+        assertEq(_gaugePositionState(positionId, poolId), gaugeBefore, "managed leg, gauge, and rewards");
+        assertEq(_liquidityAssetState(key.currency0, address(replacement)), balances0, "currency0 custody");
+        assertEq(_liquidityAssetState(key.currency1, address(replacement)), balances1, "currency1 custody");
+    }
+
+    function _gaugePositionState(uint256 positionId, PoolId poolId) private view returns (bytes memory) {
+        IStaticsRangeGauge.LpLegView memory leg = rangeGauge.lpLeg(positionId, poolId);
+        (bytes32 rewardAccount,) = rangeGauge.poolRewardCustodyAccount(poolId, 1);
+        return abi.encode(
+            leg,
+            rangeGauge.gaugePool(poolId),
+            rangeGauge.gaugeBoundary(poolId, leg.tickLower),
+            rangeGauge.gaugeBoundary(poolId, leg.tickUpper),
+            rangeGauge.poolRewardStream(poolId, 1),
+            rangeGauge.previewLpRewards(positionId, poolId),
+            custody.reservedByAccount(rewardAccount, address(stakingAsset))
+        );
+    }
+
+    function _liquidityAssetState(Currency currency, address replacement) private view returns (bytes memory) {
+        address asset = Currency.unwrap(currency);
+        IERC20 token = IERC20(asset);
+        return abi.encode(
+            token.balanceOf(alice),
+            token.allowance(alice, address(diamond)),
+            token.balanceOf(address(diamond)),
+            token.balanceOf(address(rangeLiquidityManager)),
+            token.balanceOf(replacement),
+            token.balanceOf(address(rangePositionManager)),
+            token.balanceOf(address(poolManager)),
+            custody.globalReservedByToken(asset)
+        );
     }
 
     function testReplacementRejectsEveryMismatchedImmutableBinding() public {

@@ -99,10 +99,17 @@ def event_words(receipt, emitter, signature, indexed, count):
             yield [int(raw[start:start + 64], 16) for start in range(0, len(raw), 64)]
 
 
+SWAP_LEG = "SwapLegFeeAccrued(bytes32,address,bool,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"
+
+
+def swap_leg_fees(receipts, hook, pool, currency):
+    for receipt in receipts:
+        for specified in ("0x00", "0x01"):
+            yield from event_words(receipt, hook, SWAP_LEG, [pool, currency, specified], 7)
+
+
 def swap_reward(receipts, hook, pool, currency):
-    signature = "SwapLegFeeAccrued(bytes32,address,bool," + ",".join(["uint256"] * 7) + ")"
-    return sum(words[4] for receipt in receipts for specified in ("0x00", "0x01")
-               for words in event_words(receipt, hook, signature, [pool, currency, specified], 7))
+    return sum(words[4] for words in swap_leg_fees(receipts, hook, pool, currency))
 
 
 def validate_reward_funding(evidence, receipt, source_receipts, candidate):

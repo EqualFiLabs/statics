@@ -73,6 +73,32 @@ class CreditCompositionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing exact composition token transfer"):
                 self.cycle.execute_flash("flash-single", composition.ASSET_FLASH, (self.asset, principal), quotes)
 
+    def test_basket_flash_requires_earlier_repayment_then_exact_last_shortfall(self):
+        basket = 12
+        quotes = [(self.asset, 101, 3), (self.second, 60, 2)]
+        error = composition.data(composition.FLASH_SHORTFALL, self.actor, 60, 62)
+        callback = dict(type="CALL", to=self.actor, **{"from": self.core}, input=composition.data(
+            composition.FLASH_CALLBACK, self.actor, basket, [self.asset, self.second], [101, 60], [3, 2], "0x"))
+        first = dict(type="CALL", to=self.asset, **{"from": self.core}, output=composition._word(1),
+                     input=composition.data(composition.TRANSFER_FROM, self.actor, self.core, 104))
+        last = dict(type="CALL", to=self.second, **{"from": self.core}, error="execution reverted", output=error,
+                    input=composition.data(composition.TRANSFER_FROM, self.actor, self.core, 62))
+
+        def check(*progress):
+            frame = {"error": "execution reverted", "calls": [{"type": "DELEGATECALL", "calls": list(progress)}]}
+            composition.check_flash_repayment_progress(frame, self.core, self.actor, basket, quotes, error)
+
+        check(callback, first, last)
+        for progress, message in (
+            ((first, callback, last), "did not complete its repayment callback"),
+            ((callback, first | {"output": composition._word(0)}, last), "did not complete successfully"),
+            ((callback, first, last | {"output": "0xdeadbeef"}), "exact shortfall"),
+            ((callback, first, last | {"error": ""}), "exact shortfall"),
+            ((callback, first, last | {"input": first["input"]}), "wrong ordered basket flash repayment"),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                check(*progress)
+
     def test_restricted_settlement_evidence_requires_authenticated_successful_call(self):
         payload = "0x12345678" + "ab" * 32
         genuine = {"type": "CALL", "to": self.core, "from": self.actor, "input": payload}

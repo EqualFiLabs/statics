@@ -32,7 +32,9 @@ class ComposedLifecycleTest(unittest.TestCase):
         self.cycle = composed.ComposedLifecycle(self.run)
 
     def test_live_handover_precedes_creator_transfer_and_unwind(self):
-        cycle = Mock(position=17, pool="0x" + "21" * 32, key=(*self.cycle.assets, 3000, 60, self.cycle.hook))
+        forfeit = (100, 4, 10)
+        cycle = Mock(position=17, pool="0x" + "21" * 32, key=(*self.cycle.assets, 3000, 60, self.cycle.hook),
+                     protocol_forfeit=forfeit)
         owner = self.run.alice
 
         def lookup(signature, position):
@@ -53,13 +55,16 @@ class ComposedLifecycleTest(unittest.TestCase):
         with (patch.object(composed, "ComposedLifecycle", return_value=cycle),
               patch.object(composed.accounting_outcomes, "settle_initial_batch",
                            side_effect=lambda active: active.settle_initial_batch()),
-              patch.object(composed.fee_lifecycle, "exercise", side_effect=lambda active: active.configure_fees())):
+              patch.object(composed.fee_lifecycle, "exercise", side_effect=lambda active: active.configure_fees()),
+              patch.object(composed.coverage_markets, "checkpoint_protocol_forfeit_maturity",
+                           side_effect=lambda active, state: active.check_maturity(state)) as checkpoint):
             composed.exercise(self.run, handover)
         handover.assert_called_once_with(self.run, cycle.position, cycle.pool, cycle.key)
-        self.assertEqual(cycle.method_calls[-7:], [
+        checkpoint.assert_called_once_with(cycle, forfeit)
+        self.assertEqual(cycle.method_calls[-8:], [
             call.view(composed.OWNER, cycle.position), call.settle_initial_batch(), call.configure_fees(),
             call.settle_pool_fees(),
-            call.transfer_creator(), call.unwind_position(), call.finish_pool(),
+            call.transfer_creator(), call.unwind_position(), call.finish_pool(), call.check_maturity(forfeit),
         ])
 
     def test_handover_must_deliver_the_funded_position_to_bob(self):

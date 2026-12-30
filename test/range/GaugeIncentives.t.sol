@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
+import {IERC721Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {StaticsSelectors} from "../../src/libraries/StaticsSelectors.sol";
@@ -94,6 +96,93 @@ contract GaugeIncentivesTest is RangeGaugeLifecycleTestBase {
         uint256[] memory claimed = rangeGauge.claimLpRewards(positionId, poolId, slots, minimums, alice);
         assertApproxEqAbs(claimed[0], 20 ether, 2);
         assertApproxEqAbs(stakingAsset.balanceOf(alice), 20 ether, 2);
+    }
+
+    function testForfeitProtocolLpRewardRecyclesSlotZeroAtNextBoundaryAndAllowsClose() public {
+        PoolId poolId = _createRangeGaugePool(alice);
+        uint256 allocatorId = _createStakedPosition(alice, 100 ether);
+        uint256 lpId = _createPosition(bob);
+        _provide(lpId, poolId, bob);
+        _setAllocation(alice, allocatorId, poolId, 100 ether);
+        _fundReserve(alice, 1_000 ether);
+        incentives.activateGaugeSchedule();
+        vm.warp(block.timestamp + 3.5 days);
+        _exit(lpId, poolId, bob);
+
+        IStaticsPosition positions = IStaticsPosition(address(diamond));
+        uint256 claim = rangeGauge.lpLeg(lpId, poolId).claimable[0];
+        assertApproxEqAbs(claim, 20 ether, 2);
+        assertEq(rangeGauge.poolRewardStream(poolId, 0).claimLiability, claim);
+        assertEq(rangeGauge.gaugePool(poolId).unresolvedLegCount, 1);
+        vm.expectPartialRevert(PositionNFTFacet.PositionHasActiveLegs.selector);
+        vm.prank(bob);
+        positions.closePosition(lpId);
+
+        _assertProtocolLpForfeiture(poolId, lpId, claim);
+
+        assertEq(rangeGauge.gaugePool(poolId).unresolvedLegCount, 0);
+        assertEq(positions.activeLegCount(lpId), 0);
+        vm.prank(bob);
+        positions.closePosition(lpId);
+        vm.expectRevert(abi.encodeWithSelector(IERC721Errors.ERC721NonexistentToken.selector, lpId));
+        IERC721(address(diamond)).ownerOf(lpId);
+
+        IStaticsGaugeIncentives.ReserveView memory recycled = incentives.gaugeReserve();
+        vm.warp(recycled.periodFinish - 1);
+        (, uint16 periodsBefore,) = incentives.checkpointGaugeSchedule(1);
+        assertEq(periodsBefore, 0);
+        assertEq(incentives.gaugeReserve().available, recycled.available);
+        assertEq(incentives.gaugeReserve().deferred, recycled.deferred);
+
+        vm.warp(recycled.periodFinish);
+        (, uint16 periodsAtBoundary,) = incentives.checkpointGaugeSchedule(1);
+        assertEq(periodsAtBoundary, 1);
+        IStaticsGaugeIncentives.ReserveView memory next = incentives.gaugeReserve();
+        assertEq(next.deferred, 0);
+        assertEq(next.deferredMaturityAt, 0);
+        assertEq(next.available + next.periodBudget, recycled.available + claim);
+        assertEq(next.committed, recycled.committed + next.periodBudget);
+    }
+
+    struct ProtocolLpForfeitureBalances {
+        uint256 poolReserved;
+        uint256 gaugeReserved;
+        uint256 treasuryAccrued;
+        uint256 diamondBalance;
+        uint256 globalReserved;
+        uint256 lpWalletBalance;
+    }
+
+    function _assertProtocolLpForfeiture(PoolId poolId, uint256 lpId, uint256 claim) private {
+        address asset = address(stakingAsset);
+        (bytes32 poolAccount, bool assigned) = rangeGauge.poolRewardCustodyAccount(poolId, 0);
+        assertTrue(assigned);
+        bytes32 reserveAccount = custody.gaugeReserveCustodyAccount();
+        ProtocolLpForfeitureBalances memory balancesBefore = ProtocolLpForfeitureBalances({
+            poolReserved: custody.reservedByAccount(poolAccount, asset),
+            gaugeReserved: custody.reservedByAccount(reserveAccount, asset),
+            treasuryAccrued: globalRewards.treasuryAccrued(asset),
+            diamondBalance: stakingAsset.balanceOf(address(diamond)),
+            globalReserved: custody.globalReservedByToken(asset),
+            lpWalletBalance: stakingAsset.balanceOf(bob)
+        });
+        IStaticsGaugeIncentives.ReserveView memory before = incentives.gaugeReserve();
+
+        vm.prank(bob);
+        assertEq(rangeGauge.forfeitLpReward(lpId, poolId, 0), claim);
+
+        assertEq(rangeGauge.poolRewardStream(poolId, 0).claimLiability, 0);
+        assertEq(custody.reservedByAccount(poolAccount, asset), balancesBefore.poolReserved - claim);
+        assertEq(custody.reservedByAccount(reserveAccount, asset), balancesBefore.gaugeReserved + claim);
+        assertEq(globalRewards.treasuryAccrued(asset), balancesBefore.treasuryAccrued);
+        assertEq(stakingAsset.balanceOf(address(diamond)), balancesBefore.diamondBalance);
+        assertEq(custody.globalReservedByToken(asset), balancesBefore.globalReserved);
+        assertEq(stakingAsset.balanceOf(bob), balancesBefore.lpWalletBalance);
+        IStaticsGaugeIncentives.ReserveView memory afterForfeit = incentives.gaugeReserve();
+        assertEq(afterForfeit.available, before.available);
+        assertEq(afterForfeit.committed, before.committed - claim);
+        assertEq(afterForfeit.deferred, before.deferred + claim);
+        assertEq(afterForfeit.deferredMaturityAt, before.periodFinish);
     }
 
     function testProtocolRoutingSettlesOldWeightBeforeImmediateReallocation() public {

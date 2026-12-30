@@ -167,6 +167,7 @@ class ComposedLifecycle:
         coverage_markets.recover_posm(run, self.pool, self.key)
         coverage_markets.gauge_schedule(run, self.pool)
         self.reward_leg = coverage_markets.add_reward_leg(run, self.pool)
+        self.protocol_forfeit_leg = coverage_markets.add_reward_leg(run, self.pool)
 
     def accrue(self):
         run = self.run
@@ -465,6 +466,9 @@ class ComposedLifecycle:
         self.send(None, accounting_outcomes.EXIT, self.reward_leg, self.pool, 1, 1, run.deadline())
         accounting_outcomes.reject_unresolved_position(self, self.reward_leg)
         supplemental_reward = coverage_markets.settle_reward_leg(run, self.pool, self.reward_leg)
+        self.send("coverage-statics-forfeit-exit", accounting_outcomes.EXIT, self.protocol_forfeit_leg,
+                  self.pool, 1, 1, run.deadline())
+        self.protocol_forfeit = coverage_markets.settle_protocol_reward_leg(self, self.protocol_forfeit_leg)
         settlement = accounting_outcomes.BatchSettlement(self)
         settlement.reject_late_minimum()
         lp = settlement.claim_lp()
@@ -565,11 +569,8 @@ class ComposedLifecycle:
         gauge = self.view("gaugePool(bytes32)((bool,bool,uint40,int24,uint128,uint64,uint64))", self.pool)
         require(gauge[1] and all(int(amount) == 0 for amount in gauge[4:7]), "composed gauge is not empty and stopped")
         for slot, token in enumerate((self.run.statics, self.run.weth)):
-            stream = self.view(
-                "poolRewardStream(bytes32,uint8)((bool,uint8,address,uint40,uint40,uint40,uint256,uint256,"
-                "uint256,uint256,uint256,uint256,uint256,uint256))", self.pool, slot)
-            account, assigned = self.run.call(self.run.diamond, "poolRewardCustodyAccount(bytes32,uint8)(bytes32,bool)",
-                                              self.pool, slot)
+            stream = self.view(coverage_markets.STREAM, self.pool, slot)
+            account, assigned = self.run.call(self.run.diamond, coverage_markets.REWARD_ACCOUNT, self.pool, slot)
             require(assigned and all(int(amount) == 0 for amount in stream[10:13])
                     and self.amount(RESERVED, account, token) == 0, "composed LP stream has residual liability")
         allocator = self.view(ALLOCATOR_STREAM, self.pool, 1)
@@ -628,3 +629,4 @@ def exercise(run, handover):
     lifecycle.transfer_creator()
     lifecycle.unwind_position()
     lifecycle.finish_pool()
+    coverage_markets.checkpoint_protocol_forfeit_maturity(lifecycle, lifecycle.protocol_forfeit)
