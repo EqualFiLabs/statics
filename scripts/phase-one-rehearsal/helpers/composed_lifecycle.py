@@ -7,7 +7,7 @@ from lifecycle_outcomes import INCREASE, LIQUIDITY_INCREMENT, LIQUIDITY_INPUT_CA
 from phase_two_runtime import (
     ALLOCATIONS, ALLOCATOR_REWARDS, DAY, FEE_ACCOUNT, FEES_COLLECTED, GAUGE_RESERVE, GENERAL, KEY,
     LP_CHANGED, LP_LEG, LP_REWARDS, MAX, OWNER, POL_POSITION, POOL, POSITION_STATE, Q96, RESERVED,
-    REVENUE, STAKE_POSITION, UNFUNDED, UNIT, ZERO, command, data, event_words, keccak,
+    REVENUE, STAKE_POSITION, UNFUNDED, UNIT, ZERO, data, event_words,
 )
 
 STAKE = 1000 * UNIT
@@ -573,9 +573,7 @@ class ComposedLifecycle:
             require(assigned and all(int(amount) == 0 for amount in stream[10:13])
                     and self.amount(RESERVED, account, token) == 0, "composed LP stream has residual liability")
         allocator = self.view(ALLOCATOR_STREAM, self.pool, 1)
-        domain = "0x" + keccak(b"statics.custody.account.gauge.bribes.v1").hex()
-        encoded_account = command("cast", "abi-encode", "f(bytes32,bytes32,uint8)", domain, self.pool, "1")
-        account = "0x" + keccak(bytes.fromhex(encoded_account[2:])).hex()
+        account = accounting_outcomes.allocator_account(self.pool)
         require(allocator[11] and int(allocator[6]) == int(allocator[7])
                 and int(allocator[9]) == int(allocator[10]) == 0
                 and self.amount(RESERVED, account, self.run.weth) == 0,

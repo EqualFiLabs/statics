@@ -4,6 +4,7 @@ from execution_evidence import require
 from phase_two_runtime import (
     GAUGE_RESERVE, KEY, LP_REWARDS, OWNER, POSITION_STATE, RESERVED, UNIT, abi, command, data, event_words,
 )
+from position_lifecycle import _owner_positions
 
 OBSERVATION = "(uint40,int24,uint24,uint8,uint256,int256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"
 OBSERVATION_CONFIG = "marketObservationConfig(bytes32)((bool,bool,uint32,uint16,uint16,uint64,uint64,uint40,uint256,uint256))"
@@ -88,16 +89,8 @@ def add_reward_leg(run, pool):
 
 
 def owner_index(run, wallet):
-    count = int(run.scalar(run.diamond, "positionCount(address)(uint256)", wallet))
-    balance = int(run.scalar(run.diamond, "balanceOf(address)(uint256)", wallet))
-    ids = []
-    while len(ids) < count:
-        positions, cursor = run.call(run.diamond, "positionsOfOwner(address,uint256,uint256)(uint256[],uint256)",
-                                     wallet, len(ids), 32)
-        require(positions and int(cursor) == len(ids) + len(positions), "owner position page did not advance")
-        ids.extend(map(int, positions))
-    require(len(set(ids)) == count == balance, "owner position index and ERC-721 balance disagree")
-    return balance, sorted(ids)
+    ids = _owner_positions(run, wallet)
+    return len(ids), sorted(ids)
 
 
 def settle_reward_leg(run, pool, position):
