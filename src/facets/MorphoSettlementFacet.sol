@@ -25,7 +25,6 @@ contract MorphoSettlementFacet is ReentrancyGuard {
     using SafeERC20 for IERC20;
     error InvalidAmount();
     error InvalidReceiver(address receiver);
-    error IncompatibleTokenTransfer(address token, uint256 expected, uint256 actual);
     error MorphoAccountNotDeployed(uint256 positionId);
     error MinimumRecoveryNotMet(address token, uint256 minimum, uint256 actual);
     error UnauthorizedPerformanceFeeRouter(address caller, address expected);
@@ -51,7 +50,9 @@ contract MorphoSettlementFacet is ReentrancyGuard {
         LibMorpho.MorphoStorage storage ms = LibMorpho.requireInitialized();
         LibMorpho.enforceReceiver(ms, receiver);
         uint256 received = LibCustody.pull(ms.usdStx, msg.sender, maxRepayAssets);
-        if (received != maxRepayAssets) revert IncompatibleTokenTransfer(ms.usdStx, maxRepayAssets, received);
+        if (received != maxRepayAssets) {
+            revert LibMorpho.IncompatibleTokenTransfer(ms.usdStx, maxRepayAssets, received);
+        }
         LiquidationResult memory result =
             _executeLiquidation(positionId, marketId_, seizedAssets, repaidShares, maxRepayAssets);
         assetsSeized = result.assetsSeized;
@@ -59,12 +60,14 @@ contract MorphoSettlementFacet is ReentrancyGuard {
         if (assetsRepaid > maxRepayAssets || assetsSeized < minSeizedAssets) {
             revert LiquidationSlippage(assetsSeized, minSeizedAssets, assetsRepaid, maxRepayAssets);
         }
-        if (maxRepayAssets > assetsRepaid) _pushExactUnreserved(ms.usdStx, msg.sender, maxRepayAssets - assetsRepaid);
+        if (maxRepayAssets > assetsRepaid) {
+            LibMorpho.pushExactUnreserved(ms.usdStx, msg.sender, maxRepayAssets - assetsRepaid);
+        }
         address collateralToken = LibMorpho.requireMarket(marketId_).params.collateralToken;
         if (result.collateralReceived != assetsSeized) {
-            revert IncompatibleTokenTransfer(collateralToken, assetsSeized, result.collateralReceived);
+            revert LibMorpho.IncompatibleTokenTransfer(collateralToken, assetsSeized, result.collateralReceived);
         }
-        _pushExactUnreserved(collateralToken, receiver, assetsSeized);
+        LibMorpho.pushExactUnreserved(collateralToken, receiver, assetsSeized);
         LibMorphoSync.syncOne(positionId, marketId_, msg.sender);
         emit IStaticsMorpho.MorphoLiquidatedAndSynchronized(
             positionId, marketId_, msg.sender, assetsSeized, assetsRepaid
@@ -87,11 +90,6 @@ contract MorphoSettlementFacet is ReentrancyGuard {
             .liquidate(config.params, LibMorpho.accountAddress(positionId), seizedAssets, repaidShares, "");
         IERC20(ms.usdStx).forceApprove(ms.morpho, 0);
         result.collateralReceived = IERC20(collateralToken).balanceOf(address(this)) - beforeBalance;
-    }
-
-    function _pushExactUnreserved(address token, address receiver, uint256 amount) private {
-        (uint256 spent, uint256 received) = LibCustody.pushUnreserved(token, receiver, amount, amount);
-        if (spent != amount || received != amount) revert IncompatibleTokenTransfer(token, amount, received);
     }
 
     function syncMorpho(uint256 positionId, bytes32 marketId_) external nonReentrant returns (uint256 trackedLoss) {
@@ -164,7 +162,7 @@ contract MorphoSettlementFacet is ReentrancyGuard {
         if (feeAmount == 0) return 0;
         uint256 received =
             LibCustody.pullAndReserve(LibCustody.genesisRewardAccount(), ms.usdStx, msg.sender, feeAmount);
-        if (received != feeAmount) revert IncompatibleTokenTransfer(ms.usdStx, feeAmount, received);
+        if (received != feeAmount) revert LibMorpho.IncompatibleTokenTransfer(ms.usdStx, feeAmount, received);
         LibGenesisIntegration.genesisStorage().accountedCustody[ms.usdStx] += feeAmount;
         LibGenesisRewards.allocateLenderPerformanceFee(ms.usdStx, feeAmount, operatorAmount);
         emit IStaticsMorpho.MorphoPerformanceFeeRouted(
@@ -189,6 +187,6 @@ contract MorphoSettlementFacet is ReentrancyGuard {
     function _pushExactReserved(address token, address receiver, uint256 amount) private {
         (uint256 spent, uint256 received) =
             LibCustody.pushReserved(LibCustody.feeAccount(), token, receiver, amount, amount);
-        if (spent != amount || received != amount) revert IncompatibleTokenTransfer(token, amount, received);
+        if (spent != amount || received != amount) revert LibMorpho.IncompatibleTokenTransfer(token, amount, received);
     }
 }
