@@ -158,6 +158,38 @@ def validate_transaction(root, row):
     return receipt, trace
 
 
+def validate_rollback(row, receipt, trace, call, state):
+    require(receipt["status"] == "0x0" and call.get("error") and not receipt["logs"],
+            "abuse must be a mined reverting transaction")
+    error = row["expectedError"].lower()
+    output = call.get("output", "").lower()
+    exact = row.get("exactError", False)
+    require(type(exact) is bool and len(error) >= 10
+            and (output == error if exact else output.startswith(error)), "wrong EVM revert data")
+    require(bool(state["before"]) and state["before"] == state["after"], "rollback state mismatch or empty")
+    for key in row["requiredState"]:
+        require(key in state["before"], "required financial state missing: " + key)
+        require(isinstance(state["before"][key], (dict, list)) and bool(state["before"][key]),
+                "required financial observations empty: " + key)
+
+    # Postorder models completion before the failing frame, including calls whose state later reverts.
+    def completions(node, path=()):
+        for index, child in enumerate(node.get("calls", [])):
+            yield from completions(child, (*path, index))
+        yield path, node
+
+    completed = list(completions(trace))
+    failure_index = next(i for i, (path, _) in enumerate(completed) if list(path) == row["callPath"])
+    for reached in row.get("requiredCalls", []):
+        kind = reached.get("type")
+        require(kind in (None, "CALL", "STATICCALL", "DELEGATECALL"), "invalid required earlier call type")
+        allowed = (kind,) if kind else ("CALL", "STATICCALL")
+        require(any(c.get("type") in allowed
+                    and c.get("to", "").lower() == reached["to"].lower()
+                    and c.get("input", "").lower()[:10] == reached["selector"].lower()
+                    and not c.get("error") for _, c in completed[:failure_index]), "required earlier call missing")
+
+
 def validate_row(root, row, rollback=False):
     receipt, trace = validate_transaction(root, row)
     call, ancestors = at_path(trace, row["callPath"])
@@ -169,30 +201,7 @@ def validate_row(root, row, rollback=False):
     failed = call.get("error") or any(x.get("error") for x in ancestors)
     require(row["status"] == ("0x0" if failed else "0x1"), "observed call outcome mismatch")
     if rollback:
-        require(receipt["status"] == "0x0" and call.get("error") and not receipt["logs"],
-                "abuse must be a mined reverting transaction")
-        error = row["expectedError"].lower()
-        require(len(error) >= 10 and call.get("output", "").lower().startswith(error),
-                "wrong EVM revert data")
-        state = read_inside(root, row["stateFile"])
-        require(bool(state["before"]) and state["before"] == state["after"], "rollback state mismatch or empty")
-        for key in row["requiredState"]:
-            require(key in state["before"], "required financial state missing: " + key)
-            require(isinstance(state["before"][key], (dict, list)) and bool(state["before"][key]),
-                    "required financial observations empty: " + key)
-        # Postorder models call completion: a child finishes before its parent.
-        # A later successful sibling cannot establish progress before this failure.
-        def completions(node, path=()):
-            for index, child in enumerate(node.get("calls", [])):
-                yield from completions(child, (*path, index))
-            yield path, node
-        completed = list(completions(trace))
-        failure_index = next(i for i, (path, _) in enumerate(completed) if list(path) == row["callPath"])
-        for reached in row.get("requiredCalls", []):
-            require(any(c.get("type") in ("CALL", "STATICCALL")
-                        and c.get("to", "").lower() == reached["to"].lower()
-                        and c.get("input", "").lower().startswith(reached["selector"].lower())
-                        and not c.get("error") for _, c in completed[:failure_index]), "required earlier call missing")
+        validate_rollback(row, receipt, trace, call, read_inside(root, row["stateFile"]))
     return row
 
 
@@ -213,7 +222,12 @@ def validate_cases(root, requirements):
         require(row["calldata"].lower() == requirement["calldata"].lower(), "wrong mandatory calldata: " + name)
         if row["status"] == "0x0":
             require(row["expectedError"].lower() == requirement["expectedError"].lower(), "wrong required error")
+            require(row.get("exactError", False) == requirement.get("exactError", False),
+                    "weakened exact revert-data expectation")
             require(set(row["requiredState"]) == set(requirement["requiredState"]), "weakened rollback fields")
             require(row.get("requiredCalls", []) == requirement.get("requiredCalls", []), "weakened reached calls")
+        else:
+            require("exactError" not in row and "exactError" not in requirement,
+                    "exact revert data is only valid for a reverted case")
         validate_row(root, row, row["status"] == "0x0")
     return rows

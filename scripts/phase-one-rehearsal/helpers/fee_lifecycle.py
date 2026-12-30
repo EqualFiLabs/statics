@@ -1,5 +1,6 @@
 """Check fee policy and public revenue on the funded General V2 market."""
 from execution_evidence import require
+from lifecycle_outcomes import ERC20_ALLOWANCE, LIQUIDITY_INPUT_CAP
 from phase_two_runtime import FEE_ACCOUNT, OWNER, POOL, RESERVED, REVENUE, UNFUNDED, data, event_words
 
 FEE_RATE = "defaultProtocolPoolFeeRate"
@@ -135,10 +136,14 @@ def check_late_staker(cycle):
     stake = cycle.amount(TOTAL_STAKE)
     wallets = [cycle.balance(run.statics, account) for account in (run.alice, run.bob)]
     liabilities = [cycle.amount(UNFUNDED, token) for token in cycle.assets]
+    allowance = int(run.scalar(run.statics, ERC20_ALLOWANCE, run.bob, run.diamond))
+    require(allowance == LIQUIDITY_INPUT_CAP, "late stake requires Bob's existing liquidity approval")
     run.send(None, run.statics, data("transfer(address,uint256)", run.bob, LATE_STAKE), sender=run.alice)
-    run.approve(run.statics, run.diamond, sender=run.bob, amount=LATE_STAKE)
+    run.approve(run.statics, run.diamond, sender=run.bob, amount=allowance + LATE_STAKE)
     cycle.send("fees-late-opt-in", "optInRewardAssets(uint256,address[])", position, cycle.assets, sender=run.bob)
     cycle.send("fees-late-stake", "stake(uint256,uint256)", position, LATE_STAKE, sender=run.bob)
+    require(int(run.scalar(run.statics, ERC20_ALLOWANCE, run.bob, run.diamond)) == allowance,
+            "late stake spent Bob's existing liquidity allowance")
     require(cycle.amount(TOTAL_STAKE) == stake + LATE_STAKE
             and cycle.balance(run.statics, run.alice) == wallets[0] - LATE_STAKE
             and list(map(int, cycle.view(GLOBAL_PENDING, position, cycle.assets))) == [0, 0]

@@ -34,8 +34,9 @@ SCALAR_SETTERS = {
 class LocalRun:
     def __init__(self, *, activated=True, at_limit=False, permissioned=True):
         self.diamond, self.owner, self.executor, self.alice, self.bob = map(address, range(1, 6))
+        self.liquidator = address(20)
         self.weth, self.statics, self.state_view, hook = map(address, range(6, 10))
-        self.candidate = {"generalHookV2": hook}
+        self.candidate = {"generalHookV2": hook, "router": address(21)}
         self.current_hook = hook
         self.live_liquidity = 100
         self.paused = 1
@@ -49,6 +50,7 @@ class LocalRun:
         self.trusted = True
         self.position_owner = self.bob
         self.bob_balance, self.diamond_balance, self.reserved, self.total_staked = (100 * STAKE,) * 4
+        self.bob_weth = self.weth_allowance = 0
         self.stake_balance = self.allowance = 0
         self.reward_assets = []
         self.restrictions = {self.weth: False, self.statics: False}
@@ -73,6 +75,13 @@ class LocalRun:
         self.calls = []
 
     def scalar(self, target, signature, *args):
+        if target == self.current_hook and signature == lifecycle.REVENUE:
+            return (0, 0, 1, 2)
+        if target == self.weth:
+            if signature == "balanceOf(address)(uint256)" and args == (self.bob,):
+                return self.bob_weth
+            assert signature == "allowance(address,address)(uint256)" and args == (self.bob, self.diamond)
+            return self.weth_allowance
         if target == self.statics:
             if signature == "balanceOf(address)(uint256)":
                 return {self.bob: self.bob_balance, self.diamond: self.diamond_balance}[args[0]]
@@ -137,12 +146,17 @@ class LocalRun:
         hook, router = (self.permissioned_hook, self.permissioned_router) if self.permissioned else (address(0), address(0))
         return [hook, router, address(0), address(0), self.permissioned]
 
+    def deadline(self):
+        return 99999
+
     def govern(self, label, signature, *args):
         self.calls.append((label, self.owner, signature, args))
         if signature in self.writes_ignored:
             return
         if signature in SCALAR_SETTERS:
             self.settings[SCALAR_SETTERS[signature]] = args[0]
+        elif signature == "pause(uint256)":
+            self.paused |= args[0]
         elif signature == "unpause(uint256)":
             self.paused &= ~args[0]
         elif signature == "unpauseProtocolSwaps()":
@@ -168,11 +182,24 @@ class LocalRun:
             raise AssertionError(signature)
 
     def approve(self, token, spender, *, sender, amount):
-        assert (token, spender, sender, amount) == (self.statics, self.diamond, self.bob, STAKE)
-        self.allowance = amount
+        assert (spender, sender, amount) == (self.diamond, self.bob, STAKE)
+        if token == self.weth:
+            self.weth_allowance = amount
+        else:
+            assert token == self.statics
+            self.allowance = amount
 
     def send(self, label, target, calldata, *, sender):
         signature, *args = calldata
+        if signature == "transfer(address,uint256)":
+            assert sender == self.alice and args == [self.bob, STAKE]
+            self.calls.append((label, sender, signature, tuple(args)))
+            if target == self.weth:
+                self.bob_weth += STAKE
+            else:
+                assert target == self.statics
+                self.bob_balance += STAKE
+            return
         assert target == self.diamond and sender != self.owner
         if signature.startswith(("pause", "quarantine")):
             assert sender == self.settings["guardian()(address)"]
@@ -187,7 +214,7 @@ class LocalRun:
             self.global_pause = True
         elif signature == "quarantineProtocolPool(bytes32)" and args == [POOL_ID]:
             self.quarantine = True
-        elif signature == "optInRewardAssets(uint256,address[])" and args[1] == [self.weth, self.statics]:
+        elif signature == "optInRewardAssets(uint256,address[])":
             assert not any(self.restrictions.values())
             self.reward_assets = args[1].copy()
         elif signature == "stake(uint256,uint256)" and args[1] == self.allowance == STAKE:
@@ -198,7 +225,8 @@ class LocalRun:
             self.reserved += STAKE
             self.total_staked += STAKE
         elif signature == "optOutRewardAssets(uint256,address[])" and args[1] == self.reward_assets:
-            assert self.restrictions[self.weth] and self.stake_balance == STAKE
+            assert ((self.restrictions[self.weth] and self.stake_balance == STAKE)
+                    or (not self.restrictions[self.weth] and self.stake_balance == 0))
             self.reward_assets.clear()
         elif signature == "unstake(uint256,uint256,address)" and args[1:] == [STAKE, self.bob]:
             assert self.restrictions[self.weth] and self.stake_balance == STAKE and not self.reward_assets
@@ -216,31 +244,54 @@ class ConfigurationLifecycleTests(unittest.TestCase):
         encoder = patch.object(lifecycle, "data", side_effect=lambda *args: args)
         encoder.start()
         self.addCleanup(encoder.stop)
+        rejection = patch.object(lifecycle, "reject")
+        self.reject = rejection.start()
+        self.addCleanup(rejection.stop)
+        resume = patch.object(lifecycle, "require_swap_resume")
+        self.resume = resume.start()
+        self.addCleanup(resume.stop)
 
     def test_governance_and_configuration_record_every_mandatory_case(self):
         run = LocalRun()
-        lifecycle.controls(run, POOL_ID)
+        lifecycle.controls(run, POOL_ID, POSITION)
         self.assertEqual(run.settings["guardian()(address)"], run.executor)
         self.assertEqual(run.paused, 1)
         self.assertFalse(run.global_pause or run.quarantine)
+        self.assertEqual((run.bob_weth, run.weth_allowance, run.allowance), (STAKE, STAKE, STAKE))
+        self.assertEqual([sig for _, _, sig, _ in run.calls[:2]], ["transfer(address,uint256)"] * 2)
         self.assertEqual([args[0] for _, _, sig, args in run.calls if sig == "pause(uint256)"], [32, 64, 128])
-        self.assertEqual({sender for _, sender, sig, _ in run.calls if sig.startswith(("pause", "quarantine"))},
-                         {run.alice})
         lifecycle.exercise_reward_policy(run)
+        self.assertEqual({sender for label, sender, sig, _ in run.calls
+                          if label and sig.startswith(("pause", "quarantine"))}, {run.alice})
+        self.assertEqual([item.args[1] for item in self.reject.call_args_list], [
+            "policy-guardian-pause-denied", "policy-guardian-unpause-denied", "policy-liquidity-pause-denied",
+            "policy-treasury-pause-denied", "policy-quarantine-swap-denied", "policy-global-pause-swap-denied",
+            "policy-stake-pause-denied", "policy-reward-opt-in-restricted",
+        ])
+        self.assertEqual([item.args[1] for item in self.resume.call_args_list], [
+            "policy-quarantine-swap-resumed", "policy-global-pause-swap-resumed",
+        ])
         lifecycle.configure(run)
-        named = [label for label, _, _, _ in run.calls if label]
+        named = [label for label, _, _, _ in run.calls if label and not label.startswith("policy-")]
         self.assertEqual(tuple(named), lifecycle.CONTROLS + lifecycle.REWARD_POLICY + lifecycle.CONFIGURE)
         self.assertEqual(run.settings["treasury()(address)"], run.bob)
         self.assertEqual(run.settings["maxRewardAssetsPerPosition()(uint256)"], 18)
         self.assertFalse(run.trusted)
         self.assertEqual(run.reserve[1:4], [500, 1000, 900])
-        self.assertEqual(run.bob_balance, 100 * STAKE)
+        self.assertEqual(run.bob_balance, 101 * STAKE)
         self.assertEqual(run.reserved, 100 * STAKE)
         self.assertEqual(run.stake_balance, 0)
         self.assertEqual(run.reward_assets, [])
         self.assertFalse(run.restrictions[run.weth])
         self.assertEqual(run.restriction_nonce, 8)
         self.assertEqual(run.reward_liability, 700)
+
+    def test_missing_liquidity_approval_stops_before_pausing(self):
+        run = LocalRun()
+        with patch.object(run, "approve"), self.assertRaisesRegex(ValueError, "funded and approved inputs"):
+            lifecycle.controls(run, POOL_ID, POSITION)
+        self.assertTrue(all(sig == "transfer(address,uint256)" for _, _, sig, _ in run.calls))
+        self.reject.assert_not_called()
 
     def test_inactive_gauge_at_reward_limit_without_permissioned_integration(self):
         run = LocalRun(activated=False, at_limit=True, permissioned=False)
@@ -256,7 +307,7 @@ class ConfigurationLifecycleTests(unittest.TestCase):
                 run = LocalRun()
                 setattr(run, field, replacement)
                 with self.assertRaisesRegex(ValueError, message):
-                    lifecycle.controls(run, POOL_ID)
+                    lifecycle.controls(run, POOL_ID, POSITION)
                 self.assertEqual(run.calls, [])
 
     def test_checks_action_and_quarantine_recovery(self):
@@ -269,13 +320,13 @@ class ConfigurationLifecycleTests(unittest.TestCase):
                 run = LocalRun()
                 run.writes_ignored.add(signature)
                 with self.assertRaisesRegex(ValueError, message):
-                    lifecycle.controls(run, POOL_ID)
+                    lifecycle.controls(run, POOL_ID, POSITION)
 
     def test_rejects_pool_still_blocked_after_quarantine_release(self):
         run = LocalRun()
         run.stuck_blocked_after_release = True
         with self.assertRaisesRegex(ValueError, "pool swap availability readback mismatch"):
-            lifecycle.controls(run, POOL_ID)
+            lifecycle.controls(run, POOL_ID, POSITION)
 
     def test_checks_treasury_update_and_active_gauge_schedule_readback(self):
         for signature, message in (

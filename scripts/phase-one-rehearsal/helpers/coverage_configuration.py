@@ -1,6 +1,7 @@
 """Post-cut discovery, Safe configuration transitions, and installed-state rejections."""
 
 from execution_evidence import require
+from lifecycle_outcomes import SET_RATE, SET_SHARE, SET_TIP, reject
 from phase_two_pin import FACET_COUNT, SELECTOR_COUNT
 from phase_two_runtime import LP_LEG, ZERO, data, event_words, keccak
 
@@ -89,6 +90,28 @@ def _allocation(run, signature, *args):
     return tuple(map(int, run.scalar(run.diamond, signature, *args)))
 
 
+def fee_limits(run):
+    diamond = run.diamond
+    cases = (
+        ("fee-rate", SET_RATE, "defaultProtocolPoolFeeRate()((uint16,uint16))",
+         (10_000, 10_000), (10_000, 10_001), ()),
+        ("maintenance-tip", SET_TIP, "protocolPoolMaintenanceConfig()((uint16))", (2000,), (2001,), ()),
+        ("staker-share", SET_SHARE, "nonSwapStakerShareBps()(uint16)", 10_000, 10_001, (10_001,)),
+    )
+    for name, setter, getter, maximum, over, error_args in cases:
+        normalize = (lambda value: tuple(map(int, value))) if isinstance(maximum, tuple) else int
+
+        def state():
+            return {"setting": normalize(run.scalar(diamond, getter))}
+
+        original = state()["setting"]
+        run.govern(f"policy-{name}-limit", setter, maximum)
+        require(state()["setting"] == maximum, f"{name} did not accept its exact limit")
+        reject(run, f"policy-{name}-over-limit", (over,), error_args, state)
+        run.govern(None, setter, original)
+        require(state()["setting"] == original, f"{name} did not restore its previous value")
+
+
 def governance(run):
     """Exercise owner and wallet controls after the market scenarios finish."""
     diamond, safe, alice, bob = run.diamond, run.owner, run.alice, run.bob
@@ -119,6 +142,11 @@ def governance(run):
     require(_allocation(run, ALLOCATION) == _allocation(run, ALLOCATION_FOR, basket_hook) == new_basket
             and _allocation(run, ALLOCATION_FOR, legacy_hook) == old_legacy,
             "default Basket fee allocation did not update exclusively")
+    invalid = (*new_basket[:3], new_basket[3] + 1)
+    reject(run, "policy-basket-allocation-over-limit", (invalid,), (),
+           lambda: {"default": _allocation(run, ALLOCATION),
+                    "basket": _allocation(run, ALLOCATION_FOR, basket_hook),
+                    "legacy": _allocation(run, ALLOCATION_FOR, legacy_hook)})
     new_legacy = next(split for split in ((1500, 3500, 2500, 2000), (1000, 4000, 2500, 2000))
                       if split != old_legacy)
     run.govern("coverage-set-hook-allocation", hook_setter, legacy_hook, new_legacy)
@@ -126,6 +154,7 @@ def governance(run):
             and _allocation(run, ALLOCATION) == new_basket, "explicit legacy hook fee allocation did not update exclusively")
     run.govern(None, setter, old_basket)
     run.govern(None, hook_setter, legacy_hook, old_legacy)
+    fee_limits(run)
 
     interface_id = "0x" + keccak(b"statics.phase-two.rehearsal.interface")[:4].hex()
     require(run.scalar(diamond, INTERFACE, interface_id) is False, "rehearsal interface already registered")

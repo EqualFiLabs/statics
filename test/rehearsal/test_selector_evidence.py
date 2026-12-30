@@ -61,6 +61,23 @@ class SelectorEvidenceTests(unittest.TestCase):
         self.assertEqual(self.counts()["revertedWrites"], 1)
         self.assertEqual(self.counts()["revertOnly"], 0)
 
+    def test_other_revert_cannot_replace_a_required_reverted_signature(self):
+        required, incidental = "expectedGuard()", "differentGuard()"
+        expected, other = map(evidence.selector, (required, incidental))
+        ref = dict(transactionHash="tx", blockHash="block", file="trace", callPath=[])
+        observed = dict(wallet=dict(reverted=ref))
+        rows = {expected: dict(signature=required, evidence=observed),
+                other: dict(signature=incidental, evidence={})}
+        qualified = {expected: ("main", "direct", ref), other: ("main", "direct", ref)}
+        with patch.object(evidence, "REVERTED_SIGNATURES", (required,)):
+            self.assertEqual(evidence._required_reversions({"selectors": rows}, qualified), {expected: ("wallet", ref)})
+            rows[expected]["evidence"], rows[other]["evidence"] = {}, observed
+            with self.assertRaisesRegex(ValueError, "required post-cut selector reversion missing"):
+                evidence._required_reversions({"selectors": rows}, qualified)
+            rows[expected]["evidence"] = {"installation": {"reverted": ref}}
+            with self.assertRaisesRegex(ValueError, "required post-cut selector reversion missing"):
+                evidence._required_reversions({"selectors": rows}, qualified)
+
     def test_supplementary_transactions_are_distinguishable(self):
         parent = dict(type="CALL", to=self.target, calls=[self.call(self.read, type="STATICCALL")])
         self.obs.transaction(self.receipt, parent, "morpho", "trace")

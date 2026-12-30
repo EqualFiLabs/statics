@@ -1,5 +1,6 @@
 """Exercise native ETH on an isolated General V2 PoolId within the active rehearsal."""
 from execution_evidence import require
+from lifecycle_outcomes import public_swap_args, public_swap_state, reject
 from phase_two_runtime import (
     ALLOCATIONS, DAY, FEE_ACCOUNT, FEES_COLLECTED, GENERAL, KEY, LP_CHANGED, LP_LEG, LP_REWARDS,
     MAX, OWNER, POL_POSITION, POOL, Q96, RESERVED, REVENUE, STAKE_POSITION, UNFUNDED, UNIT, ZERO,
@@ -457,6 +458,26 @@ class NativeLifecycle:
                 and int(self.view("posmBinding(uint256)(bytes32)", token_id), 16) == 0,
                 "native exit did not pay ETH and release underlying custody")
 
+    def reject_retired_swap(self):
+        run = self.run
+        accounts = (*self.eth_accounts, run.pool_manager)
+
+        def state():
+            return {
+                **public_swap_state(run, self.key, self.pool, self.owner),
+                "nativeCustody": tuple(self.balance(ZERO, account) for account in accounts),
+                "wethSupply": self.supply(),
+                "nativePol": self.reserves()[0],
+                "position": self.view(LP_LEG, self.position, self.pool),
+            }
+
+        native_before = self.balance(ZERO, self.owner)
+        receipt = reject(run, "policy-native-retired-swap-denied",
+                         public_swap_args(self.key, True, -UNIT // 2), (), state,
+                         target=self.router, sender=self.owner, value=UNIT, hook=self.hook)
+        require(native_delta(receipt, native_before, self.balance(ZERO, self.owner)) == 0,
+                "retired native swap debited ETH beyond transaction gas")
+
     def finish_gauge(self):
         run = self.run
         run.warp(DAY)
@@ -464,6 +485,7 @@ class NativeLifecycle:
         self.send("native-deallocate", "setGaugeAllocations(uint256,bytes32[],uint256[])", self.stake_position, [], [])
         require(int(self.view(WEIGHT, self.pool)[0]) == 0, "native gauge did not release allocated weight")
         run.govern("native-stop", "beginGeneralPoolDecommission(bytes32)", self.pool)
+        self.reject_retired_swap()
         self.exit("native-managed-exit", self.position, self.token_id, 10 * UNIT)
         self.exit("native-attached-exit", self.attached, self.attached_token_id, UNIT)
 

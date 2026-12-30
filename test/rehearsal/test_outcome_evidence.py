@@ -1,0 +1,165 @@
+"""Reject semantically weakened portable fork evidence without a chain connection."""
+
+from copy import deepcopy
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+from eth_abi import encode
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/phase-one-rehearsal/helpers"))
+import outcome_evidence as evidence
+import outcome_properties as properties
+
+
+def payload(signature, *args):
+    return evidence.selector(signature) + encode(evidence._signature_types(signature), args).hex()
+
+
+def event(emitter, signature, indexed, values):
+    def word(value):
+        return "0x" + value.removeprefix("0x").zfill(64)
+    return dict(address=emitter,
+                topics=["0x" + evidence.keccak(signature.encode()).hex(), *map(word, indexed)],
+                data="0x" + encode(["uint256"] * len(values), values).hex())
+
+
+class OutcomeEvidenceTest(unittest.TestCase):
+    diamond, actor, asset = ("0x" + f"{n:040x}" for n in (1, 2, 3))
+
+    def test_named_outcome_requires_the_declared_case_and_mined_evidence(self):
+        signature, error = "action(uint256)", "Denied(uint256)"
+        cases = {"reject": (signature, error)}
+        selected = evidence.selector(signature)
+        facet = "0x" + "11" * 20
+        coverage = dict(diamond=self.diamond, sourceCommit="commit", forkBlock=4, forkBlockHash="fork",
+                        cutTransactionHash="cut", postUpgradeBlock=dict(number="0x8", hash="anchor"))
+        coverage["selectors"] = {selected: dict(signature=signature, mutability="nonpayable", facetAddress=facet)}
+        output = payload(error, 7)
+        data = payload(signature, 7)
+        trace = dict(type="CALL", to=self.diamond, input=data, value="0x0", output=output, error="reverted",
+                     calls=[dict(type="DELEGATECALL", to=facet, input=data, error="reverted", output=output)],
+                     **{"from": self.actor})
+        receipt = dict(transactionHash="tx", status="0x0", blockNumber="0x9", blockHash="block", logs=[],
+                       to=self.diamond, **{"from": self.actor})
+        tx = dict(hash="tx", blockNumber="0x9", blockHash="block", to=self.diamond, input=data, value="0x0",
+                  **{"from": self.actor})
+        row = dict(case="reject", callPath=[], selector=selected, calldata=data, sender=self.actor, to=self.diamond,
+                   status="0x0", transactionHash="tx", traceFile="trace.json", blockNumber="0x9", blockHash="block",
+                   exactError=True, expectedError=output, requiredState=[*evidence.FIELDS, "caseState"])
+        snapshot = {field: {"book": 1} for field in row["requiredState"]}
+        sample = dict(receipt=receipt, transaction=tx, trace=trace,
+                      block=dict(hash="block", number="0x9", transactions=["tx"]))
+        observed = {"main:trace.json:0": sample}
+        expected = {"binding": {k: v for k, v in coverage.items() if k != "selectors"},
+                    "main": {"reject": dict(row=row, state=dict(before=snapshot, after=deepcopy(snapshot)))},
+                    "transactions": observed, "roles": {}, "wallet": {}, "credit": {}, "propertyMap": []}
+        checked = {"contracts": {artifact: {"address": self.asset} for artifact in evidence.CANDIDATE_ROLES.values()}}
+        original = dict(diamond=self.diamond, legacyHook=self.actor)
+        witnesses = dict(cut={"receipt": {"blockNumber": "0x7"}}, observations={})
+
+        with patch.object(evidence, "main_cases", return_value=(cases, {}, {"reject"}, {})), \
+                patch.object(evidence, "WALLET_CASES", {}), patch.object(evidence, "CREDIT_CASES", {}), \
+                patch.object(evidence, "property_map", return_value=[]), \
+                patch.object(evidence, "_check_main_recoveries"), patch.object(evidence, "_check_wallet_recoveries"):
+            def validate(bundle):
+                return evidence.validate_outcomes(bundle, checked, original, coverage, witnesses)
+
+            self.assertEqual(validate(expected), {"mainReverted": 1})
+            for path, field, value, message in (
+                (("main",), "reject", None, "named main outcomes"),
+                (("main", "reject", "row"), "case", "unrelated", "outcome label"),
+                (("main", "reject", "row"), "to", self.actor, "outcome target"),
+                (("main", "reject", "row"), "selector", "0xdeadbeef", "outcome target"),
+                (("main", "reject", "row"), "exactError", False, "rollback requirements"),
+                (("main", "reject", "row"), "expectedError", payload(error, 8), "wrong EVM revert data"),
+                (("main", "reject", "state", "after"), "caseState", {}, "rollback state"),
+                (("transactions", "main:trace.json:0", "trace"), "output", "0xdeadbeef", "wrong typed outcome"),
+            ):
+                bundle = deepcopy(expected)
+                destination = bundle
+                for step in path:
+                    destination = destination[step]
+                if value is None:
+                    del destination[field]
+                else:
+                    destination[field] = value
+                with self.subTest(path=path, field=field), self.assertRaisesRegex(ValueError, message):
+                    validate(bundle)
+            weakened = deepcopy(expected)
+            weakened["main"]["reject"]["state"]["before"]["caseState"] = {}
+            weakened["main"]["reject"]["state"]["after"]["caseState"] = {}
+            with self.assertRaisesRegex(ValueError, "financial observations empty"):
+                validate(weakened)
+
+    def test_late_reward_revert_needs_both_claim_delegates_before_allocator(self):
+        error = payload("GaugeAllocatorAmountBelowMinimum(address,uint256,uint256)", self.asset, 3, 4)
+        progress, dispatch, routes = [], [], {}
+        for digit, signature in zip("123", (evidence.GLOBAL_CLAIM, evidence.LP_CLAIM, evidence.ALLOCATOR_CLAIM)):
+            selector, facet = evidence.selector(signature), "0x" + digit + "aB" * 19 + "C"
+            routes[selector] = dict(facetAddress=facet.lower())
+            progress.append(dict(type="DELEGATECALL", to=facet, selector=selector))
+            dispatch.append(dict(type="DELEGATECALL", to=facet.lower(), input=selector))
+        dispatch[-1].update(error="reverted", output=error)
+        frame = dict(type="CALL", to=self.diamond, calls=dispatch)
+        row = dict(requiredCalls=progress[:2], expectedError=error)
+        snapshot = dict.fromkeys(("custody", "pendingGlobal", "lpLeg", "lpStreams", "allocation", "allocatorStream"), [1])
+        state = dict(before=dict(caseState=snapshot))
+        evidence._check_late_batch_progress(row, frame, state, routes)
+        mixed_routes = {call["selector"]: {"facetAddress": call["to"]} for call in progress}
+        evidence._check_late_batch_progress(row, frame, state, mixed_routes)
+        with self.assertRaisesRegex(ValueError, "progress requirements"):
+            evidence._check_late_batch_progress(row | {"requiredCalls": []}, frame, state, routes)
+        for altered in (dict(type="CALL"), dict(to=self.actor), dict(selector="0xdeadbeef")):
+            wrong = [progress[0] | altered, progress[1]]
+            with self.assertRaisesRegex(ValueError, "progress requirements"):
+                evidence._check_late_batch_progress(row | {"requiredCalls": wrong}, frame, state, routes)
+        with self.assertRaisesRegex(ValueError, "after both earlier claims"):
+            evidence._check_late_batch_progress(row, frame | {"calls": dispatch[::-1]}, state, routes)
+        with self.assertRaisesRegex(ValueError, "after both earlier claims"):
+            wrong = dispatch[:1] + [dispatch[1] | {"to": self.actor}] + dispatch[2:]
+            evidence._check_late_batch_progress(row, frame | {"calls": wrong}, state, routes)
+
+    def test_flash_exact_capacity_retry_requires_matching_repayment(self):
+        limit, fee = 100, 2
+        amounts = {"accounting-flash-zero": 0, "composition-flash-liquidity-cap": limit + 1,
+                   "accounting-flash-capacity": limit}
+        rows = {name: dict(blockNumber=hex(height), to=self.diamond,
+                           calldata=payload(evidence.FLASH, self.asset, quantity, self.actor, b""))
+                for height, (name, quantity) in enumerate(amounts.items(), 10)}
+        rows["composition-flash-liquidity-cap"]["expectedError"] = payload(
+            "InsufficientFlashLiquidity(address,uint256,uint256)", self.asset, limit + 1, limit)
+        logs = [event(self.diamond, "AssetFlashLoan(address,address,address,uint256,uint256)",
+                      [self.asset, self.actor, self.actor], [limit, fee]),
+                event(self.asset, "Transfer(address,address,uint256)", [self.diamond, self.actor], [limit]),
+                event(self.asset, "Transfer(address,address,uint256)", [self.actor, self.diamond], [limit + fee])]
+        samples = {"accounting-flash-capacity": dict(receipt=dict(logs=logs))}
+        evidence._check_flash_recovery(rows, samples)
+        logs[-1]["data"] = event(self.asset, "Transfer(address,address,uint256)",
+                                 [self.actor, self.diamond], [limit])["data"]
+        with self.assertRaisesRegex(ValueError, "principal and fee"):
+            evidence._check_flash_recovery(rows, samples)
+
+    def test_recovery_requires_same_sender_calldata_and_later_block(self):
+        failed = dict(blockNumber="0x10", to=self.diamond, sender=self.actor, calldata="0x00000001")
+        after = failed | {"blockNumber": "0x11"}
+        evidence._same_call({"failed": failed, "after": after}, "failed", "after")
+        for change in (dict(calldata="0x00000002"), dict(sender=self.asset), dict(blockNumber="0x0f")):
+            with self.assertRaisesRegex(ValueError, "outcome retry|outcome recovery order"):
+                evidence._same_call({"failed": failed, "after": after | change}, "failed", "after")
+
+    def test_formal_map_requires_existing_source_identifier_and_declared_cases(self):
+        main, _, _, _ = evidence.main_cases()
+        mapped = properties.property_map(main, evidence.WALLET_CASES, evidence.CREDIT_CASES)
+        self.assertEqual(len(mapped), len(properties.PROPERTIES))
+        with self.assertRaisesRegex(ValueError, "undeclared fork outcome"):
+            properties.property_map({}, evidence.WALLET_CASES, evidence.CREDIT_CASES)
+        source, _, cases, limit = properties.PROPERTIES[0]
+        with patch.object(properties, "PROPERTIES", ((source, ("missingCheck",), cases, limit),)):
+            with self.assertRaisesRegex(ValueError, "identifier missing"):
+                properties.property_map(main, evidence.WALLET_CASES, evidence.CREDIT_CASES)
+
+
+if __name__ == "__main__":
+    unittest.main()

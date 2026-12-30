@@ -128,14 +128,20 @@ class PermissionedLifecycleTests(unittest.TestCase):
         quote = [[*lifecycle.assets, "3000", "60", self.hook], self.pool, str(venue.Q96), word(25)]
         initial = [self.pool, quote[0], self.creator, self.controller, False, "0", ["50", "0", ["8000", "1000", "1000", "0"]]]
         invalidated = [*initial[:5], "1", initial[6]]
-        self.run.scalar.side_effect = [False, False, True, quote, True, True, initial, invalidated]
+        revoked_quote = [*quote[:3], word(26)]
+        self.run.scalar.side_effect = [False, False, True, quote, revoked_quote, True, True, initial, invalidated]
         with (
             patch.object(lifecycle, "create_controller", return_value=self.controller),
             patch.object(venue, "data", side_effect=lambda signature, *args: (signature, *args)),
             patch.object(venue, "_wallet", return_value="authorization") as wallet,
+            patch.object(venue, "reject") as reject,
         ):
             self.assertEqual(lifecycle.open(), self.controller)
-        wallet.assert_called_once_with("sign", 10, "--no-hash", word(25))
+        self.assertEqual(wallet.call_args_list, [
+            call("sign", 10, "--no-hash", word(26)), call("sign", 10, "--no-hash", word(25)),
+        ])
+        self.assertEqual(reject.call_args.args[1], "policy-venue-creation-nonce-denied")
+        self.assertEqual(reject.call_args.args[2][0][8], 2)
         self.assertEqual(self.run.send.call_args_list, [
             call("venue-creation-nonce-invalidate", self.run.diamond,
                  ("invalidatePermissionedAuthorizationNonce(uint256)", 2), sender=self.creator),
@@ -227,6 +233,36 @@ class PermissionedLifecycleTests(unittest.TestCase):
                 else:
                     lifecycle.normalize_reward()
 
+    def test_rollback_market_checkpoint_preserves_only_persisted_values(self):
+        lifecycle = self.lifecycle()
+        start = {"hash": word(20), "timestamp": hex(31)}
+        successor = {"hash": word(21), "timestamp": hex(32)}
+        for tick in (972, -972, 0):
+            persisted = (1, 2, 3, 4, 5, 6, 7, 8, 9, 88, 10, tick, 3000, 4, 0)
+            before = (*persisted[:9], persisted[9] + 21 * tick, *persisted[10:])
+            after = (*persisted[:9], persisted[9] + 22 * tick, *persisted[10:])
+            changed_integral = (*after[:9], after[9] + 1, *after[10:])
+            advance_sequence = (*after[:8], after[8] + 1, *after[9:])
+            with self.subTest(tick=tick), patch.object(
+                lifecycle, "view", side_effect=(before, after, changed_integral, advance_sequence),
+            ):
+                self.run.rpc.side_effect = [start] * 2 + [successor] * 6
+                self.assertEqual(lifecycle.market_checkpoint(), persisted)
+                self.assertEqual(lifecycle.market_checkpoint(), persisted)
+                self.assertNotEqual(lifecycle.market_checkpoint(), persisted)
+                self.assertNotEqual(lifecycle.market_checkpoint(), persisted)
+
+    def test_rollback_market_checkpoint_requires_stable_head_and_honors_uninitialized_tape(self):
+        lifecycle = self.lifecycle()
+        market = (0, 0, 0, 0, 0, 0, 0, 0, 0, 88, 10, -972, 3000, 4, 0)
+        start = {"hash": word(20), "timestamp": hex(31)}
+        successor = {"hash": word(21), "timestamp": hex(32)}
+        self.run.rpc.side_effect = [start, start, start, successor]
+        with patch.object(lifecycle, "view", return_value=market):
+            self.assertEqual(lifecycle.market_checkpoint(), market)
+            with self.assertRaisesRegex(ValueError, "market view crossed a block boundary"):
+                lifecycle.market_checkpoint()
+
     def test_exercise_preserves_order_and_one_pool(self):
         lifecycle = Mock(creator=self.creator, trader=self.run.bob, lp=self.run.alice)
         lifecycle.open.return_value = self.controller
@@ -237,8 +273,9 @@ class PermissionedLifecycleTests(unittest.TestCase):
         self.assertEqual(lifecycle.mock_calls, [
             call.open(), call.permissions(self.controller, self.creator, "permissions"), call.mint(),
             call.send(None, self.run.statics, self.run.alice, "transfer(address,uint256)",
-                      self.run.bob, 2 * venue.SWAP_SIZE),
-            call.permit(self.run.statics, lifecycle.router, self.run.bob, 2 * venue.SWAP_SIZE),
+                      self.run.bob, 3 * venue.SWAP_SIZE),
+            call.permit(self.run.statics, lifecycle.router, self.run.bob, 3 * venue.SWAP_SIZE),
+            call.check_router_permissions(),
             call.swap("swap-before", venue.INITIAL_TERMS, self.run.statics), call.handover(self.controller),
             call.swap("swap-after", lifecycle.updated_terms, self.run.statics), call.normalize_reward(),
             call.exit(replacement),

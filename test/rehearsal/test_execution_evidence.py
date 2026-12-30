@@ -53,6 +53,32 @@ class ExecutionEvidenceTests(unittest.TestCase):
     def test_accepts_complete_mined_revert(self):
         self.assertEqual(len(self.validate()), 1)
 
+    def test_exact_revert_data_cannot_be_weakened_or_extended(self):
+        self.row["exactError"] = self.requirements["late-failure"]["exactError"] = True
+        self.save()
+        self.validate()
+        self.files["trace"]["output"] += "00"
+        self.save()
+        with self.assertRaisesRegex(ValueError, "wrong EVM revert data"):
+            self.validate()
+        del self.row["exactError"]
+        self.save()
+        with self.assertRaisesRegex(ValueError, "weakened exact"):
+            self.validate()
+
+    def test_required_delegatecall_must_reach_the_requested_facet(self):
+        reached = [dict(type="DELEGATECALL", to=self.target, selector="0x55667788")]
+        self.row["requiredCalls"] = self.requirements["late-failure"]["requiredCalls"] = reached
+        call = dict(type="DELEGATECALL", to=self.target, input="0x55667788")
+        self.files["trace"]["calls"] = [call]
+        self.save()
+        self.validate()
+        for change in (dict(type="CALL"), dict(to=self.sender)):
+            self.files["trace"]["calls"] = [call | change]
+            self.save()
+            with self.assertRaisesRegex(ValueError, "required earlier call missing"):
+                self.validate()
+
     def test_wrapped_parent_revert_requires_the_exact_failing_child(self):
         child_target = "0x" + "e" * 40
         child_data = "0x55667788" + "00" * 32

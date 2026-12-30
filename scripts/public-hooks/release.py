@@ -715,10 +715,16 @@ def freeze(destination, qualification):
     checked = json.loads((destination / "combined-contracts.json").read_text())
     validate_coverage(destination, checked, original, coverage, witnesses)
     save(destination / "selector-witnesses.json", witnesses)
+    from outcome_evidence import collect_outcomes, validate_outcomes
+    outcomes = collect_outcomes(rehearsal["run"], coverage, witnesses)
+    outcome_counts = validate_outcomes(outcomes, checked, original, coverage, witnesses)
+    save(destination / "outcome-evidence.json", outcomes)
     rehearsal["selectorCoverage"] = dict(sha256=sha(canonical(coverage)), counts=coverage["counts"],
                                           witnessesSha256=sha(canonical(witnesses)),
                                           cutTransactionHash=coverage["cutTransactionHash"])
+    rehearsal["functionalOutcomes"] = dict(sha256=sha(canonical(outcomes)), counts=outcome_counts)
     print("Diamond selector coverage", json.dumps(coverage["counts"], sort_keys=True), flush=True)
+    print("Named functional outcomes", json.dumps(outcome_counts, sort_keys=True), flush=True)
     if candidate_commit() != commit:
         raise ValueError("candidate changed during release build")
     manifest = {"format": 3, "compilerBinarySha256": sha(compiler.read_bytes()), "independentReproduction": True,

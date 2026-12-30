@@ -103,6 +103,23 @@ class FeeLifecycleTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "hook claim liability or PoolManager inventory"):
                     self.run_swap(True, wrong_claim=wrong_claim)
 
+    def test_late_stake_spends_only_its_own_allowance(self):
+        self.run.bob = address(8)
+        self.run.statics = self.cycle.assets[0]
+        self.run.send, self.run.approve = Mock(), Mock()
+        cap = fees.LIQUIDITY_INPUT_CAP
+        self.cycle.amount.side_effect = [22, 900, 3, 4, 900 + fees.LATE_STAKE, 900, 3, 4]
+        self.cycle.balance.side_effect = [5 * cap, 2 * cap, 5 * cap - fees.LATE_STAKE, 5 * cap, 2 * cap]
+        self.cycle.view.side_effect = [self.run.bob, True, [0, 0], True, []]
+        self.cycle.global_rewards.return_value = [12, 18]
+        self.run.scalar.side_effect = [cap, cap]
+        with patch.object(fees, "data", side_effect=lambda signature, *args: (signature, *args)):
+            fees.check_late_staker(self.cycle)
+        self.run.approve.assert_called_once_with(self.run.statics, self.run.diamond,
+                                                 sender=self.run.bob, amount=cap + fees.LATE_STAKE)
+        self.assertEqual(self.run.scalar.call_args_list,
+                         [call(self.run.statics, fees.ERC20_ALLOWANCE, self.run.bob, self.run.diamond)] * 2)
+
     def run_settlement(self, original_rate, *, wrong_tip=False, wrong_unfunded=False):
         token = self.cycle.assets[0]
         creator, treasury = (12_000, 30_000)

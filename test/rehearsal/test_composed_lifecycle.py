@@ -51,11 +51,14 @@ class ComposedLifecycleTest(unittest.TestCase):
         cycle.view.side_effect = lookup
         handover = Mock(side_effect=transfer)
         with (patch.object(composed, "ComposedLifecycle", return_value=cycle),
+              patch.object(composed.accounting_outcomes, "settle_initial_batch",
+                           side_effect=lambda active: active.settle_initial_batch()),
               patch.object(composed.fee_lifecycle, "exercise", side_effect=lambda active: active.configure_fees())):
             composed.exercise(self.run, handover)
         handover.assert_called_once_with(self.run, cycle.position, cycle.pool, cycle.key)
-        self.assertEqual(cycle.method_calls[-6:], [
-            call.view(composed.OWNER, cycle.position), call.configure_fees(), call.settle_pool_fees(),
+        self.assertEqual(cycle.method_calls[-7:], [
+            call.view(composed.OWNER, cycle.position), call.settle_initial_batch(), call.configure_fees(),
+            call.settle_pool_fees(),
             call.transfer_creator(), call.unwind_position(), call.finish_pool(),
         ])
 
@@ -77,8 +80,12 @@ class ComposedLifecycleTest(unittest.TestCase):
             patch.object(self.cycle, "now", return_value=600),
             patch.object(self.cycle, "warp_to") as warp,
             patch.object(self.cycle, "send") as send,
+            patch.object(composed.accounting_outcomes, "reject_schedule_limit") as reject,
+            patch.object(composed.accounting_outcomes, "check_schedule_boundary") as boundary,
         ):
             self.cycle.prepare_schedule()
+        reject.assert_called_once_with(self.cycle, 52)
+        boundary.assert_called_once_with(self.cycle, 52)
         return warp, send
 
     def test_pool_uses_the_verified_quote_and_checks_registration(self):
@@ -136,12 +143,16 @@ class ComposedLifecycleTest(unittest.TestCase):
                 gauge_reserve(active=False), gauge_reserve(active=True, finish=700, budget=100),
             ]),
             patch.object(self.cycle, "send", steps.send),
+            patch.object(composed.accounting_outcomes, "reject_schedule_limit", steps.reject_schedule),
+            patch.object(composed.accounting_outcomes, "check_schedule_boundary", steps.check_boundary),
         ):
             self.cycle.prepare_schedule()
         self.assertEqual(steps.mock_calls, [
             call.send("composed-gauge-fund", "fundGaugeReserve(uint256)", 100 * composed.UNIT),
             call.govern(None, "activateGaugeSchedule()"),
             call.send("composed-gauge-schedule", "checkpointGaugeSchedule(uint16)", 52, sender=self.run.liquidator),
+            call.reject_schedule(self.cycle, 52),
+            call.check_boundary(self.cycle, 52),
         ])
 
     def test_active_schedule_warps_to_maturity_only_when_current_budget_is_empty(self):
@@ -171,6 +182,23 @@ class ComposedLifecycleTest(unittest.TestCase):
         self.assertEqual(send.call_args_list[2].args[0], "composed-gauge-fund")
         self.run.govern.assert_not_called()
 
+    def test_second_reward_funding_round_compares_to_the_first_rounds_settled_balance(self):
+        self.cycle.unfunded_baseline = [100, 200]
+        self.run.scalar = Mock(side_effect=[60, 0, 70, 0, 12, 0, 18, 0])
+        with (patch.object(self.cycle, "amount", side_effect=[150, 0, 260, 0, 12, 0, 18, 0]),
+              patch.object(self.cycle, "send") as send):
+            self.cycle.fund_global_rewards(record=False)
+            self.assertEqual(self.cycle.unfunded_baseline, [0, 0])
+            # A smaller second trading round creates fresh liabilities below the initial live baseline.
+            self.cycle.fund_global_rewards()
+            self.assertEqual(self.cycle.unfunded_baseline, [0, 0])
+        self.assertEqual(send.call_args_list, [
+            call(label, "settlePublicSwapRewards(address,uint256)", token, composed.MAX, sender=self.run.liquidator)
+            for label, token in ((None, self.cycle.assets[0]), (None, self.cycle.assets[1]),
+                                 ("composed-global-fund-currency0", self.cycle.assets[0]),
+                                 ("composed-global-fund-currency1", self.cycle.assets[1]))
+        ])
+
     def test_bob_collects_fees_and_restores_liquidity_via_the_same_posm(self):
         bob = self.run.bob
         self.run.deadline = Mock(return_value=250)
@@ -182,6 +210,7 @@ class ComposedLifecycleTest(unittest.TestCase):
         leg = [address(8), self.cycle.posm_id, -1200, 1200, 100 * composed.UNIT]
         increased = [*leg[:4], 110 * composed.UNIT]
         cap = composed.UNIT
+        self.run.scalar = Mock(return_value=cap)
         event_data = [
             [[int(bob, 16), 9, 8]],
             [[leg[4], increased[4], int(bob, 16), int(bob, 16), cap, cap - 10, cap, cap - 11]],
@@ -189,7 +218,7 @@ class ComposedLifecycleTest(unittest.TestCase):
         ]
         with (
             patch.object(self.cycle, "view", side_effect=[leg, leg, increased, leg]),
-            patch.object(self.cycle, "balances", side_effect=[[cap, cap], [cap - 10, cap - 11], [cap - 1, cap - 1]]),
+            patch.object(self.cycle, "balances", side_effect=[[cap - 10, cap - 11], [cap - 1, cap - 1]]),
             patch.object(self.cycle, "pay", return_value="collect-receipt") as pay,
             patch.object(self.cycle, "send", side_effect=["increase-receipt", "decrease-receipt"]) as send,
             patch.object(composed, "data", side_effect=lambda signature, *args: (signature, *args)),
@@ -198,8 +227,12 @@ class ComposedLifecycleTest(unittest.TestCase):
             self.cycle.adjust_managed_liquidity()
         self.assertEqual(pay.call_args.args[:2], ("composed-lp-fees", bob))
         self.assertEqual(pay.call_args.args[3], (self.cycle.position, self.cycle.pool, 9, 8, 250))
-        self.assertEqual(self.run.approve.call_args_list,
-                         [call(token, self.run.diamond, sender=bob, amount=cap) for token in self.cycle.assets])
+        self.run.approve.assert_not_called()
+        self.run.send.assert_not_called()
+        self.assertEqual(self.run.scalar.call_args_list, [
+            *[call(token, "balanceOf(address)(uint256)", bob) for token in self.cycle.assets],
+            *[call(token, "allowance(address,address)(uint256)", bob, self.run.diamond) for token in self.cycle.assets],
+        ])
         self.assertEqual([entry.args[0] for entry in send.call_args_list],
                          ["composed-lp-increase", "composed-lp-decrease"])
         self.assertEqual([entry.kwargs["sender"] for entry in send.call_args_list], [bob, bob])

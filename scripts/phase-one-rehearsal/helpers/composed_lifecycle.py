@@ -1,7 +1,9 @@
 """Exercise a live WETH/STATICS General V2 position inside the caller's snapshot."""
+import accounting_outcomes
 import coverage_markets
 import fee_lifecycle
 from execution_evidence import require
+from lifecycle_outcomes import INCREASE, LIQUIDITY_INCREMENT, LIQUIDITY_INPUT_CAP, liquidity_inputs
 from phase_two_runtime import (
     ALLOCATIONS, ALLOCATOR_REWARDS, DAY, FEE_ACCOUNT, FEES_COLLECTED, GAUGE_RESERVE, GENERAL, KEY,
     LP_CHANGED, LP_LEG, LP_REWARDS, MAX, OWNER, POL_POSITION, POOL, POSITION_STATE, Q96, RESERVED,
@@ -96,6 +98,8 @@ class ComposedLifecycle:
         self.send("composed-gauge-schedule", "checkpointGaugeSchedule(uint16)", limit, sender=run.liquidator)
         reserve = self.view(GAUGE_RESERVE)
         require(reserve[0] and int(reserve[14]) > 0, "composed gauge has no active STATICS budget")
+        accounting_outcomes.reject_schedule_limit(self, limit)
+        accounting_outcomes.check_schedule_boundary(self, limit)
 
     def create_pool(self):
         run = self.run
@@ -279,12 +283,9 @@ class ComposedLifecycle:
                 and self.view(LP_LEG, self.position, self.pool) == original_leg,
                 "composed native LP fee collection changed the managed leg or left fees uncollected")
 
-        delta, cap = 10 * UNIT, UNIT
-        for token in self.assets:
-            run.send(None, token, data("transfer(address,uint256)", bob, cap))
-            run.approve(token, run.diamond, sender=bob, amount=cap)
-        before = self.balances(bob)
-        receipt = self.send("composed-lp-increase", "increaseLiquidity(uint256,bytes32,(uint128,uint256,uint256,uint256))",
+        delta, cap = LIQUIDITY_INCREMENT, LIQUIDITY_INPUT_CAP
+        before = liquidity_inputs(run, self.assets, bob)["wallet"]
+        receipt = self.send("composed-lp-increase", INCREASE,
                             self.position, self.pool, (delta, cap, cap, run.deadline()), sender=bob)
         increased = self.balances(bob)
         debit = [initial - updated for initial, updated in zip(before, increased)]
@@ -301,19 +302,24 @@ class ComposedLifecycle:
         self.check_liquidity_change(receipt, indexed, original_leg, original_liquidity + delta, original_liquidity,
                                     ZERO, withdrawn, (0, 0))
 
-    def fund_global_rewards(self):
+    def fund_global_rewards(self, *, record=True):
         run = self.run
         pending_staker_rewards = "pendingStakerRewards(address)(uint256)"
+        remaining = []
         for index, token in enumerate(self.assets):
             unfunded = self.amount(UNFUNDED, token)
             require(unfunded > self.unfunded_baseline[index], "composed swap did not create a global funding liability")
             require(int(run.scalar(self.hook, pending_staker_rewards, token)) > 0,
                     "composed General V2 hook has no pending staker fees")
-            self.send(f"composed-global-fund-currency{index}", "settlePublicSwapRewards(address,uint256)",
+            self.send(f"composed-global-fund-currency{index}" if record else None, "settlePublicSwapRewards(address,uint256)",
                       token, MAX, sender=run.liquidator)
-            require(self.amount(UNFUNDED, token) <= self.unfunded_baseline[index], "composed swap rewards remain unfunded")
+            remaining.append(self.amount(UNFUNDED, token))
+            require(remaining[-1] <= self.unfunded_baseline[index], "composed swap rewards remain unfunded")
             require(int(run.scalar(self.hook, pending_staker_rewards, token)) == 0,
                     "composed General V2 hook staker fees remain unsettled")
+        # Funding can also clear liabilities inherited at the original fork block.
+        # Later trades must add to the settled balance, which begins a new round.
+        self.unfunded_baseline = remaining
 
     def unwind_position(self):
         run = self.run
@@ -328,6 +334,7 @@ class ComposedLifecycle:
         require(all(after > prior for after, prior in zip(self.balances(run.bob), before)),
                 "composed LP exit did not return both currencies to Bob")
         supplemental_reward = coverage_markets.settle_reward_leg(run, self.pool, self.reward_leg)
+        accounting_outcomes.BatchSettlement(self).reject_late_minimum()
 
         lp = self.lp_rewards()
         self.pay("composed-lp-claim", run.bob, "claimLpRewards(uint256,bytes32,uint8[],uint256[],address)",
@@ -458,6 +465,7 @@ def exercise(run, handover):
     handover(run, lifecycle.position, lifecycle.pool, lifecycle.key)
     require(lifecycle.view(OWNER, lifecycle.position).lower() == run.bob.lower(),
             "composed funded position did not reach Bob at handover")
+    accounting_outcomes.settle_initial_batch(lifecycle)
     fee_lifecycle.exercise(lifecycle)
     lifecycle.settle_pool_fees()
     lifecycle.transfer_creator()
