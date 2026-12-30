@@ -96,19 +96,25 @@ class OutcomeEvidenceTest(unittest.TestCase):
     def test_late_reward_revert_needs_both_claim_delegates_before_allocator(self):
         error = payload("GaugeAllocatorAmountBelowMinimum(address,uint256,uint256)", self.asset, 3, 4)
         progress, dispatch, routes = [], [], {}
-        for number, signature in enumerate((evidence.GLOBAL_CLAIM, evidence.LP_CLAIM, evidence.ALLOCATOR_CLAIM), 110):
-            selector, facet = evidence.selector(signature), f"0x{number:040x}"
-            routes[selector] = dict(facetAddress=facet)
+        for digit, signature in zip("123", (evidence.GLOBAL_CLAIM, evidence.LP_CLAIM, evidence.ALLOCATOR_CLAIM)):
+            selector, facet = evidence.selector(signature), "0x" + digit + "aB" * 19 + "C"
+            routes[selector] = dict(facetAddress=facet.lower())
             progress.append(dict(type="DELEGATECALL", to=facet, selector=selector))
-            dispatch.append(dict(type="DELEGATECALL", to=facet, input=selector))
+            dispatch.append(dict(type="DELEGATECALL", to=facet.lower(), input=selector))
         dispatch[-1].update(error="reverted", output=error)
         frame = dict(type="CALL", to=self.diamond, calls=dispatch)
         row = dict(requiredCalls=progress[:2], expectedError=error)
         snapshot = dict.fromkeys(("custody", "pendingGlobal", "lpLeg", "lpStreams", "allocation", "allocatorStream"), [1])
         state = dict(before=dict(caseState=snapshot))
         evidence._check_late_batch_progress(row, frame, state, routes)
+        mixed_routes = {call["selector"]: {"facetAddress": call["to"]} for call in progress}
+        evidence._check_late_batch_progress(row, frame, state, mixed_routes)
         with self.assertRaisesRegex(ValueError, "progress requirements"):
             evidence._check_late_batch_progress(row | {"requiredCalls": []}, frame, state, routes)
+        for altered in (dict(type="CALL"), dict(to=self.actor), dict(selector="0xdeadbeef")):
+            wrong = [progress[0] | altered, progress[1]]
+            with self.assertRaisesRegex(ValueError, "progress requirements"):
+                evidence._check_late_batch_progress(row | {"requiredCalls": wrong}, frame, state, routes)
         with self.assertRaisesRegex(ValueError, "after both earlier claims"):
             evidence._check_late_batch_progress(row, frame | {"calls": dispatch[::-1]}, state, routes)
         with self.assertRaisesRegex(ValueError, "after both earlier claims"):

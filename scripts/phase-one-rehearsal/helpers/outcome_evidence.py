@@ -454,9 +454,13 @@ def _check_wallet_recoveries(wallet):
 
 def _check_late_batch_progress(row, frame, state, selectors):
     progress = [dict(type="DELEGATECALL", selector=selector(signature),
-                     to=selectors[selector(signature)]["facetAddress"])
+                     to=selectors[selector(signature)]["facetAddress"].lower())
                 for signature in (GLOBAL_CLAIM, LP_CLAIM, ALLOCATOR_CLAIM)]
-    require(row.get("requiredCalls") == progress[:2], "late batch progress requirements drift")
+    expected = row.get("requiredCalls", [])
+    require(isinstance(expected, list) and all(isinstance(call, dict) and isinstance(call.get("to"), str)
+                                               for call in expected)
+            and [call | {"to": call["to"].lower()} for call in expected] == progress[:2],
+            "late batch progress requirements drift")
     targets = [(item["to"], item["selector"]) for item in progress]
     dispatch = [call for _, call, _ in calls(frame) if call["type"] == "DELEGATECALL"
                 and (call.get("to", "").lower(), call.get("input", "")[:10]) in targets]
