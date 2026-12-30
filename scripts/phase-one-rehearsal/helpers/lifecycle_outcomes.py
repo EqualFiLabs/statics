@@ -1,13 +1,16 @@
 """Expected outcomes for the retained governance and market enforcement cases."""
 
 from execution_evidence import require
-from phase_two_runtime import KEY, REVENUE, ZERO, data, selector
+from phase_two_runtime import KEY, REVENUE, UNIT, ZERO, data, selector
 
 PUBLIC_SWAP = f"run({KEY},uint256,int256,bool,uint160)"
 VENUE_SWAP = f"swapExactInputSingle(({KEY},bool,uint128,uint128,bytes),uint256)"
 BEFORE_SWAP = f"beforeSwap(address,{KEY},(bool,int256,uint160),bytes)"
 WRAPPED_ERROR = "WrappedError(address,bytes4,bytes,bytes)"
 INCREASE = "increaseLiquidity(uint256,bytes32,(uint128,uint256,uint256,uint256))"
+LIQUIDITY_INCREMENT = 10 * UNIT
+LIQUIDITY_INPUT_CAP = UNIT
+ERC20_ALLOWANCE = "allowance(address,address)(uint256)"
 SETTLE_REVENUE = "settleProtocolPoolRevenue(bytes32,address)"
 STAKE = "stake(uint256,uint256)"
 OPT_IN = "optInRewardAssets(uint256,address[])"
@@ -87,6 +90,14 @@ def balances(run, assets, account):
     return tuple(int(run.scalar(token, "balanceOf(address)(uint256)", account)) for token in assets)
 
 
+def liquidity_inputs(run, assets, payer):
+    wallet = balances(run, assets, payer)
+    allowances = tuple(int(run.scalar(token, ERC20_ALLOWANCE, payer, run.diamond)) for token in assets)
+    require(all(amount >= LIQUIDITY_INPUT_CAP for amount in (*wallet, *allowances)),
+            "managed liquidity increase needs both funded and approved inputs")
+    return {"wallet": wallet, "allowances": allowances}
+
+
 def public_swap_args(key, direction, amount):
     limit = 4295128740 if direction else 1461446703485210103287273052203988822378723970341
     return key, 0, amount, direction, limit
@@ -102,8 +113,7 @@ def public_swap_state(run, key, pool, trader):
         "trader": balances(run, erc20s, trader),
         "custody": tuple(balances(run, erc20s, account) for account in (run.pool_manager, hook, router)),
         "feeDistribution": tuple(run.scalar(hook, REVENUE, pool, asset) for asset in key[:2]),
-        "allowances": tuple(run.scalar(asset, "allowance(address,address)(uint256)", trader, router)
-                            for asset in erc20s),
+        "allowances": tuple(run.scalar(asset, ERC20_ALLOWANCE, trader, router) for asset in erc20s),
     }
 
 

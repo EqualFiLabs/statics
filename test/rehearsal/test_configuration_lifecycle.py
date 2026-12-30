@@ -50,6 +50,7 @@ class LocalRun:
         self.trusted = True
         self.position_owner = self.bob
         self.bob_balance, self.diamond_balance, self.reserved, self.total_staked = (100 * STAKE,) * 4
+        self.bob_weth = self.weth_allowance = 0
         self.stake_balance = self.allowance = 0
         self.reward_assets = []
         self.restrictions = {self.weth: False, self.statics: False}
@@ -76,6 +77,11 @@ class LocalRun:
     def scalar(self, target, signature, *args):
         if target == self.current_hook and signature == lifecycle.REVENUE:
             return (0, 0, 1, 2)
+        if target == self.weth:
+            if signature == "balanceOf(address)(uint256)" and args == (self.bob,):
+                return self.bob_weth
+            assert signature == "allowance(address,address)(uint256)" and args == (self.bob, self.diamond)
+            return self.weth_allowance
         if target == self.statics:
             if signature == "balanceOf(address)(uint256)":
                 return {self.bob: self.bob_balance, self.diamond: self.diamond_balance}[args[0]]
@@ -176,11 +182,24 @@ class LocalRun:
             raise AssertionError(signature)
 
     def approve(self, token, spender, *, sender, amount):
-        assert (token, spender, sender, amount) == (self.statics, self.diamond, self.bob, STAKE)
-        self.allowance = amount
+        assert (spender, sender, amount) == (self.diamond, self.bob, STAKE)
+        if token == self.weth:
+            self.weth_allowance = amount
+        else:
+            assert token == self.statics
+            self.allowance = amount
 
     def send(self, label, target, calldata, *, sender):
         signature, *args = calldata
+        if signature == "transfer(address,uint256)":
+            assert sender == self.alice and args == [self.bob, STAKE]
+            self.calls.append((label, sender, signature, tuple(args)))
+            if target == self.weth:
+                self.bob_weth += STAKE
+            else:
+                assert target == self.statics
+                self.bob_balance += STAKE
+            return
         assert target == self.diamond and sender != self.owner
         if signature.startswith(("pause", "quarantine")):
             assert sender == self.settings["guardian()(address)"]
@@ -238,6 +257,8 @@ class ConfigurationLifecycleTests(unittest.TestCase):
         self.assertEqual(run.settings["guardian()(address)"], run.executor)
         self.assertEqual(run.paused, 1)
         self.assertFalse(run.global_pause or run.quarantine)
+        self.assertEqual((run.bob_weth, run.weth_allowance, run.allowance), (STAKE, STAKE, STAKE))
+        self.assertEqual([sig for _, _, sig, _ in run.calls[:2]], ["transfer(address,uint256)"] * 2)
         self.assertEqual([args[0] for _, _, sig, args in run.calls if sig == "pause(uint256)"], [32, 64, 128])
         lifecycle.exercise_reward_policy(run)
         self.assertEqual({sender for label, sender, sig, _ in run.calls
@@ -257,13 +278,20 @@ class ConfigurationLifecycleTests(unittest.TestCase):
         self.assertEqual(run.settings["maxRewardAssetsPerPosition()(uint256)"], 18)
         self.assertFalse(run.trusted)
         self.assertEqual(run.reserve[1:4], [500, 1000, 900])
-        self.assertEqual(run.bob_balance, 100 * STAKE)
+        self.assertEqual(run.bob_balance, 101 * STAKE)
         self.assertEqual(run.reserved, 100 * STAKE)
         self.assertEqual(run.stake_balance, 0)
         self.assertEqual(run.reward_assets, [])
         self.assertFalse(run.restrictions[run.weth])
         self.assertEqual(run.restriction_nonce, 8)
         self.assertEqual(run.reward_liability, 700)
+
+    def test_missing_liquidity_approval_stops_before_pausing(self):
+        run = LocalRun()
+        with patch.object(run, "approve"), self.assertRaisesRegex(ValueError, "funded and approved inputs"):
+            lifecycle.controls(run, POOL_ID, POSITION)
+        self.assertTrue(all(sig == "transfer(address,uint256)" for _, _, sig, _ in run.calls))
+        self.reject.assert_not_called()
 
     def test_inactive_gauge_at_reward_limit_without_permissioned_integration(self):
         run = LocalRun(activated=False, at_limit=True, permissioned=False)

@@ -193,6 +193,7 @@ class ComposedLifecycleTest(unittest.TestCase):
         leg = [address(8), self.cycle.posm_id, -1200, 1200, 100 * composed.UNIT]
         increased = [*leg[:4], 110 * composed.UNIT]
         cap = composed.UNIT
+        self.run.scalar = Mock(return_value=cap)
         event_data = [
             [[int(bob, 16), 9, 8]],
             [[leg[4], increased[4], int(bob, 16), int(bob, 16), cap, cap - 10, cap, cap - 11]],
@@ -200,7 +201,7 @@ class ComposedLifecycleTest(unittest.TestCase):
         ]
         with (
             patch.object(self.cycle, "view", side_effect=[leg, leg, increased, leg]),
-            patch.object(self.cycle, "balances", side_effect=[[cap, cap], [cap - 10, cap - 11], [cap - 1, cap - 1]]),
+            patch.object(self.cycle, "balances", side_effect=[[cap - 10, cap - 11], [cap - 1, cap - 1]]),
             patch.object(self.cycle, "pay", return_value="collect-receipt") as pay,
             patch.object(self.cycle, "send", side_effect=["increase-receipt", "decrease-receipt"]) as send,
             patch.object(composed, "data", side_effect=lambda signature, *args: (signature, *args)),
@@ -209,8 +210,12 @@ class ComposedLifecycleTest(unittest.TestCase):
             self.cycle.adjust_managed_liquidity()
         self.assertEqual(pay.call_args.args[:2], ("composed-lp-fees", bob))
         self.assertEqual(pay.call_args.args[3], (self.cycle.position, self.cycle.pool, 9, 8, 250))
-        self.assertEqual(self.run.approve.call_args_list,
-                         [call(token, self.run.diamond, sender=bob, amount=cap) for token in self.cycle.assets])
+        self.run.approve.assert_not_called()
+        self.run.send.assert_not_called()
+        self.assertEqual(self.run.scalar.call_args_list, [
+            *[call(token, "balanceOf(address)(uint256)", bob) for token in self.cycle.assets],
+            *[call(token, "allowance(address,address)(uint256)", bob, self.run.diamond) for token in self.cycle.assets],
+        ])
         self.assertEqual([entry.args[0] for entry in send.call_args_list],
                          ["composed-lp-increase", "composed-lp-decrease"])
         self.assertEqual([entry.kwargs["sender"] for entry in send.call_args_list], [bob, bob])

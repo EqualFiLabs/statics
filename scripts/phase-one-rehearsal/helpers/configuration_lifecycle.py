@@ -1,8 +1,11 @@
 """Exercise the deployed Safe's governance and configuration paths."""
 
 from execution_evidence import require
-from lifecycle_outcomes import balances, public_swap_args, public_swap_state, reject, require_swap_resume
-from phase_two_runtime import GAUGE_RESERVE, LP_LEG, OWNER, POOL, REVENUE, STAKE_POSITION, UNIT, data
+from lifecycle_outcomes import (
+    LIQUIDITY_INCREMENT, LIQUIDITY_INPUT_CAP, balances, liquidity_inputs, public_swap_args, public_swap_state,
+    reject, require_swap_resume,
+)
+from phase_two_runtime import GAUGE_RESERVE, LP_LEG, OWNER, POOL, REVENUE, STAKE_POSITION, data
 
 GUARDIAN = "guardian()(address)"
 PAUSED_ACTIONS = "pausedActions()(uint256)"
@@ -48,12 +51,10 @@ def _pause_operation(run, action, mask, pool_id, key, position_id):
             return {
                 "leg": run.scalar(diamond, LP_LEG, position_id, pool_id),
                 "liquidity": run.scalar(run.state_view, "getLiquidity(bytes32)(uint128)", pool_id),
-                "wallet": balances(run, key[:2], run.bob),
-                "allowances": tuple(run.scalar(token, "allowance(address,address)(uint256)", run.bob, diamond)
-                                    for token in key[:2]),
+                **liquidity_inputs(run, key[:2], run.bob),
             }
 
-        args = (position_id, pool_id, (10 * UNIT, UNIT, UNIT, run.deadline()))
+        args = (position_id, pool_id, (LIQUIDITY_INCREMENT, LIQUIDITY_INPUT_CAP, LIQUIDITY_INPUT_CAP, run.deadline()))
         reject(run, "policy-liquidity-pause-denied", args, (mask,), state, target=diamond, sender=run.bob)
     elif action == "treasury":
         hook, asset = key[4], key[0]
@@ -88,6 +89,12 @@ def controls(run, pool_id, position_id):
     baseline = int(run.scalar(diamond, PAUSED_ACTIONS))
     require(all(baseline & mask == 0 for _, mask in PAUSE_ACTIONS),
             "governance controls need liquidity, treasury and stake actions available")
+    require(run.scalar(diamond, OWNER, position_id).lower() == run.bob.lower(),
+            "liquidity pause requires Bob to own the live position")
+    for token in key[:2]:
+        run.send(None, token, data("transfer(address,uint256)", run.bob, LIQUIDITY_INPUT_CAP), sender=run.alice)
+        run.approve(token, diamond, sender=run.bob, amount=LIQUIDITY_INPUT_CAP)
+    liquidity_inputs(run, key[:2], run.bob)
     previous_guardian = run.scalar(diamond, GUARDIAN)
     guardian = next(actor for actor in (run.executor, run.alice, run.bob)
                     if actor.lower() not in (previous_guardian.lower(), run.owner.lower()))

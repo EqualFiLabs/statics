@@ -3,6 +3,7 @@ import accounting_outcomes
 import coverage_markets
 import fee_lifecycle
 from execution_evidence import require
+from lifecycle_outcomes import INCREASE, LIQUIDITY_INCREMENT, LIQUIDITY_INPUT_CAP, liquidity_inputs
 from phase_two_runtime import (
     ALLOCATIONS, ALLOCATOR_REWARDS, DAY, FEE_ACCOUNT, FEES_COLLECTED, GAUGE_RESERVE, GENERAL, KEY,
     LP_CHANGED, LP_LEG, LP_REWARDS, MAX, OWNER, POL_POSITION, POOL, POSITION_STATE, Q96, RESERVED,
@@ -282,12 +283,9 @@ class ComposedLifecycle:
                 and self.view(LP_LEG, self.position, self.pool) == original_leg,
                 "composed native LP fee collection changed the managed leg or left fees uncollected")
 
-        delta, cap = 10 * UNIT, UNIT
-        for token in self.assets:
-            run.send(None, token, data("transfer(address,uint256)", bob, cap))
-            run.approve(token, run.diamond, sender=bob, amount=cap)
-        before = self.balances(bob)
-        receipt = self.send("composed-lp-increase", "increaseLiquidity(uint256,bytes32,(uint128,uint256,uint256,uint256))",
+        delta, cap = LIQUIDITY_INCREMENT, LIQUIDITY_INPUT_CAP
+        before = liquidity_inputs(run, self.assets, bob)["wallet"]
+        receipt = self.send("composed-lp-increase", INCREASE,
                             self.position, self.pool, (delta, cap, cap, run.deadline()), sender=bob)
         increased = self.balances(bob)
         debit = [initial - updated for initial, updated in zip(before, increased)]
