@@ -1,6 +1,7 @@
 """Exercise Genesis governance, rewards and secured recovery on the existing Phase 2 fork."""
 import json
 
+from accounting_outcomes import GENESIS_BATCH, HANDOFF, LINK
 from chain_gas_policy import transaction_limit
 from execution_evidence import calls, capture, read_inside, require, save
 from phase_two_runtime import KEY, OWNER, STAKE_POSITION, UNIT, ZERO, abi, command, data, event_words, keccak, selector
@@ -310,7 +311,23 @@ class GenesisLifecycle:
                 == self.read(CONSUMER, target=self.registry).lower(),
                 "launch distributor handoff did not activate both interim roles")
 
+    def handoff_state(self, predecessor):
+        return dict(
+            distributor=self.read(DISTRIBUTOR, target=self.receiver),
+            consumer=self.read(CONSUMER, target=self.registry),
+            predecessorFinalized=self.read(FINALIZED, target=predecessor),
+            recoveryReady=self.read(READY), integrationReady=self.read(INTEGRATION_READY),
+            pending=[self.num(PENDING_RECOVERY, target=target) for target in (predecessor, self.diamond)],
+            custody=self.claim_state(predecessor),
+        )
+
+    def reject_handoff(self, label, error, predecessor):
+        self.run.govern(label, HANDOFF, error=data(error, predecessor), exact_error=True,
+                        rollback_state=lambda: self.handoff_state(predecessor))
+
     def receive_recovery(self, predecessor, amount):
+        self.reject_handoff("accounting-genesis-inactive-distributor", "GenesisDistributorNotActive(address)",
+                            predecessor)
         predecessor_before = self.balance(self.statics, predecessor)
         diamond_before = self.balance(self.statics, self.diamond)
         reserve_before = self.reserve(self.statics)
@@ -328,6 +345,8 @@ class GenesisLifecycle:
                 "incoming Genesis recovery migration does not reconcile token balances and reserves")
         require(list(event_words(receipt, self.diamond, RECEIVED_EVENT, [predecessor], 1)) == [[amount]],
                 "Diamond receipt does not emit incoming recovery amount")
+        self.reject_handoff("accounting-genesis-unfinalized-consumer",
+                            "GenesisConsumerPredecessorNotFinalized(address)", predecessor)
         self.govern("genesis-accept-consumer", [predecessor, self.registry, self.diamond],
                     [data("finalizeLaunchRewards()"), data("proposeConsumer(address)", self.diamond),
                      data("acceptGenesisConsumerRole()")])
@@ -368,8 +387,22 @@ class GenesisLifecycle:
         self.transact("genesis-stake-position", self.diamond, "createAndStake(uint256,address,address[])",
                       UNIT, self.alice, [], value=fee)
         self.position_link(position, BASE, False)
-        self.transact("genesis-link", self.diamond, "linkGenesis(uint256,uint256)", position, TOKEN_ID)
+        self.transact("genesis-link", self.diamond, LINK, position, TOKEN_ID)
         self.position_link(position, BASE, True)
+
+        def linked_state():
+            return dict(
+                tokenOwner=self.token_owner(), positionOwner=self.read(OWNER, position),
+                link=[self.num(LINKED_GENESIS, position), self.num(LINKED_POSITION, TOKEN_ID)],
+                locks=[self.read(LOCKED, position), self.read(LOCKED, TOKEN_ID, target=self.genesis)],
+                stake=self.read(STAKE_POSITION, position), total=self.num(TOTAL),
+                weight=self.num(WEIGHT, TOKEN_ID), pending=self.num(PENDING_RECOVERY),
+                custody=self.claim_state(self.alice),
+            )
+
+        self.run.send("accounting-genesis-duplicate-link", self.diamond, data(LINK, position, TOKEN_ID),
+                      error=data("GenesisAlreadyLinked(uint256,uint256)", TOKEN_ID, position),
+                      exact_error=True, rollback_state=linked_state)
         tier_cost = self.num("tierCost(uint8)(uint256)", 1, target=self.registry)
         self.run.approve(self.statics, self.registry, amount=tier_cost)
         treasury_before = self.balance(self.statics, self.treasury)
@@ -466,11 +499,23 @@ class GenesisLifecycle:
         bob_amounts = {asset: self.num(PENDING_REWARD, TOKEN_ID, asset) for asset in self.assets}
         require(all(bob_amounts.values()), "paired Genesis token claim requires value in both asset ledgers")
         before = self.claim_state(self.bob)
-        self.transact("genesis-claim-token-batch", self.diamond, "claimAllGenesisRewards(uint256[],address)",
-                      [TOKEN_ID], self.bob, sender=self.bob)
+        def reward_state():
+            return dict(owner=self.token_owner(), weight=self.num(WEIGHT, TOKEN_ID), total=self.num(TOTAL),
+                        claims={asset: [self.num(PENDING_REWARD, TOKEN_ID, asset),
+                                        self.num(OWNER_REWARD, self.alice, asset),
+                                        self.num(OWNER_REWARD, self.bob, asset)] for asset in self.assets},
+                        books={asset: self.book(asset) for asset in self.assets},
+                        alice=self.claim_state(self.alice), bob=self.claim_state(self.bob))
+
+        self.run.send("accounting-genesis-previous-owner", self.diamond, data(GENESIS_BATCH, [TOKEN_ID], self.alice),
+                      error=data("NotGenesisOwner(uint256,address,address)", TOKEN_ID, self.alice, self.bob),
+                      exact_error=True, rollback_state=reward_state)
+        self.transact("genesis-claim-token-batch", self.diamond, GENESIS_BATCH, [TOKEN_ID], self.bob, sender=self.bob)
         verify_payout(before, self.claim_state(self.bob), bob_amounts)
         require(all(self.num(PENDING_REWARD, TOKEN_ID, asset) == 0 for asset in self.assets),
                 "batched Genesis token claims remain pending")
+        self.run.send("accounting-genesis-paid-replay", self.diamond, data(GENESIS_BATCH, [TOKEN_ID], self.bob),
+                      sender=self.bob, error="NoRewards()", exact_error=True, rollback_state=reward_state)
         self.treasury_claim("genesis-claim-treasury-batch", batch=True)
 
     def recover_linked(self, position):

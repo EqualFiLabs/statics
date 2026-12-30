@@ -9,6 +9,7 @@ from phase_two_runtime import (
     data, decoded, event_words, keccak, pack_amounts_hex, selector, validate_reward_funding,
 )
 from execution_evidence import block, isolated, require, save
+import accounting_outcomes
 import composed_lifecycle
 import configuration_lifecycle
 import coverage_baskets
@@ -16,6 +17,7 @@ import coverage_configuration
 import coverage_markets
 import credit_composition_lifecycle
 import genesis_lifecycle
+import lifecycle_outcomes
 import native_lifecycle
 import permissioned_lifecycle
 import position_lifecycle
@@ -46,7 +48,11 @@ LIFECYCLE = (
     *permissioned_lifecycle.PERMISSIONED, *configuration_lifecycle.CONFIGURE,
 )
 INSTALLER_CASES = frozenset(label for label, _, _ in coverage_configuration.INSTALLERS)
+SUPPLEMENTAL_OUTCOMES = accounting_outcomes.OUTCOMES | lifecycle_outcomes.OUTCOMES
+require(len(SUPPLEMENTAL_OUTCOMES) == len(accounting_outcomes.OUTCOMES) + len(lifecycle_outcomes.OUTCOMES),
+        "duplicate supplemental lifecycle case")
 ADDITIONAL_LIFECYCLE = {
+    *SUPPLEMENTAL_OUTCOMES,
     *INSTALLER_CASES, *coverage_configuration.GOVERNANCE, *coverage_markets.MARKET_CASES,
     coverage_baskets.CANCEL, *credit_composition_lifecycle.MANDATORY, *genesis_lifecycle.MANDATORY,
 }
@@ -98,6 +104,18 @@ MANDATORY = {
 }
 
 
+def check_supplemental_outcomes(cases):
+    for name, (signature, error) in SUPPLEMENTAL_OUTCOMES.items():
+        row = cases[name]
+        require(row["status"] == ("0x0" if error else "0x1")
+                and row.get("selector") == "0x" + keccak(signature.encode())[:4].hex(),
+                "invalid supplemental lifecycle outcome: " + name)
+        if error:
+            require(row.get("expectedError", "").startswith("0x" + keccak(error.encode())[:4].hex())
+                    and row.get("exactError") is True and "caseState" in row.get("requiredState", ()),
+                    "missing exact supplemental error or scoped rollback: " + name)
+
+
 def check_lifecycle(cases, anchor):
     """Check qualified receipt order against the post-upgrade wallet checkpoint."""
     setup = cases["pol-zero-activation-fee"]
@@ -109,6 +127,7 @@ def check_lifecycle(cases, anchor):
     for name in ADDITIONAL_LIFECYCLE:
         row = cases.get(name)
         require(row and int(row["blockNumber"], 16) > height, "additional lifecycle case precedes checkpoint: " + name)
+    check_supplemental_outcomes(cases)
     for name, signature, error in coverage_configuration.INSTALLERS:
         row = cases[name]
         expected_selector, expected_error = ("0x" + keccak(value.encode())[:4].hex() for value in (signature, error))
@@ -130,7 +149,7 @@ def retained_lifecycle(run):
 
     def transfer_and_exercise_controls(active, position_id, pool_id, key):
         position_lifecycle.handover(active, position_id, pool_id, key)
-        configuration_lifecycle.controls(active, pool_id)
+        configuration_lifecycle.controls(active, pool_id, position_id)
 
     with isolated(run) as start:
         # Zero fees restrict creation to the Safe. Exercise the paid public creator path.
@@ -154,6 +173,7 @@ def retained_lifecycle(run):
         require(tuple(name for name in observed if name not in ADDITIONAL_LIFECYCLE) == LIFECYCLE,
                 "incomplete or out-of-order lifecycle evidence")
         require(ADDITIONAL_LIFECYCLE <= set(observed), "missing additional post-cut cases")
+        check_supplemental_outcomes(run.required)
         for name in LIFECYCLE:
             require(run.required[name]["status"] == "0x1", "unsuccessful lifecycle case: " + name)
         for name in INSTALLER_CASES:

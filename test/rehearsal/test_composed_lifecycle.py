@@ -51,11 +51,14 @@ class ComposedLifecycleTest(unittest.TestCase):
         cycle.view.side_effect = lookup
         handover = Mock(side_effect=transfer)
         with (patch.object(composed, "ComposedLifecycle", return_value=cycle),
+              patch.object(composed.accounting_outcomes, "settle_initial_batch",
+                           side_effect=lambda active: active.settle_initial_batch()),
               patch.object(composed.fee_lifecycle, "exercise", side_effect=lambda active: active.configure_fees())):
             composed.exercise(self.run, handover)
         handover.assert_called_once_with(self.run, cycle.position, cycle.pool, cycle.key)
-        self.assertEqual(cycle.method_calls[-6:], [
-            call.view(composed.OWNER, cycle.position), call.configure_fees(), call.settle_pool_fees(),
+        self.assertEqual(cycle.method_calls[-7:], [
+            call.view(composed.OWNER, cycle.position), call.settle_initial_batch(), call.configure_fees(),
+            call.settle_pool_fees(),
             call.transfer_creator(), call.unwind_position(), call.finish_pool(),
         ])
 
@@ -77,8 +80,12 @@ class ComposedLifecycleTest(unittest.TestCase):
             patch.object(self.cycle, "now", return_value=600),
             patch.object(self.cycle, "warp_to") as warp,
             patch.object(self.cycle, "send") as send,
+            patch.object(composed.accounting_outcomes, "reject_schedule_limit") as reject,
+            patch.object(composed.accounting_outcomes, "check_schedule_boundary") as boundary,
         ):
             self.cycle.prepare_schedule()
+        reject.assert_called_once_with(self.cycle, 52)
+        boundary.assert_called_once_with(self.cycle, 52)
         return warp, send
 
     def test_pool_uses_the_verified_quote_and_checks_registration(self):
@@ -136,12 +143,16 @@ class ComposedLifecycleTest(unittest.TestCase):
                 gauge_reserve(active=False), gauge_reserve(active=True, finish=700, budget=100),
             ]),
             patch.object(self.cycle, "send", steps.send),
+            patch.object(composed.accounting_outcomes, "reject_schedule_limit", steps.reject_schedule),
+            patch.object(composed.accounting_outcomes, "check_schedule_boundary", steps.check_boundary),
         ):
             self.cycle.prepare_schedule()
         self.assertEqual(steps.mock_calls, [
             call.send("composed-gauge-fund", "fundGaugeReserve(uint256)", 100 * composed.UNIT),
             call.govern(None, "activateGaugeSchedule()"),
             call.send("composed-gauge-schedule", "checkpointGaugeSchedule(uint16)", 52, sender=self.run.liquidator),
+            call.reject_schedule(self.cycle, 52),
+            call.check_boundary(self.cycle, 52),
         ])
 
     def test_active_schedule_warps_to_maturity_only_when_current_budget_is_empty(self):

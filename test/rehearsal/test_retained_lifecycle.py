@@ -26,6 +26,16 @@ class RetainedLifecycleTest(unittest.TestCase):
             "upgrade-cut": dict(status="0x1", blockNumber="0x10", to="diamond", sender="safe"),
             "pol-zero-activation-fee": dict(status="0x1", blockNumber="0x12", blockHash="0x1234"),
         })
+        for name, (signature, error) in phase.SUPPLEMENTAL_OUTCOMES.items():
+            self.cases[name].update(
+                status="0x0" if error else "0x1",
+                selector="0x" + phase.keccak(signature.encode())[:4].hex(),
+            )
+            if error:
+                self.cases[name].update(
+                    expectedError="0x" + phase.keccak(error.encode())[:4].hex(),
+                    exactError=True, requiredState=["caseState"],
+                )
         for name, signature, error in phase.coverage_configuration.INSTALLERS:
             self.cases[name].update(
                 status="0x0", to="diamond", sender="safe",
@@ -76,6 +86,14 @@ class RetainedLifecycleTest(unittest.TestCase):
             with self.subTest(earlier=earlier, later=later), self.assertRaisesRegex(ValueError, "out-of-order"):
                 phase.check_lifecycle(cases, self.start)
 
+    def test_supplemental_outcomes_require_checkpoint_status_selector_and_scoped_revert(self):
+        name = "accounting-batch-late-allocator-minimum"
+        for changes in ({"blockNumber": self.start["number"]}, {"status": "0x1"}, {"selector": "0x11111111"},
+                        {"expectedError": "0x11111111"}, {"exactError": False}, {"requiredState": []}):
+            rows = self.cases | {name: self.cases[name] | changes}
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, name):
+                phase.check_lifecycle(rows, self.start)
+
     @contextmanager
     def supplement(self, run, events):
         def record(group, event, status="0x1"):
@@ -92,7 +110,7 @@ class RetainedLifecycleTest(unittest.TestCase):
                 (phase.coverage_configuration, "governance", phase.coverage_configuration.GOVERNANCE, "governance", "0x1"),
                 (phase.genesis_lifecycle, "run_genesis", phase.genesis_lifecycle.MANDATORY, "genesis", "0x1"),
             ):
-                def exercise(active, group=group, event=event, status=status):
+                def exercise(active, group=group, event=event, status=status, **_):
                     self.assertIs(active, run)
                     record(group, event, status)
                 patches.enter_context(patch.object(module, member, side_effect=exercise))
@@ -117,24 +135,25 @@ class RetainedLifecycleTest(unittest.TestCase):
             transfer(active, 19, "pool", "key")
             record(phase.composed_lifecycle.SETTLE, "settle")
             run.required.update(dict.fromkeys(phase.coverage_markets.MARKET_CASES, self.case))
+            run.required.update({name: self.cases[name] for name in phase.SUPPLEMENTAL_OUTCOMES})
 
         with (self.supplement(run, events),
               patch.object(phase.composed_lifecycle, "exercise", side_effect=exercise),
               patch.object(phase.position_lifecycle, "handover",
-                           side_effect=lambda *_: record(phase.position_lifecycle.HANDOVER, "transfer")) as handover,
+                           side_effect=lambda *_, **__: record(phase.position_lifecycle.HANDOVER, "transfer")) as handover,
               patch.object(phase.configuration_lifecycle, "controls",
-                           side_effect=lambda *_: record(phase.configuration_lifecycle.CONTROLS, "controls")) as controls,
+                           side_effect=lambda *_, **__: record(phase.configuration_lifecycle.CONTROLS, "controls")) as controls,
               patch.object(phase.configuration_lifecycle, "exercise_reward_policy",
-                           side_effect=lambda *_: record(phase.configuration_lifecycle.REWARD_POLICY, "policy")),
+                           side_effect=lambda *_, **__: record(phase.configuration_lifecycle.REWARD_POLICY, "policy")),
               patch.object(phase.native_lifecycle, "exercise",
-                           side_effect=lambda _: record(phase.native_lifecycle.NATIVE, "native")) as native,
+                           side_effect=lambda *_, **__: record(phase.native_lifecycle.NATIVE, "native")) as native,
               patch.object(phase.permissioned_lifecycle, "exercise",
-                           side_effect=lambda _: record(phase.permissioned_lifecycle.PERMISSIONED, "venue")) as venue,
+                           side_effect=lambda *_, **__: record(phase.permissioned_lifecycle.PERMISSIONED, "venue")) as venue,
               patch.object(phase.configuration_lifecycle, "configure",
-                           side_effect=lambda *_: record(phase.configuration_lifecycle.CONFIGURE, "configure"))):
+                           side_effect=lambda *_, **__: record(phase.configuration_lifecycle.CONFIGURE, "configure"))):
             self.assertEqual(phase.retained_lifecycle(run), self.start)
         handover.assert_called_once_with(run, 19, "pool", "key")
-        controls.assert_called_once_with(run, "pool")
+        controls.assert_called_once_with(run, "pool", 19)
         native.assert_called_once_with(run)
         venue.assert_called_once_with(run)
         run.govern.assert_any_call(None, "setTreasury(address)", "treasury")

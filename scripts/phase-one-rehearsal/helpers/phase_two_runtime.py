@@ -381,9 +381,13 @@ class Rehearsal:
         return state
 
     def send(self, label, target, calldata, sender=None, value=0, error=None, case_target=None,
-             case_data=None, required_calls=(), snapshot=True, gas_limit=None, exact_error=False):
+             case_data=None, required_calls=(), snapshot=True, gas_limit=None, exact_error=False, rollback_state=None):
         sender = sender or self.alice
+        require(rollback_state is None or (label and error and snapshot), "scoped rollback requires a named rejection")
         before = self.snapshot() if error and snapshot else None
+        if rollback_state is not None:
+            before["caseState"] = rollback_state()
+            require(isinstance(before["caseState"], dict) and before["caseState"], "empty scoped rollback state")
         transaction_gas = transaction_limit(self.root, self.rpc)
         if gas_limit is not None:
             require(0 < gas_limit <= transaction_gas, "case gas limit exceeds target cap")
@@ -413,13 +417,25 @@ class Rehearsal:
                     require(failed_call.get("output", "").lower() == error_data.lower(),
                             "wrong exact EVM revert data: " + label)
                 after = self.snapshot()
+                # An included payer still pays gas for a mined revert.
+                native = after["custody"][ZERO]
+                for account in native:
+                    if account.lower() == sender.lower():
+                        gas_paid = int(receipt["gasUsed"], 16) * int(receipt["effectiveGasPrice"], 16)
+                        native[account] = hex(int(native[account], 16) + gas_paid)
+                if rollback_state is not None:
+                    after["caseState"] = rollback_state()
                 require(before == after, "financial rollback failed: " + label)
                 state_file = "execution/" + receipt["blockHash"] + "-" + tx_hash + "-state.json"
                 save(self.root / state_file, dict(before=before, after=after))
                 row.update(expectedError=error_data, stateFile=state_file,
-                           requiredState=[*FIELDS, *(key for key in ("upgradeHooks", "morpho", "impairment") if key in before)],
+                           requiredState=[*FIELDS, *(key for key in
+                               ("upgradeHooks", "morpho", "impairment", "caseState") if key in before)],
                            requiredCalls=list(required_calls))
-                requirement.update(expectedError=error_data, requiredState=row["requiredState"], requiredCalls=list(required_calls))
+                requirement.update(expectedError=error_data, requiredState=row["requiredState"],
+                                   requiredCalls=list(required_calls))
+                if exact_error:
+                    row["exactError"] = requirement["exactError"] = True
             require(label not in self.required, "duplicate mandatory case")
             self.required[label] = requirement
             append(self.root / "case-evidence.jsonl", row)
@@ -427,7 +443,7 @@ class Rehearsal:
         return receipt
 
     def safe(self, label, targets, payloads, values=None, error=None, case_target=None, case_data=None,
-             required_calls=(), gas_limit=None, exact_error=False, safe_account=None):
+             required_calls=(), gas_limit=None, exact_error=False, safe_account=None, rollback_state=None):
         account = safe_account or self.owner
         owners, threshold = self.owners, self.threshold
         if account.lower() != self.owner.lower():
@@ -450,12 +466,13 @@ class Rehearsal:
         return self.send(label, account,
             data("execTransaction(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,bytes)",
                  *tx_args, signatures), sender=self.executor, error=error, case_target=case_target,
-            case_data=case_data, required_calls=required_calls, gas_limit=gas_limit, exact_error=exact_error)
+            case_data=case_data, required_calls=required_calls, gas_limit=gas_limit, exact_error=exact_error,
+            rollback_state=rollback_state)
 
-    def govern(self, label, signature, *args, error=None, exact_error=False):
+    def govern(self, label, signature, *args, error=None, exact_error=False, rollback_state=None):
         payload = data(signature, *args)
         return self.safe(label, [self.diamond], [payload], error=error, case_target=self.diamond,
-                         case_data=payload, exact_error=exact_error)
+                         case_data=payload, exact_error=exact_error, rollback_state=rollback_state)
 
     def verify_old(self):
         require(self.scalar(self.diamond, "owner()(address)").lower() == self.owner.lower(), "old owner drift")

@@ -4,6 +4,7 @@ from copy import copy
 
 from eth_abi import decode, encode
 
+from accounting_outcomes import ASSET_FLASH, BORROW
 from execution_evidence import calls, read_inside, require
 from phase_two_runtime import BASKET, KEY, LAUNCH, MAX, Q96, RESERVED, UNIT, data, keccak, pack_amounts_hex, selector
 
@@ -17,11 +18,9 @@ LOCKED = "lockedBalanceOf(address)(uint256)"
 SINGLE_FEE = "singleAssetFlashFeeBps()(uint16)"
 SET_FEE = "setSingleAssetFlashFeeBps(uint16)"
 FLASH = "flashLoan(uint256,uint256,address,bytes)"
-ASSET_FLASH = "flashLoanAsset(address,uint256,address,bytes)"
 FLASH_QUOTE = "quoteFlashLoan(uint256,uint256)(address[],uint256[],uint256[])"
 BORROW_QUOTE = "quoteBorrow(uint256,uint256)((uint256,uint256,uint256,uint256,address[],uint256[]))"
 LOAN = "loan(uint256)((address,uint256,uint256,uint256,uint256,uint256,uint40,address[],uint256[]))"
-BORROW = "borrowAndProvideLiquidity(uint256,uint256,(address,int24,int24,uint256,uint256,uint256,uint256)[],address)"
 DEPLOY = "deployBasketArbitrageReceiver()"
 CALLBACKS = {
     "begin": "beginBasketArbitrage(uint256,uint256,address)",
@@ -174,7 +173,7 @@ class CreditComposition:
             run.send(None, asset, data("transfer(address,uint256)", self.actor, fee))
         before = [self.flash_book(asset) for asset, _, _ in quotes]
         payload = data(signature, *args, self.actor, "0x")
-        receipt = run.send("composition-" + label, self.actor, data("executeFlash(address,bytes)", self.core, payload),
+        receipt = run.send(label, self.actor, data("executeFlash(address,bytes)", self.core, payload),
                            case_target=self.core, case_data=payload)
         for (asset, principal, fee), opening in zip(quotes, before):
             _transfer(receipt, asset, self.core, self.actor, principal)
@@ -205,19 +204,35 @@ class CreditComposition:
         require(limit == self.balance(asset, self.core) and limit >= amount, "single-asset flash capacity mismatch")
         fee = int(self.view("quoteFlashLoanAsset(address,uint256)(uint256)", asset, amount))
         require(fee == ceil_bps(amount, changed), "single-asset fee rounds incorrectly")
-        receipt = self.execute_flash("flash-single", ASSET_FLASH, (asset, amount), [(asset, amount, fee)])
+        receipt = self.execute_flash("composition-flash-single", ASSET_FLASH, (asset, amount), [(asset, amount, fee)])
         _, values = _event(receipt, self.core, "AssetFlashLoan(address,address,address,uint256,uint256)",
                            (asset, self.actor, self.actor), ("uint256", "uint256"))
         require(values == (amount, fee), "single-asset flash receipt differs from quote")
         limit = int(self.view("maxFlashLoan(address)(uint256)", asset))
+
+        def rollback():
+            return dict(book=self.flash_book(asset), capacity=int(self.view("maxFlashLoan(address)(uint256)", asset)),
+                        actor=self.balance(asset, self.actor), payer=self.balance(asset, run.alice),
+                        allowance=self.num(asset, ALLOWANCE, self.actor, self.core),
+                        vault=self.view(VAULT, basket, asset), principal=self.view(OUTSTANDING, basket, asset))
+
+        run.send("accounting-flash-zero", self.core, data(ASSET_FLASH, asset, 0, self.actor, "0x"),
+                 error="InvalidAmount()", exact_error=True, rollback_state=rollback)
         self.send("flash-liquidity-cap", ASSET_FLASH, asset, limit + 1, self.actor, "0x",
-                  error=data("InsufficientFlashLiquidity(address,uint256,uint256)", asset, limit + 1, limit))
+                  error=data("InsufficientFlashLiquidity(address,uint256,uint256)", asset, limit + 1, limit),
+                  exact_error=True, rollback_state=rollback)
+        retry_fee = int(self.view("quoteFlashLoanAsset(address,uint256)(uint256)", asset, limit))
+        require(retry_fee == ceil_bps(limit, changed), "maximum-capacity flash fee differs from quote")
+        retry = self.execute_flash("accounting-flash-capacity", ASSET_FLASH, (asset, limit), [(asset, limit, retry_fee)])
+        _, values = _event(retry, self.core, "AssetFlashLoan(address,address,address,uint256,uint256)",
+                           (asset, self.actor, self.actor), ("uint256", "uint256"))
+        require(values == (limit, retry_fee), "flash capacity retry did not settle the full quoted principal")
 
         shares = UNIT + 1
         assets, principals, fees = self.flash_quote(basket, shares)
         require(assets == tuple(a.lower() for a in self.assets) and principals == tuple(b * shares // UNIT for b in bundles)
                 and fees == tuple(ceil_bps(p, 5) for p in principals), "basket flash quote mismatch")
-        receipt = self.execute_flash("flash-basket", FLASH, (basket, shares), list(zip(assets, principals, fees)))
+        receipt = self.execute_flash("composition-flash-basket", FLASH, (basket, shares), list(zip(assets, principals, fees)))
         _, values = _event(receipt, self.core, "BasketFlashLoan(uint256,address,address,uint256,uint256[],uint256[])",
                            (basket, self.actor, self.actor), ("uint256", "uint256[]", "uint256[]"))
         require(values == (shares, principals, fees), "basket flash receipt differs from quote")
@@ -279,6 +294,14 @@ class CreditComposition:
         ]
         liquidity = 2 * UNIT
         params = [(asset, -887220, 887220, liquidity, 3 * UNIT, 3 * UNIT, run.deadline()) for asset in self.assets]
+        def rollback():
+            return dict(custody=books(), supply=self.num(token, SUPPLY), locked=self.num(token, LOCKED, run.alice),
+                        holder=self.balance(token, run.alice), recipient=self.balance(token, run.bob),
+                        liquidity=[self.num(run.state_view, "getLiquidity(bytes32)(uint128)", run.pool_id(key))
+                                   for key in keys])
+
+        run.send("accounting-borrow-zero", self.core, data(BORROW, basket, 0, params, run.bob),
+                 error="InvalidShares()", exact_error=True, rollback_state=rollback)
         self.send("borrow-pool-count", BORROW, basket, shares, params[:1], run.bob,
                   error=data("InvalidPoolCount(uint256,uint256)", 1, len(keys)))
         require(books() == starting and self.num(token, SUPPLY) == supply
