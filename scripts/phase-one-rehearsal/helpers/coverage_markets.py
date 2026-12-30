@@ -2,8 +2,9 @@
 
 from execution_evidence import require
 from phase_two_runtime import (
-    GAUGE_RESERVE, KEY, LP_REWARDS, OWNER, RESERVED, UNIT, abi, command, data, event_words,
+    GAUGE_RESERVE, KEY, LP_REWARDS, OWNER, POSITION_STATE, RESERVED, UNIT, abi, command, data, event_words,
 )
+from position_lifecycle import _owner_positions
 
 OBSERVATION = "(uint40,int24,uint24,uint8,uint256,int256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"
 OBSERVATION_CONFIG = "marketObservationConfig(bytes32)((bool,bool,uint32,uint16,uint16,uint64,uint64,uint40,uint256,uint256))"
@@ -87,10 +88,14 @@ def add_reward_leg(run, pool):
     return position
 
 
+def owner_index(run, wallet):
+    ids = _owner_positions(run, wallet)
+    return len(ids), sorted(ids)
+
+
 def settle_reward_leg(run, pool, position):
     diamond, wallet = run.diamond, run.alice
-    run.send(None, diamond, data("exitLiquidity(uint256,bytes32,uint256,uint256,uint256)",
-                                 position, pool, 1, 1, run.deadline()))
+    count_before, positions_before = owner_index(run, wallet)
     count, assets, claimable = run.scalar(diamond, LP_REWARDS, position, pool)
     statics, weth = map(int, claimable[:2])
     require(int(count) == 2 and [asset.lower() for asset in assets[:2]] == [run.statics.lower(), run.weth.lower()]
@@ -115,7 +120,12 @@ def settle_reward_leg(run, pool, position):
     require(int(run.scalar(run.statics, "balanceOf(address)(uint256)", wallet)) - balance == statics
             and run.scalar(diamond, "isPositionClosable(uint256)(bool)", position) is True,
             "batch LP reward did not pay the exact remaining claim and resolve the position")
-    run.send(None, diamond, data("closePosition(uint256)", position))
+    receipt = run.send("accounting-position-close", diamond, data("closePosition(uint256)", position))
+    count_after, positions_after = owner_index(run, wallet)
+    require(not run.scalar(diamond, POSITION_STATE, position)[0]
+            and count_after == count_before - 1 and set(positions_before) == {*positions_after, position}
+            and list(event_words(receipt, diamond, "PositionClosed(uint256)", [hex(position)], 0)) == [[]],
+            "settling the last reward leg did not allow the PositionNFT to close")
     return statics
 
 

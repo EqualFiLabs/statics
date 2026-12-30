@@ -21,7 +21,7 @@ class RetainedLifecycleTest(unittest.TestCase):
         self.cases = {name: dict(self.case, blockNumber=hex(height))
                       for height, name in enumerate(phase.LIFECYCLE, 0x13)}
         self.cases.update({name: dict(self.case, blockNumber=hex(height))
-                           for height, name in enumerate(phase.ADDITIONAL_LIFECYCLE, 0x100)})
+                           for height, name in enumerate(phase.ADDITIONAL_LIFECYCLE | phase.LATE_OUTCOMES, 0x100)})
         self.cases.update({
             "upgrade-cut": dict(status="0x1", blockNumber="0x10", to="diamond", sender="safe"),
             "pol-zero-activation-fee": dict(status="0x1", blockNumber="0x12", blockHash="0x1234"),
@@ -94,6 +94,13 @@ class RetainedLifecycleTest(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, name):
                 phase.check_lifecycle(rows, self.start)
 
+    def test_late_outcomes_are_required_after_the_retained_branch(self):
+        for name in phase.LATE_OUTCOMES:
+            rows = self.cases.copy()
+            del rows[name]
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                phase.check_lifecycle(rows, self.start)
+
     @contextmanager
     def supplement(self, run, events):
         def record(group, event, status="0x1"):
@@ -135,7 +142,8 @@ class RetainedLifecycleTest(unittest.TestCase):
             transfer(active, 19, "pool", "key")
             record(phase.composed_lifecycle.SETTLE, "settle")
             run.required.update(dict.fromkeys(phase.coverage_markets.MARKET_CASES, self.case))
-            run.required.update({name: self.cases[name] for name in phase.SUPPLEMENTAL_OUTCOMES})
+            run.required.update({name: self.cases[name]
+                                 for name in phase.SUPPLEMENTAL_OUTCOMES.keys() - phase.LATE_OUTCOMES})
 
         with (self.supplement(run, events),
               patch.object(phase.composed_lifecycle, "exercise", side_effect=exercise),

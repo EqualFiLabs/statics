@@ -78,6 +78,14 @@ class SelectorEvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "required post-cut selector reversion missing"):
                 evidence._required_reversions({"selectors": rows}, qualified)
 
+    def test_rehearsal_retains_each_reverting_signature_and_adds_twenty_distinct_writes(self):
+        retained = set(evidence.RETAINED_REVERTED_SIGNATURES)
+        retries = set(evidence.RETRY_REVERTED_SIGNATURES)
+        self.assertEqual((len(retained), len(retries), len(retained | retries)), (62, 20, 82))
+        self.assertEqual(len({evidence.selector(signature) for signature in retained | retries}), 82)
+        self.assertIn("transferFrom(address,address,uint256)", retries)
+        self.assertIn("validateBasketPool(bytes32,uint8,address)", retained)
+
     def test_supplementary_transactions_are_distinguishable(self):
         parent = dict(type="CALL", to=self.target, calls=[self.call(self.read, type="STATICCALL")])
         self.obs.transaction(self.receipt, parent, "morpho", "trace")

@@ -12,25 +12,33 @@ from phase_two_pin import SELECTOR_COUNT
 
 # Signatures with post-cut reverting frames in the previous qualification.
 # This is a minimum set. An incidental error payload is not a required invariant.
-REVERTED_SIGNATURES = (
+RETAINED_REVERTED_SIGNATURES = (
+    "acceptGenesisConsumerRole()",
     "activateProtocolPoolPol(bytes32)",
+    "applyPermissionedPoolTerms(bytes32,(uint16,uint8,(uint16,uint16,uint16,uint16)),uint256,uint256,bytes32,bytes)",
     "authorizeBasketPoolClaim(bytes32,address,address,uint256)",
     "authorizeBasketPoolSettlement(bytes32,int256,uint8)",
+    "batchClaimRewardsAggregated((uint256,address[],uint256[])[],(uint256,bytes32,uint8[],uint256[])[],"
+    "(uint256,bytes32,uint8[],uint256[])[],address)",
     "beginBasketArbitrage(uint256,uint256,address)",
     "borrow(uint256,uint256,address)",
-    "borrowAndProvideLiquidity(uint256,uint256,(address,int24,int24,uint256,uint256,uint256,uint256)[],"
-    "address)",
+    "borrowAndProvideLiquidity(uint256,uint256,(address,int24,int24,uint256,uint256,uint256,uint256)[],address)",
     "borrowToQuote(bytes32,uint256,(uint256,uint256,bytes,bytes32,(address[],(address,address,uint24,"
     "int24,address)[],bytes[])[]))",
+    "checkpointGaugeSchedule(uint16)",
+    "claimAllGenesisRewards(uint256[],address)",
     "claimBasketHolderRewardFor(uint256,address,address)",
     "claimBasketHolderRewards(uint256,uint32)",
     "claimCreatorRevenue(bytes32,address,address,uint256)",
     "claimForMany(uint256,address,address[])",
     "claimGenesisTreasuryRewards(address,address)",
+    "collectNativeFees(uint256,bytes32,uint256,uint256,uint256)",
     "continueBasketLaunch(uint256,(uint24,int24,uint160,uint256,bool)[],uint256[],uint256,uint256)",
     "createBasketMarket((address,address,uint24,int24,uint160,uint256,uint256,bool))",
     "createBasketPrepared((string,string,address[],uint256[],(uint256,uint256)[],(uint256,uint256)[],"
     "uint16,uint16,uint16,uint16,uint16,uint40),(uint24,int24,uint160,uint256,bool)[],uint256[],uint256,bytes32)",
+    "createPermissionedPool((address,address,uint24,int24,uint160,address,address,(uint16,uint8,(uint16,"
+    "uint16,uint16,uint16)),uint256,uint256,bytes32),bytes)",
     "createPool((address,address,uint24,int24,uint160,(uint16,uint16),address,bool,uint256,uint256),bytes)",
     "endBasketArbitrage()",
     "extend(uint256,bytes)",
@@ -38,13 +46,17 @@ REVERTED_SIGNATURES = (
     "int24,address)[],bytes[])[]))",
     "flashLoanAsset(address,uint256,address,bytes)",
     "fundBasketHolderRewards(uint256,address,uint256)",
+    "increaseLiquidity(uint256,bytes32,(uint128,uint256,uint256,uint256))",
     "installBasketHook(address,address)",
     "installCanonicalPoolIntegration(address,address)",
     "installLiquidityManager(address)",
     "installPermissionedPoolIntegration(address,address,address,address)",
+    "linkGenesis(uint256,uint256)",
     "markBasketAssetImpaired(uint256,address)",
     "mint(uint256,uint256,address,bytes)",
     "onGenesisRecovery(uint256,address)",
+    "optInRewardAssets(uint256,address[])",
+    "pause(uint256)",
     "prefundBasketConversion(bytes32,address,uint256)",
     "prepareBasketToken((string,string,address[],uint256[],(uint256,uint256)[],(uint256,uint256)[],"
     "uint16,uint16,uint16,uint16,uint16,uint40),(uint24,int24,uint160,uint256,bool)[],uint256[],uint256,uint256)",
@@ -56,13 +68,49 @@ REVERTED_SIGNATURES = (
     "int24,address)[],bytes[])[]))",
     "setBasketCreditFeeAllocation(uint16,uint16)",
     "setBasketDistributor(uint256,address,bool)",
+    "setBasketFeeAllocation((uint16,uint16,uint16,uint16))",
+    "setDefaultProtocolPoolFeeRate((uint16,uint16))",
+    "setNonSwapStakerShareBps(uint16)",
+    "setPositionRoyalty(address,uint16)",
+    "setProtocolPoolMaintenanceConfig((uint16))",
     "setSingleAssetFlashFeeBps(uint16)",
     "settleBasketArbitrageInput(address,address,uint256)",
     "settleBasketArbitrageOutput(address,address,uint256)",
+    "settleProtocolPoolRevenue(bytes32,address)",
+    "stake(uint256,uint256)",
+    "unpause(uint256)",
     "unwindBasketLiquidity(uint256,address)",
     "unwindBasketMarket(bytes32)",
     "validateBasketPool(bytes32,uint8,address)",
 )
+
+
+RETRY_REVERTED_SIGNATURES = (
+    "acceptPoolCreator(bytes32)",
+    "accrueGenesisRewards()",
+    "cancelBasketLaunch(uint256)",
+    "claimLpRewards(uint256,bytes32,uint8[],uint256[],address)",
+    "claimRewards(uint256,address[],address,uint256[])",
+    "closePosition(uint256)",
+    "createBasketConversionMarket(uint256,address,uint256,uint256)",
+    "decreaseLiquidity(uint256,bytes32,(uint128,uint256,uint256,uint256))",
+    "exitLiquidity(uint256,bytes32,uint256,uint256,uint256)",
+    "finalizeGeneralPoolDecommission(bytes32)",
+    "fundPoolReward(bytes32,uint8,uint256,uint40,uint16)",
+    "quarantineBasket(uint256)",
+    "rebalanceProtocolPolPositions((bytes32,(uint256,uint256,uint256)[],(int24,int24,uint128,uint256,"
+    "uint256)[],uint256,uint256,uint256))",
+    "reconcilePoolRewardSurplus(bytes32,uint8)",
+    "registerGenesis(uint256)",
+    "replacePermissionedPoolController(bytes32,address,address,uint256,uint256,bytes32,bytes)",
+    "setCreatorRevenueRecipient(bytes32,address)",
+    "setGaugeAllocations(uint256,bytes32[],uint256[])",
+    "transferFrom(address,address,uint256)",
+    "unstake(uint256,uint256,address)",
+)
+
+
+REVERTED_SIGNATURES = (*RETAINED_REVERTED_SIGNATURES, *RETRY_REVERTED_SIGNATURES)
 
 
 def jsonl(path):
@@ -313,7 +361,10 @@ def _required_reversions(coverage, qualified):
     required = {selector(signature): signature for signature in REVERTED_SIGNATURES}
     references = {}
     for selected, signature in required.items():
-        require(rows.get(selected, {}).get("signature") == signature, "required reverted selector absent: " + signature)
+        row = rows.get(selected, {})
+        require(row.get("signature") == signature, "required reverted selector absent: " + signature)
+        if signature in RETRY_REVERTED_SIGNATURES:
+            require(row["mutability"] in ("nonpayable", "payable"), "required retry selector is not a write: " + signature)
     for selected, row in rows.items():
         samples = [(source, row["evidence"][source]["reverted"])
                    for source in ("main", "wallet", "wallet-setup", "conversion", "morpho")

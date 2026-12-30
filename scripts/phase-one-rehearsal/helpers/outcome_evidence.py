@@ -13,13 +13,14 @@ from execution_evidence import calls, read_inside, require, validate_rollback
 from outcome_properties import property_map
 from phase_two_pin import CANDIDATE_ROLES, CONVERSION_ZAP_ARGS, CREDIT_SIGNATURES, DEFAULT_CREDIT_FEE_SPLIT
 from phase_two_runtime import BASKET, FIELDS, GENERAL, KEY, LAUNCH, event_words, keccak
+from packed_amounts import unpack_amounts
 from credit_evidence import (
     COMMON, CUSTOM_CREDIT_FEE_SPLIT, FAILURES, SUCCESSES, validate_credit_effects,
     _execution as check_credit_execution, _fee_execution as check_credit_fee, _fixture as check_credit_fixture,
 )
 from selector_evidence import (
     _bound_transaction, _frame_at, _qualified_references, _transaction_files,
-    _verify_abi, _verify_frame, _witness_key, jsonl, selector,
+    _verify_abi, _verify_frame, _witness_key, jsonl, selector, RETRY_REVERTED_SIGNATURES,
 )
 from wallet_evidence import _check_mined
 
@@ -49,6 +50,24 @@ LP_CLAIM = "claimLpRewards(uint256,bytes32,uint8[],uint256[],address)"
 ALLOCATOR_CLAIM = "claimGaugeAllocatorRewards(uint256,bytes32,uint8[],uint256[],address)"
 GENESIS_BATCH = "claimAllGenesisRewards(uint256[],address)"
 VENUE_SWAP = f"swapExactInputSingle(({KEY},bool,uint128,uint128,bytes),uint256)"
+POOL_FUND = "fundPoolReward(bytes32,uint8,uint256,uint40,uint16)"
+UNSTAKE = "unstake(uint256,uint256,address)"
+RECONCILE = "reconcilePoolRewardSurplus(bytes32,uint8)"
+LIQUIDITY_DECREASE = "decreaseLiquidity(uint256,bytes32,(uint128,uint256,uint256,uint256))"
+LIQUIDITY_EXIT = "exitLiquidity(uint256,bytes32,uint256,uint256,uint256)"
+POL_REBALANCE = (
+    "rebalanceProtocolPolPositions((bytes32,(uint256,uint256,uint256)[],"
+    "(int24,int24,uint128,uint256,uint256)[],uint256,uint256,uint256))"
+)
+POOL_FINALIZE = "finalizeGeneralPoolDecommission(bytes32)"
+CANCEL_LAUNCH = "cancelBasketLaunch(uint256)"
+CREATE_CONVERSION = "createBasketConversionMarket(uint256,address,uint256,uint256)"
+ACCEPT_CREATOR = "acceptPoolCreator(bytes32)"
+REPLACE_CONTROLLER = "replacePermissionedPoolController(bytes32,address,address,uint256,uint256,bytes32,bytes)"
+GENESIS_REGISTER = "registerGenesis(uint256)"
+TRANSFER_FROM = "transferFrom(address,address,uint256)"
+PUBLIC_SETTLE = "settlePublicSwapRewards(address,uint256)"
+POL_CLOSE = "closeProtocolPolPosition(uint256,uint256,uint256,uint256)"
 BOUNDARY_CASES = tuple(f"accounting-gauge-{stage}-boundary" for stage in ("before", "at", "after"))
 
 MAIN_CASES = {
@@ -119,6 +138,38 @@ MAIN_CASES = {
     "conversion-buy": ("buy" + CONVERSION_ZAP_ARGS, None),
     "conversion-sell": ("sell" + CONVERSION_ZAP_ARGS, None),
 }
+# Earlier successes also qualify as recovery witnesses without changing the
+# runner's original ordered lifecycle.
+RETAINED_RECOVERY_CASES = {
+    "composed-direct-fund": POOL_FUND,
+    "composed-unstake": UNSTAKE,
+    "composed-slot-reconcile-1": RECONCILE,
+    "composed-lp-decrease": LIQUIDITY_DECREASE,
+    "composed-lp-exit": LIQUIDITY_EXIT,
+    "native-pol-open": "openProtocolPolPosition((bytes32,int24,int24,uint128,uint256,uint256,uint256))",
+    "native-pol-rebalance": POL_REBALANCE,
+    "composed-decommission-finish": POOL_FINALIZE,
+    "composed-decommission-start": "beginGeneralPoolDecommission(bytes32)",
+    "composed-pol-close": POL_CLOSE,
+    "composed-global-fund-currency0": PUBLIC_SETTLE,
+    "composed-pol-settle-currency0": "settleProtocolPoolPol(bytes32,address,uint256)",
+    "composed-pol-settle-currency1": "settleProtocolPoolPol(bytes32,address,uint256)",
+    "basket-exit-only": "decommissionBasket(uint256)",
+    "coverage-forfeit-lp": "forfeitLpReward(uint256,bytes32,uint8)",
+    "coverage-batch-claim": (
+        "batchClaimRewards((uint256,address[],uint256[])[],(uint256,bytes32,uint8[],uint256[])[],"
+        "(uint256,bytes32,uint8[],uint256[])[],address)"
+    ),
+    "coverage-cancel-basket-launch": CANCEL_LAUNCH,
+    "conversion-market": CREATE_CONVERSION,
+    "venue-creator-accept": ACCEPT_CREATOR,
+    "venue-controller-replace": REPLACE_CONTROLLER,
+    "venue-creator-claim-currency0": CREATOR_CLAIM,
+    "venue-creator-claim-currency1": CREATOR_CLAIM,
+    "genesis-register": GENESIS_REGISTER,
+    "genesis-unlink": "unlinkGenesis(uint256,uint256)",
+    "genesis-transfer-position": TRANSFER_FROM,
+}
 MAIN_TARGETS = {
     **dict.fromkeys(("conversion-buy", "conversion-sell"), "conversionZap"),
     **dict.fromkeys(("venue-swap-before", "venue-swap-after"), "permissionedRouter"),
@@ -146,8 +197,47 @@ CREDIT_CASES = {
 }
 
 
+STAKING_SCOPE = "stake totalStake allocation stakingCustody globalReserve wallet diamond pendingGlobal"
+RETRY_ROLLBACK_FIELDS = {
+    **dict.fromkeys(("accounting-funding-share-stale", "accounting-funding-duration-too-long"),
+                    "wallet diamond allowance lpCustody allocatorCustody globalReserve lpStream allocatorStream"),
+    "accounting-lp-late-minimum": "custody claimable lpLeg lpStreams",
+    "accounting-global-late-minimum": "custody claimable rewardBooks stake",
+    "accounting-allocation-cooldown": STAKING_SCOPE + " weight reserve allocatorStream lpStreams",
+    "accounting-unstake-locked": STAKING_SCOPE,
+    "accounting-position-unresolved": "position owner ownerIndex lpLeg lpStreams wallet",
+    "accounting-surplus-unpaid": "gauge stream rewardCustody feeCustody treasury diamond globalReserve lpLeg",
+    **dict.fromkeys(("accounting-decrease-entire", "accounting-exit-minimum"),
+                    "leg gauge streams binding posmOwner posmLiquidity poolLiquidity holdings approvals"),
+    "accounting-pol-replacement-max":
+        "inventory ids position posmOwner posmLiquidity binding poolLiquidity holdings wethSupply treasury approvals",
+    **dict.fromkeys(("accounting-decommission-not-started", "accounting-decommission-active-pol",
+                     "accounting-decommission-finalized"),
+                    "pool polIds polPosition polCustody feeCustody treasury hookRevenue pendingPol diamond globalReserve"),
+    **dict.fromkeys(("lifecycle-basket-cancel-replay", "lifecycle-basket-cancel-continue-denied"),
+                    "status progress supply backing custody treasury positions liquidity registrations pol"),
+    "lifecycle-basket-exit-quarantine-denied": "guardian status supply backing custody holder",
+    "lifecycle-conversion-create-paused": "pause fees registry slot supply backing custody",
+    **dict.fromkeys(("lifecycle-venue-cancelled-creator-denied", "lifecycle-venue-former-recipient-denied",
+                     "lifecycle-venue-stale-controller-denied"), "venue creator economics revenue"),
+    "lifecycle-genesis-accrue-not-ready": "ready integration distributor consumer pending weight books custody receiver",
+    **dict.fromkeys(("lifecycle-genesis-register-unbound", "lifecycle-genesis-register-replay"),
+                    "ready integration protocol owner enrollment pending rewards custody"),
+    "lifecycle-genesis-position-transfer-locked": "positionOwner ownerIndices links locks stake custody entitlement",
+}
+
+
+def _check_retry_scope(name, state):
+    required = set(RETRY_ROLLBACK_FIELDS[name].split())
+    scoped = state["before"].get("caseState")
+    require(isinstance(scoped, dict) and required <= scoped.keys()
+            and all(scoped[key] is not None and scoped[key] not in ({}, []) for key in required),
+            "lifecycle case lacks its scoped observations: " + name)
+
+
 def main_cases():
-    declared, targets = dict(MAIN_CASES), dict(MAIN_TARGETS)
+    declared = MAIN_CASES | {name: (signature, None) for name, signature in RETAINED_RECOVERY_CASES.items()}
+    targets = dict(MAIN_TARGETS)
     exact, wrapped = set(), {}
     for module in ("accounting_outcomes", "lifecycle_outcomes"):
         extra = import_module(module)
@@ -159,6 +249,8 @@ def main_cases():
         targets.update(roles)
         wrapped.update(errors)
         exact.update(name for name, (_, error) in extra.OUTCOMES.items() if error)
+    require(RETRY_ROLLBACK_FIELDS.keys() <= exact and set(RETRY_REVERTED_SIGNATURES)
+            <= {declared[name][0] for name in RETRY_ROLLBACK_FIELDS}, "named lifecycle reversion policy incomplete")
     return declared, targets, exact, wrapped
 
 
@@ -430,6 +522,392 @@ def _check_main_recoveries(rows, labels, samples):
                 and allocator_args[:3] == allocator_legs[0][:3] and allocator_args[-1] == receiver
                 and all(rows[name]["sender"].lower() == rows[late]["sender"].lower()
                         for name in (lp, allocator, global_)), "individual claims do not recover the failed batch")
+    _check_new_recoveries(rows, labels, samples)
+
+
+class RetryEvidence:
+    def __init__(self, rows, labels, samples):
+        self.rows = rows
+        self.labels = labels
+        self.samples = samples
+
+    def args(self, name):
+        return _input_args(self.labels[name][0], self.rows[name]["calldata"])
+
+    def follows(self, *names, same_sender=True):
+        _ordered(self.rows, *names)
+        require(not same_sender or len({self.rows[name]["sender"].lower() for name in names}) == 1,
+                "lifecycle retry changed caller: " + names[0])
+        return tuple(self.args(name) for name in names)
+
+    def timestamp(self, name):
+        return int(self.samples[name]["block"]["timestamp"], 16)
+
+    def logs(self, name, signature, types, *indexed):
+        """Match an event on the qualified target. None binds a topic from the receipt."""
+        emitter = self.rows[name]["to"].lower()
+        topic = "0x" + keccak(signature.encode()).hex()
+        expected = [None if value is None else int(value, 16) if isinstance(value, str) else
+                    int.from_bytes(value, "big") if isinstance(value, bytes) else value for value in indexed]
+        found = []
+        for log in self.samples[name]["receipt"]["logs"]:
+            if log["address"].lower() != emitter or not log["topics"] or log["topics"][0].lower() != topic:
+                continue
+            actual = [int(value, 16) for value in log["topics"][1:]]
+            require(len(actual) == len(expected), "wrong indexed lifecycle event layout: " + name)
+            if all(want is None or got == want for want, got in zip(expected, actual)):
+                encoded = log["data"][2:]
+                _verify_abi(types, encoded)
+                found.append((actual, decode(types, bytes.fromhex(encoded))))
+        return found
+
+    def one(self, name, signature, types, *indexed):
+        logs = self.logs(name, signature, types, *indexed)
+        require(len(logs) == 1, "missing or duplicate lifecycle effect: " + name)
+        return logs[0]
+
+    def paid(self, name, asset, receiver, amount):
+        receipt = self.samples[name]["receipt"]
+        require(amount > 0 and _transfers(receipt, asset, self.rows[name]["to"], receiver) == [amount],
+                "lifecycle payout did not transfer the exact amount: " + name)
+
+    def call(self, name):
+        return _frame_at(self.samples[name]["trace"], self.rows[name]["callPath"])[0]
+
+    def error_args(self, name):
+        signature = self.labels[name][1]
+        return _input_args(signature, self.call(name)["output"])
+
+    def successful_calls(self, name, target, signature):
+        core = self.rows[name]["to"].lower()
+        return [_input_args(signature, call["input"]) for _, call, _ in calls(self.call(name))
+                if call.get("type") == "CALL" and call.get("from", "").lower() == core
+                and call.get("to", "").lower() == target and not call.get("error")
+                and call.get("input", "")[:10] == selector(signature)]
+
+
+def _check_direct_funding(book):
+    stale, initial = "accounting-funding-share-stale", "composed-direct-fund"
+    duration, top_up = "accounting-funding-duration-too-long", "accounting-funding-top-up"
+    denied, funded, too_long, topped = book.follows(stale, initial, duration, top_up)
+    require(denied[:4] == funded[:4] and denied[4] + 1 == funded[4] == too_long[4] == topped[4]
+            and too_long[:3] == topped[:3] and funded[:2] == topped[:2]
+            and book.error_args(stale) == (denied[4], funded[4])
+            and book.error_args(duration) == (too_long[3] - 1, too_long[3]),
+            "reward funding correction uses a different pool, slot or quote")
+    finishes = []
+    for name, args in ((initial, funded), (top_up, topped)):
+        pool, slot, total, _, share = args
+        funder = book.rows[name]["sender"]
+        topics, (paid_slot, received, lp, finish) = book.one(
+            name, "PoolRewardFunded(bytes32,address,address,uint8,uint256,uint256,uint40)",
+            ("uint8", "uint256", "uint256", "uint40"), pool, None, funder)
+        asset = f"0x{topics[1]:040x}"
+        _, (allocator_slot, allocator, allocator_finish) = book.one(
+            name, "PoolAllocatorRewardFunded(bytes32,address,address,uint8,uint256,uint40)",
+            ("uint8", "uint256", "uint40"), pool, asset, funder)
+        require(paid_slot == allocator_slot == slot and received == total
+                and 0 < allocator == total * share // 10_000 and lp == total - allocator > 0
+                and finish == allocator_finish
+                and _transfers(book.samples[name]["receipt"], asset, funder, book.rows[name]["to"]) == [total],
+                "funded rewards do not reconcile to transfer and stream split: " + name)
+        finishes.append(finish)
+    require(finishes[0] == finishes[1] == book.timestamp(initial) + funded[3]
+            and book.timestamp(duration) + too_long[3] == finishes[0] + 1
+            and book.timestamp(top_up) + topped[3] == finishes[0],
+            "reward funding retry changed or missed the live finish")
+    expected_pull = (book.rows[duration]["sender"].lower(), book.rows[duration]["to"].lower(), too_long[2])
+    require(book.successful_calls(duration, asset, TRANSFER_FROM) == [expected_pull],
+            "duration failure did not follow the funding pull")
+
+
+def _check_individual_claim(book, rejected, success, *, lp):
+    denied, claimed = book.follows(rejected, success)
+    mins, old_mins = claimed[3], denied[3]
+    require(denied[:3] == claimed[:3] and (not lp or denied[4] == claimed[4])
+            and len(mins) == len(old_mins) == 2 and old_mins[0] == mins[0]
+            and old_mins[1] > mins[1] > 0, "late claim changed position, recipient or first minimum")
+    position, receiver = claimed[0], claimed[4 if lp else 2]
+    payout = []
+    for i, minimum in enumerate(mins):
+        if lp:
+            entries = book.logs(success, "LpRewardsClaimed(uint256,bytes32,address,uint8,address,uint256,uint256)",
+                                ("uint8", "address", "uint256", "uint256"), position, claimed[1], None)
+            matches = [(f"0x{topics[2]:040x}", words[2], words[3]) for topics, words in entries
+                       if words[:2] == (claimed[2][i], receiver)]
+        else:
+            _, (debit, paid) = book.one(success, "RewardClaimed(uint256,address,address,uint256,uint256)",
+                                        ("uint256", "uint256"), position, receiver, claimed[1][i])
+            matches = [(claimed[1][i], debit, paid)]
+        require(len(matches) == 1, "missing exact corrected reward payout: " + success)
+        asset, debit, paid = matches[0]
+        require(debit == paid == minimum > 0, "corrected claim did not pay the exact minimum: " + success)
+        book.paid(success, asset, receiver, paid)
+        payout.append((asset, paid))
+    failed = book.call(rejected)
+    error = decode(["address", "uint256", "uint256"], bytes.fromhex(failed["output"][10:]))
+    require(error == (*payout[1], old_mins[1]) and old_mins[1] == payout[1][1] + 1,
+            "late claim error does not identify the second actual payout")
+    method = "transfer(address,uint256)"
+    assets = {asset for asset, _ in payout}
+    transfers = [(call["to"].lower(), _input_args(method, call["input"]))
+                 for _, call, _ in calls(failed) if call.get("type") == "CALL"
+                 and call.get("from", "").lower() == book.rows[rejected]["to"].lower()
+                 and call.get("to", "").lower() in assets and not call.get("error")
+                 and call.get("input", "")[:10] == selector(method)
+                 and _input_args(method, call["input"])[0] == receiver]
+    require(transfers == [(asset, (receiver, paid)) for asset, paid in payout],
+            "late claim did not attempt both payouts before reverting: " + rejected)
+
+
+def _check_allocation_and_close(book):
+    reduced, blocked, increased = ("accounting-allocation-reduce", "accounting-allocation-cooldown",
+                                   "accounting-allocation-increase")
+    trim, denied, raised = book.follows(reduced, blocked, increased)
+    require(denied == raised and trim[:2] == raised[:2] and len(raised[2]) == 1
+            and 0 < trim[2][0] < raised[2][0], "cooldown retry did not restore the same allocation")
+    allocation_event = "PositionGaugeAllocationsSet(uint256,uint40,uint256,bytes32[],uint256[])"
+    for name, args in ((reduced, trim), (increased, raised)):
+        topics, (total, pools, amounts) = book.one(
+            name, allocation_event, ("uint256", "bytes32[]", "uint256[]"), args[0], None)
+        require((total, pools, amounts) == (sum(args[2]), args[1], args[2]), "allocation effect drift: " + name)
+        if name == reduced:
+            require(book.timestamp(blocked) + 1 == topics[1] == book.timestamp(increased),
+                    "allocation retry did not cross its cooldown boundary")
+
+    locked, free, final = "accounting-unstake-locked", "accounting-unstake-free", "composed-unstake"
+    denied, accepted, cleared = book.follows(locked, free, final)
+    require(denied[0] == accepted[0] == cleared[0] == raised[0] and denied[2] == accepted[2] == cleared[2]
+            and denied[1] == accepted[1] + 1 and 0 < accepted[1],
+            "unstake retry did not use the free stake boundary for the same position")
+    locked, forfeited, claimed, close = ("accounting-position-unresolved", "coverage-forfeit-lp",
+                                         "coverage-batch-claim", "accounting-position-close")
+    failed, dropped, batch, closed = book.follows(locked, forfeited, claimed, close)
+    require(failed == closed == (dropped[0],) and len(batch[1]) == 1
+            and batch[1][0][:2] == dropped[:2] and batch[1][0][2] == (0,)
+            and batch[3] == book.rows[close]["sender"].lower(), "close retry used a different position or reward leg")
+    _, (slot, paid) = book.one(forfeited, "LpRewardForfeited(uint256,bytes32,address,uint8,uint256)",
+                               ("uint8", "uint256"), dropped[0], dropped[1], None)
+    require(slot == dropped[2] and paid > 0, "forfeiture did not settle the named reward slot")
+    topics, (slot, receiver, debit, paid) = book.one(
+        claimed, "LpRewardsClaimed(uint256,bytes32,address,uint8,address,uint256,uint256)",
+        ("uint8", "address", "uint256", "uint256"), *dropped[:2], None)
+    stake_asset = f"0x{topics[2]:040x}"
+    require(slot == 0 and receiver == batch[3] and (paid,) == batch[1][0][3] and debit == paid,
+            "close preparation did not pay the retained slot")
+    book.paid(claimed, stake_asset, receiver, paid)
+    for name, args in ((free, accepted), (final, cleared)):
+        _, (amount, stake_left) = book.one(name, "Unstaked(uint256,address,uint256,uint256)",
+                                           ("uint256", "uint256"), args[0], args[2])
+        require(amount == args[1] and stake_left == (cleared[1] if name == free else 0),
+                "successful unstake left the wrong stake: " + name)
+        book.paid(name, stake_asset, args[2], amount)
+    book.one(close, "PositionClosed(uint256)", (), closed[0])
+    book.one(close, "Transfer(address,address,uint256)", (), book.rows[close]["sender"], 0, closed[0])
+
+
+def _check_liquidity_and_surplus(book):
+    movement = "(uint128,uint128,address,address,uint256,uint256,uint256,uint256)"
+    for rejected, success, event in (
+        ("accounting-decrease-entire", "composed-lp-decrease", "ManagedLiquidityChanged"),
+        ("accounting-exit-minimum", "composed-lp-exit", "ManagedLiquidityExited"),
+    ):
+        failed, entered = book.follows(rejected, success)
+        require(failed[:2] == entered[:2], "liquidity retry used a different position or pool")
+        _, (effect,) = book.one(success, f"{event}(uint256,bytes32,uint256,{movement})", (movement,),
+                                 *entered[:2], None)
+        before, after, payer, receiver, paid0, received0, paid1, received1 = effect
+        require(paid0 == paid1 == int(payer, 16) == 0 and receiver == book.rows[success]["sender"].lower()
+                and min(received0, received1) > 0, "liquidity receipt lacks both proceeds for retry")
+        if event == "ManagedLiquidityChanged":
+            require(before == failed[2][0] and before - after == entered[2][0] and after > 0,
+                    "liquidity retry did not replace whole withdrawal with a partial decrease")
+        else:
+            core = book.rows[rejected]["to"].lower()
+            require(before > after == 0 and failed[2] == entered[2] + 1 and received0 >= entered[2]
+                    and book.error_args(rejected) == (failed[2], entered[2])
+                    and (entered[1],) in book.successful_calls(rejected, core, "checkpointGaugePool(bytes32)"),
+                    "liquidity exit did not reach the manager minimum after checkpointing")
+
+    unpaid, swept, replay = "accounting-surplus-unpaid", "composed-slot-reconcile-1", "accounting-surplus-replay"
+    failed, accepted, repeated = book.follows(unpaid, swept, replay)
+    require(failed == accepted == repeated, "surplus reconciliation changed pool or reward slot")
+    pool, slot = accepted
+    signature = "PoolRewardSurplusReconciled(bytes32,address,uint8,uint256)"
+    topics, (routed,) = book.one(swept, signature, ("uint256",), pool, None, slot)
+    _, (repeated_amount,) = book.one(replay, signature, ("uint256",), pool, topics[1], slot)
+    require(routed > 0 == repeated_amount, "surplus reconciliation did not route exactly once")
+
+
+def _check_pol_and_public_settlement(book):
+    failed_name, retry = "accounting-pol-replacement-max", "native-pol-rebalance"
+    opened_before = "native-pol-open"
+    (initial,), (failed,), (accepted,) = book.follows(opened_before, failed_name, retry)
+    require(initial[0] == failed[0] and failed[:2] == accepted[:2] and failed[3:] == accepted[3:]
+            and len(accepted[1]) == len(accepted[2]) == len(failed[2]) == 1
+            and failed[2][0][:3] == accepted[2][0][:3] and failed[2][0][4] == accepted[2][0][4], "POL replacement changed the pool or position")
+    pool, ((retired, _, _),), ((lower, upper, liquidity, maximum0, maximum1),), *_ = accepted
+    book.one(retry, "ProtocolPolPositionClosed(bytes32,uint256,uint256,uint256)", ("uint256", "uint256"),
+             pool, retired)
+    opened = "ProtocolPolPositionOpened(bytes32,uint256,address,uint256,int24,int24,uint128,uint256,uint256)"
+    layout = ("uint256", "int24", "int24", "uint128", "uint256", "uint256")
+    old_topics, (old_token, *_) = book.one(opened_before, opened, layout, pool, retired, None)
+    manager = f"0x{old_topics[2]:040x}"
+    topics, (token, lo, hi, added, paid0, paid1) = book.one(retry, opened, layout, pool, None, manager)
+    rejected_cap = failed[2][0][3]
+    core = book.rows[failed_name]["to"].lower()
+    request = (old_token, 0, *accepted[1][0][1:], accepted[-1], core)
+    require(topics[1] != retired and token != old_token and token > 0 and (lo, hi, added) == (lower, upper, liquidity)
+            and 0 < rejected_cap == paid0 - 1 < paid0 <= maximum0 and 0 < paid1 <= maximum1
+            and book.error_args(failed_name) == (rejected_cap, paid0)
+            and book.successful_calls(failed_name, manager,
+               "exitManagedPosition((uint256,uint128,uint256,uint256,uint256,address))") == [(request,)],
+            "POL replacement did not close the old manager leg before failing its funding maximum")
+
+    before, start, active, close, final, replay = (
+        "accounting-decommission-not-started", "composed-decommission-start", "accounting-decommission-active-pol",
+        "composed-pol-close", "composed-decommission-finish", "accounting-decommission-finalized",
+    )
+    pending, started, live, retired, finished, already = book.follows(before, start, active, close, final, replay)
+    require(pending == started == live == finished == already, "decommission changed pools")
+    book.one(start, "GeneralPoolDecommissionStarted(bytes32)", (), started[0])
+    book.one(close, "ProtocolPolPositionClosed(bytes32,uint256,uint256,uint256)", ("uint256", "uint256"),
+             started[0], retired[0])
+    book.one(final, "GeneralPoolDecommissionFinalized(bytes32,address,address,uint256,uint256)",
+             ("uint256", "uint256"), started[0], None, None)
+
+    empty = "accounting-public-settlement-zero"
+    settled = "composed-global-fund-currency0"
+    (asset, zero), (funded_asset, maximum) = book.follows(empty, settled)
+    payments = book.logs(settled, "SwapRewardFunded(address,uint256,uint256)", ("uint256", "uint256"), asset)
+    paid = sum(amount for _, (amount, _) in payments)
+    require(asset == funded_asset and zero == 0 < paid <= maximum
+            and decode(["uint256"], bytes.fromhex(book.call(settled)["output"][2:])) == (paid,)
+            and decode(["uint256"], bytes.fromhex(book.call(empty)["output"][2:])) == (0,)
+            and not book.samples[empty]["receipt"]["logs"], "zero maximum public settlement produced funding")
+    pol = ("composed-pol-settle-currency0", "composed-pol-settle-currency1")
+    currencies = set()
+    for name, (pool, asset, cap) in zip(pol, book.follows(*pol)):
+        _, (settlement,) = book.one(name, "ProtocolPolInventorySettled(bytes32,address,uint256)", ("uint256",), pool, asset)
+        require((pool,) == finished and cap == 0 < settlement, "zero maximum POL settlement failed to settle inventory")
+        currencies.add(asset)
+    require(len(currencies) == 2, "POL settlements do not cover both currencies")
+
+
+def _check_basket_retries(book):
+    cancelled, replay, continued, close, unwind = (
+        "coverage-cancel-basket-launch", "lifecycle-basket-cancel-replay", "lifecycle-basket-cancel-continue-denied",
+        "lifecycle-basket-cancel-pol-close", "lifecycle-basket-cancel-unwind",
+    )
+    cancellation, repeated, later, retired, unwound = book.follows(
+        cancelled, replay, continued, close, unwind, same_sender=False)
+    require(cancellation == repeated == later[:1] == unwound[:1], "cancelled launch retry changed baskets")
+    _same_call(book.rows, cancelled, replay)
+    book.one(cancelled, "BasketLaunchCancelled(uint256)", (), cancellation[0])
+    topics, returned = book.one(close, "ProtocolPolPositionClosed(bytes32,uint256,uint256,uint256)",
+                                ("uint256", "uint256"), None, retired[0])
+    _, proceeds = book.one(unwind, "BasketLiquidityUnwound(uint256,address,bytes32,uint256,uint256)",
+                           ("uint256", "uint256"), unwound[0], unwound[1], topics[0])
+    require(min(returned) > 0 and min(proceeds) > 0, "cancelled basket did not close and unwind seeded POL")
+
+    decommission, quarantine, redemption = "basket-exit-only", "lifecycle-basket-exit-quarantine-denied", "basket-exit-redeem"
+    exited, blocked, redeemed = book.follows(decommission, quarantine, redemption, same_sender=False)
+    require(exited == blocked == redeemed[:1], "exit-only redemption uses a different basket")
+    basket, shares, receiver, limits = redeemed
+    holder = book.rows[redemption]["sender"]
+    _, (burned,) = book.one(redemption, "BasketRedeemed(uint256,address,address,uint256)",
+                             ("uint256",), basket, holder, receiver)
+    require(holder.lower() == receiver and burned == shares > 0, "exit-only redemption lacks a holder or share burn")
+    minimums = unpack_amounts(limits, 2)
+    receipt = book.samples[redemption]["receipt"]
+    core = book.rows[redemption]["to"]
+    paid = [(log["address"].lower(), int(log["data"], 16)) for log in receipt["logs"]
+            if len(log["topics"]) == 3 and log["topics"][0] == "0x" + keccak(b"Transfer(address,address,uint256)").hex()
+            and int(log["topics"][1], 16) == int(core, 16) and int(log["topics"][2], 16) == int(receiver, 16)]
+    require(len({asset for asset, _ in paid}) == 2 and sorted(amount for _, amount in paid) == sorted(minimums)
+            and min(minimums) > 0, "exit-only redemption did not pay both quoted assets")
+
+    paused, created = "lifecycle-conversion-create-paused", "conversion-market"
+    _same_call(book.rows, paused, created)
+    basket, quote, fee, _ = book.args(created)
+    book.one(created, "BasketConversionMarketCreated(bytes32,uint256,address)", (), None, basket, quote)
+    require(int(book.call(paused)["value"], 16) == int(book.call(created)["value"], 16) == fee > 0,
+            "conversion retry requires the same positive creation fee")
+
+
+def _check_venue_handover(book):
+    cancel = "venue-creator-cancel"
+    failed, accepted, former, recipient, stale, replaced = (
+        "lifecycle-venue-cancelled-creator-denied", "venue-creator-accept", "lifecycle-venue-former-recipient-denied",
+        "lifecycle-venue-successor-recipient", "lifecycle-venue-stale-controller-denied", "venue-controller-replace",
+    )
+    pay0, pay1 = "venue-creator-claim-currency0", "venue-creator-claim-currency1"
+    cleared, denied, succeeded, old, new, bad, correct, first, last = book.follows(
+        cancel, failed, accepted, former, recipient, stale, replaced, pay0, pay1, same_sender=False)
+    pool = succeeded[0]
+    previous = book.rows[former]["sender"]
+    successor = book.rows[accepted]["sender"]
+    require(all(args[0] == pool for args in (denied, old, new, bad, correct, first, last))
+            and successor.lower() == book.rows[recipient]["sender"].lower() != previous.lower()
+            and successor.lower() != book.rows[failed]["sender"].lower() and old == new,
+            "creator succession used a different pool, creator or recipient")
+    require(cleared == (pool, "0x" + "00" * 20), "creator cancellation used a different pool or nominee")
+    book.one(cancel, "PoolCreatorProposalCancelled(bytes32,address,address)", (), pool, previous, book.rows[failed]["sender"])
+    book.one(accepted, "PoolCreatorTransferred(bytes32,address,address)", (), pool, previous, successor)
+    book.one(recipient, "CreatorRevenueRecipientSet(bytes32,address,address)", (), pool, successor, new[1])
+    require(bad[:3] == correct[:3] and bad[3] + 1 == correct[3] and bad[4:6] == correct[4:6]
+            and bad[6] != correct[6] and first[1] != last[1], "replacement did not correct the same controller nonce")
+    _, (nonce, agreement) = book.one(replaced, "PermissionedPoolControllerReplaced(bytes32,address,address,uint256,bytes32)",
+                                      ("uint256", "bytes32"), *correct[:3])
+    require(nonce == correct[3] and agreement == correct[5], "replacement advanced the wrong nonce or terms")
+    for name, args in ((pay0, first), (pay1, last)):
+        _, asset, receiver, maximum = args
+        _, (paid_to, debit, amount) = book.one(
+            name, "CreatorRevenueClaimed(bytes32,address,address,address,uint256,uint256)",
+            ("address", "uint256", "uint256"), pool, successor, asset)
+        require(receiver == paid_to == new[1] and maximum == debit == amount, "venue creator payout recipient or amount drift")
+        book.paid(name, asset, receiver, amount)
+
+
+def _check_genesis_retries(book):
+    not_ready, ready, empty = "lifecycle-genesis-accrue-not-ready", "lifecycle-genesis-accrue-ready", "lifecycle-genesis-accrue-empty"
+    _same_call(book.rows, not_ready, ready)
+    _same_call(book.rows, ready, empty)
+    funded, exhausted = (decode(["uint256", "uint256"], bytes.fromhex(book.call(name)["output"][2:]))
+                         for name in (ready, empty))
+    event = "GenesisRevenueAccrued(address,uint256,uint256,uint256,uint256)"
+    types = ("uint256",) * 4
+    accrued = book.logs(ready, event, types, None)
+    require(sum(funded) > 0 and exhausted == (0, 0) and accrued
+            and not book.logs(empty, event, types, None), "Genesis retry did not accrue once and exhaust the funding")
+    require(all(total == owner + treasury for _, (total, owner, treasury, _) in accrued)
+            and sorted(total for _, (total, _, _, _) in accrued) == sorted(amount for amount in funded if amount > 0),
+            "Genesis reward split does not match accrued amounts")
+
+    missing, registered, replay = "lifecycle-genesis-register-unbound", "genesis-register", "lifecycle-genesis-register-replay"
+    failed, success, repeated = book.follows(missing, registered, replay)
+    require(failed == success == repeated, "Genesis registration retry used a different ID")
+    _, (weight, total) = book.one(registered, "GenesisRegistered(uint256,uint256,uint256)", ("uint256", "uint256"), *success)
+    require(total >= weight > 0, "Genesis registration did not activate positive weight")
+
+    locked, unlink, transferred = "lifecycle-genesis-position-transfer-locked", "genesis-unlink", "genesis-transfer-position"
+    failed, links, recovered = book.follows(locked, unlink, transferred)
+    _same_call(book.rows, locked, transferred)
+    require(failed[2:] == recovered[2:] == links[:1] and links[1:] == success, "PositionNFT retry unlinked a different NFT")
+    book.one(transferred, "Transfer(address,address,uint256)", (), *recovered)
+
+
+def _check_new_recoveries(rows, labels, samples):
+    book = RetryEvidence(rows, labels, samples)
+    _check_direct_funding(book)
+    _check_individual_claim(book, "accounting-global-late-minimum", "composed-global-claim", lp=False)
+    _check_individual_claim(book, "accounting-lp-late-minimum", "composed-lp-claim", lp=True)
+    _check_allocation_and_close(book)
+    _check_liquidity_and_surplus(book)
+    _check_pol_and_public_settlement(book)
+    _check_basket_retries(book)
+    _check_venue_handover(book)
+    _check_genesis_retries(book)
 
 
 def _check_wallet_recoveries(wallet):
@@ -513,6 +991,8 @@ def validate_outcomes(outcomes, checked, original, coverage, witnesses):
                     "named outcome rollback requirements weakened: " + name)
             if name == "accounting-batch-late-allocator-minimum":
                 _check_late_batch_progress(row, frame, item["state"], selectors)
+            if name in RETRY_ROLLBACK_FIELDS:
+                _check_retry_scope(name, item["state"])
             validate_rollback(row, receipt, trace, frame, item["state"])
             if name in wrapped:
                 _check_wrapped(frame, signature, wrapped[name], targets[name])

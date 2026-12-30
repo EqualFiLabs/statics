@@ -149,6 +149,45 @@ class OutcomeEvidenceTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "outcome retry|outcome recovery order"):
                 evidence._same_call({"failed": failed, "after": after | change}, "failed", "after")
 
+    def test_lifecycle_retry_requires_all_scoped_rollback_observations(self):
+        case = "accounting-pol-replacement-max"
+        fields = evidence.RETRY_ROLLBACK_FIELDS[case].split()
+        scoped = dict.fromkeys(fields, [1])
+        state = {"before": {"caseState": scoped}}
+        evidence._check_retry_scope(case, state)
+        del scoped["posmOwner"]
+        with self.assertRaisesRegex(ValueError, "lacks its scoped observations"):
+            evidence._check_retry_scope(case, state)
+
+    def test_late_global_claim_validates_first_transfer_and_both_corrected_payments(self):
+        bad, good = "failed", "corrected"
+        next_asset = "0x" + f"{4:040x}"
+        assets, amounts = (self.asset, next_asset), (10, 20)
+        denied = payload(evidence.GLOBAL_CLAIM, 8, assets, self.actor, (10, 21))
+        paid = payload(evidence.GLOBAL_CLAIM, 8, assets, self.actor, amounts)
+        signature = "MinimumOutputNotMet(address,uint256,uint256)"
+        rows = {name: dict(blockNumber=hex(index), to=self.diamond, sender=self.actor, calldata=calldata, callPath=[])
+                for index, (name, calldata) in enumerate(((bad, denied), (good, paid)), 10)}
+        declarations = {bad: (evidence.GLOBAL_CLAIM, signature), good: (evidence.GLOBAL_CLAIM, None)}
+        trace = dict(type="CALL", error="reverted", output=payload(signature, next_asset, 20, 21),
+                     calls=[dict(type="CALL", to=asset, input=payload("transfer(address,uint256)", self.actor, amount),
+                                 **{"from": self.diamond}) for asset, amount in zip(assets, amounts)])
+        logs = []
+        for asset, amount in zip(assets, amounts):
+            logs.append(event(self.diamond, "RewardClaimed(uint256,address,address,uint256,uint256)",
+                              [hex(8), self.actor, asset], [amount, amount]))
+            logs.append(event(asset, "Transfer(address,address,uint256)", [self.diamond, self.actor], [amount]))
+        samples = {bad: dict(trace=trace), good: dict(receipt=dict(logs=logs))}
+        book = evidence.RetryEvidence(rows, declarations, samples)
+        evidence._check_individual_claim(book, bad, good, lp=False)
+        first = trace["calls"].pop(0)
+        with self.assertRaisesRegex(ValueError, "attempt both payouts"):
+            evidence._check_individual_claim(book, bad, good, lp=False)
+        trace["calls"].insert(0, first)
+        logs.pop()
+        with self.assertRaisesRegex(ValueError, "exact amount"):
+            evidence._check_individual_claim(book, bad, good, lp=False)
+
     def test_formal_map_requires_existing_source_identifier_and_declared_cases(self):
         main, _, _, _ = evidence.main_cases()
         mapped = properties.property_map(main, evidence.WALLET_CASES, evidence.CREDIT_CASES)
