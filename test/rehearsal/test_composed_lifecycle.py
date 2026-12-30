@@ -182,6 +182,23 @@ class ComposedLifecycleTest(unittest.TestCase):
         self.assertEqual(send.call_args_list[2].args[0], "composed-gauge-fund")
         self.run.govern.assert_not_called()
 
+    def test_second_reward_funding_round_compares_to_the_first_rounds_settled_balance(self):
+        self.cycle.unfunded_baseline = [100, 200]
+        self.run.scalar = Mock(side_effect=[60, 0, 70, 0, 12, 0, 18, 0])
+        with (patch.object(self.cycle, "amount", side_effect=[150, 0, 260, 0, 12, 0, 18, 0]),
+              patch.object(self.cycle, "send") as send):
+            self.cycle.fund_global_rewards(record=False)
+            self.assertEqual(self.cycle.unfunded_baseline, [0, 0])
+            # A smaller second trading round creates fresh liabilities below the initial live baseline.
+            self.cycle.fund_global_rewards()
+            self.assertEqual(self.cycle.unfunded_baseline, [0, 0])
+        self.assertEqual(send.call_args_list, [
+            call(label, "settlePublicSwapRewards(address,uint256)", token, composed.MAX, sender=self.run.liquidator)
+            for label, token in ((None, self.cycle.assets[0]), (None, self.cycle.assets[1]),
+                                 ("composed-global-fund-currency0", self.cycle.assets[0]),
+                                 ("composed-global-fund-currency1", self.cycle.assets[1]))
+        ])
+
     def test_bob_collects_fees_and_restores_liquidity_via_the_same_posm(self):
         bob = self.run.bob
         self.run.deadline = Mock(return_value=250)

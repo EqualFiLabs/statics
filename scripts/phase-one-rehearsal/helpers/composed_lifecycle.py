@@ -305,6 +305,7 @@ class ComposedLifecycle:
     def fund_global_rewards(self, *, record=True):
         run = self.run
         pending_staker_rewards = "pendingStakerRewards(address)(uint256)"
+        remaining = []
         for index, token in enumerate(self.assets):
             unfunded = self.amount(UNFUNDED, token)
             require(unfunded > self.unfunded_baseline[index], "composed swap did not create a global funding liability")
@@ -312,9 +313,13 @@ class ComposedLifecycle:
                     "composed General V2 hook has no pending staker fees")
             self.send(f"composed-global-fund-currency{index}" if record else None, "settlePublicSwapRewards(address,uint256)",
                       token, MAX, sender=run.liquidator)
-            require(self.amount(UNFUNDED, token) <= self.unfunded_baseline[index], "composed swap rewards remain unfunded")
+            remaining.append(self.amount(UNFUNDED, token))
+            require(remaining[-1] <= self.unfunded_baseline[index], "composed swap rewards remain unfunded")
             require(int(run.scalar(self.hook, pending_staker_rewards, token)) == 0,
                     "composed General V2 hook staker fees remain unsettled")
+        # Funding can also clear liabilities inherited at the original fork block.
+        # Later trades must add to the settled balance, which begins a new round.
+        self.unfunded_baseline = remaining
 
     def unwind_position(self):
         run = self.run
