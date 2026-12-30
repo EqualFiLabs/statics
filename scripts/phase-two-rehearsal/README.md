@@ -244,8 +244,9 @@ paths are relative to the rehearsal run.
 
 `selector-witnesses.json` freezes a selected qualification observation per
 selector and one reverting frame for each selector reported as reverted.
-The release requires all 62 previously observed reverting signatures and 20
-additional write signatures across reward funding and claims, staking and
+The release requires 85 reverting signatures, including 84 writes. It
+retains the prior 62 signatures and requires 23 additional writes across
+flash loans, reward funding and claims, staking and
 allocation, managed liquidity and POL, basket lifecycle, creator and controller
 handover, Genesis, and PositionNFT transfers. The gate matches canonical
 signatures and their installed facets. The four installer cases and the new
@@ -281,8 +282,24 @@ aggregated claim checks receipt and trace ordering across the successful
 global and LP claim frames and the failing allocator frame. The retained
 individual claims reuse the failed batch's position, reward sources and
 recipient. Successful aggregated claims reconcile the component events to one
-transfer per currency. The flash retry binds the rejected limit, full principal
-and actual repayment including the fee. The wallet batch checks a failed late
+transfer per currency. The single-asset flash retry binds the rejected limit,
+full principal and repayment including the fee. The multi-asset flash trace
+checks the successful callback and earlier repayments before the final token
+rejects repayment. The create-and-stake trace checks position creation and fee
+forwarding before reward selection rejects the restricted asset. The native
+managed LP trace checks the completed exit before the replacement funding
+fails. Each retry preserves the caller, calldata and transaction value, and its
+receipt verifies the repayment, position creation and stake, or LP replacement.
+
+Partial POL settlements for ETH and STATICS are followed by more swaps, a full
+settlement of the remaining and newly accrued fees, and a zero replay. The
+portable evidence reconciles the opening and intervening swap fees to the
+settlement receipts and claim burns. The separate STATICS LP forfeit binds a
+positive forfeiture to the prior exit and WETH claim, the PositionNFT close,
+and checkpoints immediately before and at the next gauge-period boundary.
+The fork also checks the reservation movement and deferred budget at maturity.
+
+The wallet batch checks a failed late
 transfer followed by a successful payment to the same recipient. Quote-credit
 rechecks the funded endpoints, sampled fee splits, third-party payer and the
 surviving routes in the impaired branch.

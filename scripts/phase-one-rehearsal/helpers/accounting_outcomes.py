@@ -22,6 +22,9 @@ GAUGE_CHECKPOINT = "checkpointGaugeSchedule(uint16)"
 HANDOFF = "acceptGenesisConsumerRole()"
 LINK = "linkGenesis(uint256,uint256)"
 GENESIS_BATCH = "claimAllGenesisRewards(uint256[],address)"
+BASKET_FLASH = "flashLoan(uint256,uint256,address,bytes)"
+CREATE_STAKE = "createAndStake(uint256,address,address[])"
+REBALANCE_LP = "rebalanceLiquidity(uint256,bytes32,(int24,int24,uint128,uint256,uint256,uint256,uint256,uint256))"
 ASSET_FLASH = "flashLoanAsset(address,uint256,address,bytes)"
 BORROW = "borrowAndProvideLiquidity(uint256,uint256,(address,int24,int24,uint256,uint256,uint256,uint256)[],address)"
 FUND_REWARD = "fundPoolReward(bytes32,uint8,uint256,uint40,uint16)"
@@ -60,6 +63,10 @@ OUTCOMES = {
     "accounting-genesis-paid-replay": (GENESIS_BATCH, "NoRewards()"),
     "accounting-flash-zero": (ASSET_FLASH, "InvalidAmount()"),
     "accounting-flash-capacity": (ASSET_FLASH, None),
+    "accounting-flash-late-repayment": (BASKET_FLASH, "ERC20InsufficientBalance(address,uint256,uint256)"),
+    "accounting-create-stake-restricted": (CREATE_STAKE, "RewardAssetRestricted(address)"),
+    "accounting-create-stake-retry": (CREATE_STAKE, None),
+    "native-lp-rebalance-underfunded": (REBALANCE_LP, "InsufficientAllowance()"),
     "accounting-borrow-zero": (BORROW, "InvalidShares()"),
     "accounting-funding-share-stale": (FUND_REWARD, "AllocatorShareChanged(uint16,uint16)"),
     "accounting-funding-duration-too-long": (FUND_REWARD, "MinimumRemainingDurationNotMet(uint40,uint40)"),

@@ -6,16 +6,24 @@ from importlib import import_module
 from pathlib import Path
 import re
 
-from eth_abi import decode
+from eth_abi import decode, encode
 from eth_abi.grammar import parse
 
+from accounting_outcomes import BASKET_FLASH, CREATE_STAKE, REBALANCE_LP
+from configuration_lifecycle import check_create_stake_progress
+from coverage_markets import FORFEIT, FORFEITED, GAUGE_CHECKPOINT
+from credit_composition_lifecycle import check_flash_repayment_progress
+from lifecycle_outcomes import PUBLIC_SWAP
+from native_lifecycle import (
+    CLAIM_TRANSFER, HOOK_POL_SETTLED, MOVEMENT, POL_SETTLED, REBALANCE, SETTLE_POL, check_rebalance_rejection,
+)
 from execution_evidence import calls, read_inside, require, validate_rollback
 from outcome_properties import property_map
 from phase_two_pin import CANDIDATE_ROLES, CONVERSION_ZAP_ARGS, CREDIT_SIGNATURES, DEFAULT_CREDIT_FEE_SPLIT
-from phase_two_runtime import BASKET, FIELDS, GENERAL, KEY, LAUNCH, event_words, keccak
+from phase_two_runtime import BASKET, FIELDS, GENERAL, KEY, LAUNCH, ZERO, event_words, keccak, swap_leg_fees
 from packed_amounts import unpack_amounts
 from credit_evidence import (
-    COMMON, CUSTOM_CREDIT_FEE_SPLIT, FAILURES, SUCCESSES, validate_credit_effects,
+    COMMON, CUSTOM_CREDIT_FEE_SPLIT, FAILURES, REAL_POOL_MANAGER, SUCCESSES, validate_credit_effects,
     _execution as check_credit_execution, _fee_execution as check_credit_fee, _fixture as check_credit_fixture,
 )
 from selector_evidence import (
@@ -68,6 +76,15 @@ GENESIS_REGISTER = "registerGenesis(uint256)"
 TRANSFER_FROM = "transferFrom(address,address,uint256)"
 PUBLIC_SETTLE = "settlePublicSwapRewards(address,uint256)"
 POL_CLOSE = "closeProtocolPolPosition(uint256,uint256,uint256,uint256)"
+NATIVE_OPENING_SWAPS = ("native-swap-in-eth", "native-swap-in-statics",
+                        "native-swap-out-statics", "native-swap-out-eth")
+NATIVE_BETWEEN_SWAPS = ("native-pol-between-eth", "native-pol-between-statics")
+NATIVE_POL_STAGES = tuple(
+    tuple(f"native-pol-{stage}-{asset}" for asset in ("eth", "statics"))
+    for stage in ("partial", "settle", "replay")
+)
+STATICS_FORFEIT_CASES = tuple(f"coverage-statics-forfeit-{stage}" for stage in
+                             ("exit", "weth-claim", "lp", "close", "before-maturity", "maturity"))
 BOUNDARY_CASES = tuple(f"accounting-gauge-{stage}-boundary" for stage in ("before", "at", "after"))
 
 MAIN_CASES = {
@@ -148,6 +165,13 @@ RETAINED_RECOVERY_CASES = {
     "composed-lp-exit": LIQUIDITY_EXIT,
     "native-pol-open": "openProtocolPolPosition((bytes32,int24,int24,uint128,uint256,uint256,uint256))",
     "native-pol-rebalance": POL_REBALANCE,
+    "native-lp-rebalance": REBALANCE_LP,
+    "composition-flash-basket": BASKET_FLASH,
+    **dict.fromkeys((*NATIVE_OPENING_SWAPS, *NATIVE_BETWEEN_SWAPS), PUBLIC_SWAP),
+    **dict.fromkeys((name for stage in NATIVE_POL_STAGES for name in stage), SETTLE_POL),
+    **dict(zip(STATICS_FORFEIT_CASES,
+               (LIQUIDITY_EXIT, LP_CLAIM, FORFEIT, "closePosition(uint256)", GAUGE_CHECKPOINT, GAUGE_CHECKPOINT),
+               strict=True)),
     "composed-decommission-finish": POOL_FINALIZE,
     "composed-decommission-start": "beginGeneralPoolDecommission(bytes32)",
     "composed-pol-close": POL_CLOSE,
@@ -171,6 +195,7 @@ RETAINED_RECOVERY_CASES = {
     "genesis-transfer-position": TRANSFER_FROM,
 }
 MAIN_TARGETS = {
+    **dict.fromkeys((*NATIVE_OPENING_SWAPS, *NATIVE_BETWEEN_SWAPS), "router"),
     **dict.fromkeys(("conversion-buy", "conversion-sell"), "conversionZap"),
     **dict.fromkeys(("venue-swap-before", "venue-swap-after"), "permissionedRouter"),
 }
@@ -199,6 +224,11 @@ CREDIT_CASES = {
 
 STAKING_SCOPE = "stake totalStake allocation stakingCustody globalReserve wallet diamond pendingGlobal"
 RETRY_ROLLBACK_FIELDS = {
+    "accounting-flash-late-repayment": "basket assetOrder assets",
+    "accounting-create-stake-restricted": "position ownerIndex principal allowance rewardPolicy fee",
+    "native-lp-rebalance-underfunded":
+        "leg binding posmOwner posmLiquidity nextPosm nextBinding position positionOwner pool weight gauge "
+        "boundaries streams rewardCustody holdings wallet approvals",
     **dict.fromkeys(("accounting-funding-share-stale", "accounting-funding-duration-too-long"),
                     "wallet diamond allowance lpCustody allocatorCustody globalReserve lpStream allocatorStream"),
     "accounting-lp-late-minimum": "custody claimable lpLeg lpStreams",
@@ -231,7 +261,9 @@ def _check_retry_scope(name, state):
     required = set(RETRY_ROLLBACK_FIELDS[name].split())
     scoped = state["before"].get("caseState")
     require(isinstance(scoped, dict) and required <= scoped.keys()
-            and all(scoped[key] is not None and scoped[key] not in ({}, []) for key in required),
+            and all(scoped[key] is not None and scoped[key] not in ({}, [])
+                    for key in required - ({"ownerIndex"} if name == "accounting-create-stake-restricted" else set()))
+            and (name != "accounting-create-stake-restricted" or isinstance(scoped["ownerIndex"], list)),
             "lifecycle case lacks its scoped observations: " + name)
 
 
@@ -584,6 +616,159 @@ class RetryEvidence:
                 if call.get("type") == "CALL" and call.get("from", "").lower() == core
                 and call.get("to", "").lower() == target and not call.get("error")
                 and call.get("input", "")[:10] == selector(signature)]
+
+
+def _matched_retry(book, rejected, retried):
+    _same_call(book.rows, rejected, retried)
+    rejected_call, retried_call = (book.call(name) for name in (rejected, retried))
+    calls_match = int(rejected_call.get("value", "0x0"), 16) == int(retried_call.get("value", "0x0"), 16)
+    before, after = (book.samples[name]["transaction"] for name in (rejected, retried))
+    require(calls_match and all(before[key].lower() == after[key].lower() for key in ("from", "to", "input"))
+            and int(before["value"], 16) == int(after["value"], 16),
+            "outcome retry changed value or outer transaction call: " + rejected)
+    return rejected_call
+
+
+def _check_basket_flash_retry(book, state):
+    rejected, retried = "accounting-flash-late-repayment", "composition-flash-basket"
+    frame = _matched_retry(book, rejected, retried)
+    basket, shares, actor, callback = book.args(rejected)
+    core = book.rows[rejected]["to"].lower()
+    ordered = state["assetOrder"]
+    assets = state["assets"]
+    require(basket == state["basket"] and shares > 0 and callback == b""
+            and actor == frame["from"].lower() and len(ordered) == len(assets) >= 2
+            and set(ordered) == set(assets) and all(entry["allowance"] == 0 for entry in assets.values()),
+            "basket flash does not bind the recorded borrower and ordered assets")
+    quotes = [(asset, assets[asset]["principal"], assets[asset]["fee"]) for asset in ordered]
+    require(all(min(principal, fee) > 0 for _, principal, fee in quotes)
+            and [assets[asset]["borrower"] for asset in ordered] == [fee for _, _, fee in quotes[:-1]] + [0],
+            "basket flash opening repayment funding drift")
+    _, last_principal, last_fee = quotes[-1]
+    require(book.error_args(rejected) == (actor, last_principal, last_principal + last_fee),
+            "basket flash rejected a different repayment amount")
+    check_flash_repayment_progress(frame, core, actor, basket, quotes, frame["output"])
+    _, result = book.one(retried, "BasketFlashLoan(uint256,address,address,uint256,uint256[],uint256[])",
+                         ["uint256", "uint256[]", "uint256[]"], basket, actor, actor)
+    receipt = book.samples[retried]["receipt"]
+    require(result == (shares, tuple(principal for _, principal, _ in quotes), tuple(fee for _, _, fee in quotes)),
+            "basket flash retry changed its principal or fees")
+    for asset, principal, fee in quotes:
+        _, (gross, stakers, treasury, _) = book.one(retried,
+            "GlobalFeeAccrued(address,uint256,uint256,uint256,uint256)", ["uint256"] * 4, asset)
+        require(gross == stakers + treasury == fee
+                and _transfers(receipt, asset, core, actor) == [principal]
+                and _transfers(receipt, asset, actor, core) == [principal + fee],
+                "basket flash retry did not repay each constituent with its fee")
+
+
+def _check_create_stake_retry(book, state, statics):
+    rejected, retried = "accounting-create-stake-restricted", "accounting-create-stake-retry"
+    frame = _matched_retry(book, rejected, retried)
+    amount, receiver, assets = book.args(rejected)
+    core, sender = book.rows[rejected]["to"].lower(), frame["from"].lower()
+    fee, treasury = state["fee"]["amount"], state["fee"]["treasury"].lower()
+    position = state["position"]["id"]
+    reward_policy = {asset.lower(): policy for asset, policy in state["rewardPolicy"].items()}
+    require(amount > 0 and sender == receiver and len(assets) == 2 and assets[0] == statics
+            and book.error_args(rejected) == (assets[-1],)
+            and state["allowance"] == amount and state["position"]["next"] == position
+            and state["position"]["state"][0] is False and position not in state["ownerIndex"]
+            and [reward_policy[asset]["restricted"] for asset in assets] == [False, True]
+            and int(frame["value"], 16) == fee > 0 and treasury != receiver,
+            "create-and-stake rejection lost the late restriction, fresh position, or fee")
+    check_create_stake_progress(frame, core, receiver, treasury, fee, position)
+    book.one(retried, "PositionCreated(uint256,address)", [], position, receiver)
+    for signature, indexed, expected in (
+        ("PositionCreationFeePaid(uint256,address,uint256)", (position, treasury), (fee,)),
+        ("StakingPositionCreated(uint256,address,uint256)", (position, receiver), (amount,)),
+        ("Staked(uint256,address,uint256,uint256)", (position, receiver), (amount, amount)),
+    ):
+        _, words = book.one(retried, signature, ["uint256"] * len(expected), *indexed)
+        require(words == expected, "create-and-stake retry receipt amount drift: " + signature)
+    require(_transfers(book.samples[retried]["receipt"], statics, sender, core) == [amount],
+            "create-and-stake retry did not transfer the exact stake")
+
+
+def _check_native_rebalance_retry(book, state, statics, manager):
+    rejected, retried = "native-lp-rebalance-underfunded", "native-lp-rebalance"
+    frame = _matched_retry(book, rejected, retried)
+    position, pool, params = book.args(rejected)
+    old_token = int(state["leg"][1])
+    require(old_token > 0 and state["leg"][0].lower() == manager and params[3] > 0 and params[4] > 1
+            and int(frame["value"], 16) == params[3] and list(map(int, state["approvals"]["payer"])) == [params[4] - 1],
+            "native rebalance rejection was not one wei short on its replacement cap")
+    sender = frame["from"].lower()
+    check_rebalance_rejection(frame, diamond=frame["to"], manager=manager, statics=statics,
+                              sender=sender, token_id=old_token, params=params)
+    _, (new_token, actual_manager, lower, upper, movement, _) = book.one(retried, REBALANCE,
+        ["uint256", "address", "int24", "int24", MOVEMENT, "(uint256,uint256,uint256,uint256,uint256,uint256)"],
+        position, pool, old_token)
+    require(new_token == int(state["nextPosm"]) != old_token and actual_manager == manager
+            and (lower, upper) == params[:2] and movement[:4] == (int(state["leg"][4]), params[2], sender, sender)
+            and (movement[4], movement[6]) == params[3:5],
+            "native rebalance retry did not replace the old POSM and settle the requested caps")
+
+
+def _check_native_pol_sequence(book, statics, hook, core):
+    partial, full, replay = NATIVE_POL_STAGES
+    swaps = (*NATIVE_OPENING_SWAPS, *NATIVE_BETWEEN_SWAPS)
+    book.follows(*NATIVE_OPENING_SWAPS, *partial, *NATIVE_BETWEEN_SWAPS, *full, *replay)
+    keys = [book.args(name)[0] for name in swaps]
+    key = keys[0]
+    require(all(observed == key for observed in keys) and key[0:2] == (ZERO, statics) and key[4] == hook,
+            "native POL swaps did not trade the same hooked ETH/STATICS pool")
+    pool = keccak(encode(_signature_types("pool" + KEY), key))
+    pool_word = "0x" + pool.hex()
+    opening, intervening = ([book.samples[name]["receipt"] for name in names]
+                            for names in (NATIVE_OPENING_SWAPS, NATIVE_BETWEEN_SWAPS))
+    for i, asset in enumerate((ZERO, statics)):
+        accrued = [sum(words[2] for words in swap_leg_fees(receipts, hook, pool_word, asset))
+                   for receipts in (opening, intervening)]
+        cap = accrued[0] // 2
+        require(0 < cap < accrued[0] and accrued[1] > 0, "native POL is missing positive opening or added accrual")
+        for name, limit, expected in ((partial[i], cap, cap), (full[i], 0, sum(accrued) - cap), (replay[i], 0, 0)):
+            require(book.args(name) == (pool, asset, limit), "native POL settlement changed pool, currency or limit")
+            _, words = book.one(name, POL_SETTLED, ["uint256"], pool, asset)
+            receipt = book.samples[name]["receipt"]
+            credited = list(event_words(receipt, hook, HOOK_POL_SETTLED, [pool_word, asset, core], 1))
+            burned = list(event_words(receipt, REAL_POOL_MANAGER, CLAIM_TRANSFER, [hook, ZERO, asset], 2))
+            require(words == (expected,) and credited == ([[expected]] if expected else [])
+                    and burned == ([[int(hook, 16), expected]] if expected else []),
+                    "native POL did not redeem the exact partial, remaining or replay amount")
+            if asset != ZERO:
+                require(_transfers(receipt, asset, REAL_POOL_MANAGER, core) == ([expected] if expected else []),
+                        "native POL settlement did not transfer the credited ERC-20")
+
+
+def _check_statics_forfeit_sequence(book, statics):
+    exit_, claim, forfeited, close, before, maturity = STATICS_FORFEIT_CASES
+    book.follows(exit_, claim, forfeited, close)
+    book.follows(close, before, maturity, same_sender=False)
+    position, pool, slot = book.args(forfeited)
+    require(book.args(exit_)[:2] == book.args(claim)[:2] == (position, pool)
+            and book.args(claim)[2] == (1,) and slot == 0 and book.args(close) == (position,),
+            "STATICS forfeit uses a different position, pool or reward slot")
+    (_, _, weth), (claimed_slot, payee, balance, paid) = book.one(claim,
+        "LpRewardsClaimed(uint256,bytes32,address,uint8,address,uint256,uint256)",
+        ["uint8", "address", "uint256", "uint256"], position, pool, None)
+    require(claimed_slot == 1 and payee == book.args(claim)[-1] and weth != int(statics, 16) and balance == paid > 0,
+            "STATICS forfeit did not first resolve the separate WETH claim")
+    book.paid(claim, f"0x{weth:040x}", payee, paid)
+    _, (forfeit_slot, amount) = book.one(forfeited, FORFEITED, ["uint8", "uint256"], position, pool, statics)
+    require(forfeit_slot == slot and amount > 0
+            and not _transfers(book.samples[forfeited]["receipt"], statics, book.rows[forfeited]["to"]),
+            "STATICS forfeit failed to recycle a positive amount internally")
+    book.one(close, "PositionClosed(uint256)", [], position)
+    period_event = "GaugePeriodStarted(uint64,uint40,uint40,uint16,uint256,uint256)"
+    types = ["uint16", "uint256", "uint256"]
+    cutoff = book.timestamp(maturity)
+    require(book.timestamp(before) + 1 == cutoff and book.args(before) == book.args(maturity)
+            and not book.logs(before, period_event, types, None, None, None),
+            "STATICS forfeit maturity checkpoint timing drift")
+    (_, _, finish), (rate, budget, _) = book.one(maturity, period_event, types, None, cutoff, None)
+    require(finish > cutoff and 0 < rate <= 10_000 and budget > 0,
+            "STATICS forfeit maturity did not start a funded period")
 
 
 def _check_direct_funding(book):
@@ -1001,7 +1186,23 @@ def validate_outcomes(outcomes, checked, original, coverage, witnesses):
                         "failed swap did not measure its rehearsal router")
         counts["mainReverted" if error else "mainSuccessful"] += 1
     require(set(additional) == needed, "unexpected named outcome witness")
-    _check_main_recoveries({name: item["row"] for name, item in outcomes["main"].items()}, labels, samples)
+    rows = {name: item["row"] for name, item in outcomes["main"].items()}
+    _check_main_recoveries(rows, labels, samples)
+    if "accounting-flash-late-repayment" in labels:
+        source, kind, ref = _qualified_references(coverage)[selector("stakingToken()")]
+        require(kind == "read", "accounting outcome staking asset read missing")
+        staking_read = observations[_witness_key(source, ref)]["row"]["result"]
+        statics, = decode(["address"], bytes.fromhex(staking_read[2:]))
+        book = RetryEvidence(rows, labels, samples)
+
+        def scoped(name):
+            return outcomes["main"][name]["state"]["before"]["caseState"]
+
+        _check_basket_flash_retry(book, scoped("accounting-flash-late-repayment"))
+        _check_create_stake_retry(book, scoped("accounting-create-stake-restricted"), statics)
+        _check_native_rebalance_retry(book, scoped("native-lp-rebalance-underfunded"), statics, addresses["manager"])
+        _check_native_pol_sequence(book, statics, addresses["generalHookV2"], diamond)
+        _check_statics_forfeit_sequence(book, statics)
 
     require(set(outcomes["wallet"]) == set(WALLET_CASES), "missing or unexpected wallet outcomes")
     for name, (signature, error) in WALLET_CASES.items():

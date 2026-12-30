@@ -11,6 +11,7 @@ from eth_abi import encode
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/phase-one-rehearsal/helpers"))
 import outcome_evidence as evidence
 import outcome_properties as properties
+from phase_two_runtime import SWAP_LEG
 
 
 def payload(signature, *args):
@@ -148,6 +149,89 @@ class OutcomeEvidenceTest(unittest.TestCase):
         for change in (dict(calldata="0x00000002"), dict(sender=self.asset), dict(blockNumber="0x0f")):
             with self.assertRaisesRegex(ValueError, "outcome retry|outcome recovery order"):
                 evidence._same_call({"failed": failed, "after": after | change}, "failed", "after")
+
+    def test_matched_retry_binds_native_value_and_nested_outer_actor(self):
+        failed = dict(blockNumber="0x10", to=self.diamond, sender=self.actor, calldata="0x00000001", callPath=[0])
+        rows = {"failed": failed, "retry": failed | {"blockNumber": "0x11"}}
+        transaction = {"from": self.asset, "to": self.actor, "input": "0x12345678", "value": "0x2"}
+        original_call = {"value": "0x2"}
+        sample = dict(transaction=transaction, trace=dict(calls=[original_call]))
+        samples = {name: deepcopy(sample) for name in rows}
+        evidence._matched_retry(evidence.RetryEvidence(rows, {}, samples), "failed", "retry")
+        for area, field, value in (("transaction", "from", self.diamond),
+                                   ("transaction", "value", "0x3"),
+                                   ("transaction", "input", "0x12345679"),
+                                   ("frame", "value", "0x3")):
+            altered = deepcopy(samples)
+            target = altered["retry"]["trace"]["calls"][0] if area == "frame" else altered["retry"][area]
+            target[field] = value
+            with self.subTest(area=area, field=field), self.assertRaisesRegex(ValueError, "changed value or outer"):
+                evidence._matched_retry(evidence.RetryEvidence(rows, {}, altered), "failed", "retry")
+
+    def test_native_pol_qualifies_opening_and_incremental_accrual_for_both_currencies(self):
+        labels, *_ = evidence.main_cases()
+        zero, hook = evidence.ZERO, "0x" + "11" * 20
+        pool_key = (zero, self.asset, 3000, 120, hook)
+        pool = evidence.keccak(encode(evidence._signature_types("pool" + evidence.KEY), pool_key))
+        pool_word = "0x" + pool.hex()
+        rows, samples = {}, {}
+
+        def add(name, to, args, logs):
+            rows[name] = dict(blockNumber=hex(10 + len(rows)), to=to, sender=self.actor,
+                              calldata=payload(labels[name][0], *args))
+            samples[name] = dict(receipt=dict(logs=logs))
+
+        def swaps(names, eth, statics):
+            for i, name in enumerate(names):
+                asset, amount = ((zero, eth), (self.asset, statics))[i % 2]
+                add(name, self.actor, (pool_key, 0, -1000, i % 2 == 0, 5),
+                    [event(hook, SWAP_LEG, [pool_word, asset, "0x0"], [0, 0, amount, 0, 0, 0, 0])])
+
+        def settle(names, caps, amounts):
+            for name, asset, cap, amount in zip(names, (zero, self.asset), caps, amounts):
+                logs = [event(self.diamond, evidence.POL_SETTLED, [pool_word, asset], [amount])]
+                if amount:
+                    logs += [
+                        event(hook, evidence.HOOK_POL_SETTLED, [pool_word, asset, self.diamond], [amount]),
+                        event(evidence.REAL_POOL_MANAGER, evidence.CLAIM_TRANSFER, [hook, zero, asset],
+                              [int(hook, 16), amount]),
+                    ]
+                    if asset != zero:
+                        logs.append(event(asset, "Transfer(address,address,uint256)",
+                                          [evidence.REAL_POOL_MANAGER, self.diamond], [amount]))
+                add(name, self.diamond, (pool, asset, cap), logs)
+
+        partial, full, replay = evidence.NATIVE_POL_STAGES
+        swaps(evidence.NATIVE_OPENING_SWAPS, 20, 30)
+        settle(partial, (20, 30), (20, 30))
+        swaps(evidence.NATIVE_BETWEEN_SWAPS, 10, 13)
+        settle(full, (0, 0), (30, 43))
+        settle(replay, (0, 0), (0, 0))
+        book = evidence.RetryEvidence(rows, labels, samples)
+        evidence._check_native_pol_sequence(book, self.asset, hook, self.diamond)
+        samples[evidence.NATIVE_BETWEEN_SWAPS[1]]["receipt"]["logs"].clear()
+        with self.assertRaisesRegex(ValueError, "opening or added accrual"):
+            evidence._check_native_pol_sequence(book, self.asset, hook, self.diamond)
+
+    def test_new_rejections_bind_required_selector_and_rollback_policies(self):
+        labels, _, exact, _ = evidence.main_cases()
+        pairs = {
+            "accounting-flash-late-repayment": ("composition-flash-basket", "assetOrder"),
+            "accounting-create-stake-restricted": ("accounting-create-stake-retry", "rewardPolicy"),
+            "native-lp-rebalance-underfunded": ("native-lp-rebalance", "nextBinding"),
+        }
+        for rejected, (retried, field) in pairs.items():
+            with self.subTest(rejected=rejected):
+                self.assertIn(rejected, exact)
+                self.assertIn(labels[rejected][0], evidence.RETRY_REVERTED_SIGNATURES)
+                self.assertEqual(labels[retried], (labels[rejected][0], None))
+                fields = evidence.RETRY_ROLLBACK_FIELDS[rejected].split()
+                scoped = dict.fromkeys(fields, [1])
+                state = {"before": {"caseState": scoped}}
+                evidence._check_retry_scope(rejected, state)
+                del scoped[field]
+                with self.assertRaisesRegex(ValueError, "lacks its scoped observations"):
+                    evidence._check_retry_scope(rejected, state)
 
     def test_lifecycle_retry_requires_all_scoped_rollback_observations(self):
         case = "accounting-pol-replacement-max"
