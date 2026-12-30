@@ -201,6 +201,81 @@ contract GeneralPoolLifecycleTest is GeneralPoolLifecycleTestBase {
         assertEq(staticsStakers.unfundedSwapRewards(tokenB), 0);
     }
 
+    /// forge-config: default.fuzz.runs = 32
+    function testFuzzPublicSwapFundingReconcilesEachAssetThroughExit(uint256 seed) public {
+        address tokenA = _newToken("Funding Alpha");
+        address tokenB = _newToken("Funding Beta");
+        (, PoolKey memory key) = _createGeneralPool(tokenA, tokenB, 10, creator);
+        _mintFullRangeGeneralPosition(key, lp, 5 ether);
+        uint256 position = _stakeStaticsFor(trader, tokenA, tokenB);
+        vm.warp(block.timestamp + 25 hours);
+
+        Currency[2] memory currencies = [key.currency0, key.currency1];
+        uint256[2] memory earned;
+        uint256[2] memory funded;
+        for (uint256 i; i < 3; ++i) {
+            seed = uint256(keccak256(abi.encode(seed, i)));
+            vm.roll(block.number + 1);
+            _swapGeneralPool(key, trader, seed % 2 == 0, bound(seed, 0.003 ether, 0.025 ether));
+
+            for (uint256 j; j < 2; ++j) {
+                uint256 unsettled = swapFeeHook.pendingStakerRewards(currencies[j]);
+                assertGt(unsettled, earned[j] - funded[j], "swap adds reward in this currency");
+                earned[j] = funded[j] + unsettled;
+                uint256 amount = bound(seed >> (128 * j), 1, unsettled / 2);
+                _settleExactSwapReward(currencies[j], amount);
+                funded[j] += amount;
+                _assertSwapRewardFunding(currencies[j], position, earned[j], funded[j]);
+            }
+        }
+
+        vm.prank(trader);
+        staticsStakers.unstake(position, 10 ether, trader);
+        for (uint256 j; j < 2; ++j) {
+            address[] memory assets = new address[](1);
+            assets[0] = Currency.unwrap(currencies[j]);
+            uint256 recipientBefore = IERC20(assets[0]).balanceOf(trader);
+            uint256 hookClaimsBefore = poolManager.balanceOf(address(swapFeeHook), currencies[j].toId());
+
+            vm.prank(trader);
+            assertEq(staticsStakers.claimRewards(position, assets, trader, new uint256[](1))[0], earned[j]);
+            assertEq(IERC20(assets[0]).balanceOf(trader) - recipientBefore, earned[j], "exited staker receives fees");
+            assertEq(
+                hookClaimsBefore - poolManager.balanceOf(address(swapFeeHook), currencies[j].toId()),
+                earned[j] - funded[j],
+                "claim funds only the unpaid part"
+            );
+            _assertSwapRewardFunding(currencies[j], position, 0, 0);
+        }
+    }
+
+    function _settleExactSwapReward(Currency currency, uint256 amount) private {
+        address asset = Currency.unwrap(currency);
+        uint256 hookClaimsBefore = poolManager.balanceOf(address(swapFeeHook), currency.toId());
+        uint256 balanceBefore = IERC20(asset).balanceOf(address(diamond));
+        assertEq(staticsStakers.settlePublicSwapRewards(asset, amount), amount);
+        assertEq(IERC20(asset).balanceOf(address(diamond)) - balanceBefore, amount, "settled ERC20 receipt");
+        assertEq(
+            hookClaimsBefore - poolManager.balanceOf(address(swapFeeHook), currency.toId()), amount, "redeemed ERC6909"
+        );
+    }
+
+    function _assertSwapRewardFunding(Currency currency, uint256 position, uint256 earned, uint256 funded)
+        private
+        view
+    {
+        address asset = Currency.unwrap(currency);
+        address[] memory assets = new address[](1);
+        assets[0] = asset;
+        assertEq(swapFeeHook.pendingStakerRewards(currency), earned - funded, "hook liability");
+        assertEq(staticsStakers.unfundedSwapRewards(asset), earned - funded, "unfunded liability");
+        assertEq(staticsStakers.fundedGlobalRewards(asset), funded, "funded liability");
+        assertEq(staticsStakers.outstandingGlobalRewardLiability(asset), earned, "total liability");
+        assertEq(staticsStakers.pendingRewards(position, assets)[0], earned, "mature staker allocation");
+        assertEq(custody.reservedByAccount(custody.feeCustodyAccount(), asset), funded, "fee reservation");
+        assertEq(IERC20(asset).balanceOf(address(diamond)), funded, "settled ERC20 custody");
+    }
+
     function testRestrictedAssetFallsBackBeforeCrystallizationAndPreservesHistory() public {
         address tokenA = _newToken("Restricted Alpha");
         address tokenB = _newToken("Restricted Beta");
