@@ -1,4 +1,5 @@
 """Exercise a live WETH/STATICS General V2 position inside the caller's snapshot."""
+import coverage_markets
 import fee_lifecycle
 from execution_evidence import require
 from phase_two_runtime import (
@@ -155,6 +156,10 @@ class ComposedLifecycle:
         require(leg[0].lower() == run.candidate["manager"].lower() and int(leg[1]) > 0
                 and int(leg[4]) == 100 * UNIT, "composed managed liquidity was not opened")
         self.posm_id = int(leg[1])
+        coverage_markets.configure_observations(run, self.pool)
+        coverage_markets.recover_posm(run, self.pool, self.key)
+        coverage_markets.gauge_schedule(run, self.pool)
+        self.reward_leg = coverage_markets.add_reward_leg(run, self.pool)
 
     def accrue(self):
         run = self.run
@@ -162,6 +167,7 @@ class ComposedLifecycle:
         self.send("composed-slot-append", "appendPoolRewardAsset(bytes32,address)", self.pool, run.weth)
         self.send("composed-allocator-share", "setPoolRewardAllocatorShare(bytes32,uint8,uint16)",
                   self.pool, 1, ALLOCATOR_SHARE_BPS)
+        coverage_markets.reward_config(run, self.pool, ALLOCATOR_SHARE_BPS)
         duration = self.amount("gaugeRewardDuration()(uint40)")
         self.send("composed-direct-fund", "fundPoolReward(bytes32,uint8,uint256,uint40,uint16)",
                   self.pool, 1, REWARD_FUNDING, duration, ALLOCATOR_SHARE_BPS)
@@ -178,6 +184,7 @@ class ComposedLifecycle:
                     "composed exact-input swap did not exchange currencies")
         run.warp(DAY)
         self.send("composed-gauge-checkpoint", "checkpointGaugePool(bytes32)", self.pool, sender=run.liquidator)
+        coverage_markets.observations(run, self.pool)
         require(all(amount > 0 for amount in self.lp_rewards()), "composed LP slot rewards not live")
         require(self.allocator_reward() > 0, "composed allocator reward not live")
         require(all(amount > 0 for amount in self.global_rewards()), "composed global rewards not live")
@@ -320,11 +327,12 @@ class ComposedLifecycle:
                   self.position, self.pool, 1, 1, run.deadline(), sender=run.bob)
         require(all(after > prior for after, prior in zip(self.balances(run.bob), before)),
                 "composed LP exit did not return both currencies to Bob")
+        supplemental_reward = coverage_markets.settle_reward_leg(run, self.pool, self.reward_leg)
 
         lp = self.lp_rewards()
         self.pay("composed-lp-claim", run.bob, "claimLpRewards(uint256,bytes32,uint8[],uint256[],address)",
                  (self.position, self.pool, [0, 1], lp, run.bob), run.bob, [run.statics, run.weth], lp)
-        self.protocol_reward_paid = lp[0]
+        self.protocol_reward_paid = lp[0] + supplemental_reward
         allocator = [self.allocator_reward()]
         self.pay("composed-allocator-claim", run.bob, "claimGaugeAllocatorRewards(uint256,bytes32,uint8[],uint256[],address)",
                  (self.position, self.pool, [1], allocator, run.bob), run.bob, [run.weth], allocator)

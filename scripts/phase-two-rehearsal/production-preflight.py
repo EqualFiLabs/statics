@@ -18,7 +18,7 @@ from phase_two_pin import (CANDIDATE_ROLES as ROLES, CONVERSION_SIGNATURES, CONV
                            CREDIT_FEE_VIEW, CREDIT_SIGNATURES, DEFAULT_CREDIT_FEE_SPLIT,
                            FACET_COUNT, SELECTOR_COUNT, BLOCK_ENV, HASH_ENV, CHAIN_ID, fork_pin)
 from wallet_evidence import validate_wallet_summary
-from selector_evidence import totals as selector_totals
+from selector_evidence import validate_coverage
 from phase_two_runtime import ZERO, abi, command, data, decoded, keccak, selector  # noqa: E402
 from packed_amounts import unpack_amounts  # noqa: E402
 
@@ -277,7 +277,7 @@ def selector_inventory(simulated):
     return result
 
 
-def validate_release_manifest(release, simulated, coverage):
+def validate_release_manifest(release, simulated, coverage, witnesses, release_dir):
     without_id = dict(release)
     release_id = without_id.pop("releaseId", None)
     require(release_id == digest(without_id), "release manifest digest drift")
@@ -305,6 +305,7 @@ def validate_release_manifest(release, simulated, coverage):
     routes = selector_inventory(simulated)
     expected = evidence.get("selectorCoverage", {})
     require(digest(coverage) == expected.get("sha256"), "selector coverage digest drift")
+    require(digest(witnesses) == expected.get("witnessesSha256"), "selector coverage witness digest drift")
     require(all(coverage.get(key) == evidence[key] for key in ("sourceCommit", "forkBlock", "forkBlockHash"))
             and coverage.get("diamond") == original["diamond"].lower()
             and coverage.get("postUpgradeBlock") == anchor
@@ -313,7 +314,12 @@ def validate_release_manifest(release, simulated, coverage):
     rows = coverage["selectors"]
     require({selected: item["facet"] for selected, item in rows.items()} == routes,
             "selector coverage inventory drift")
-    require(selector_totals(rows) == coverage["counts"] == expected.get("counts"), "selector coverage counts drift")
+    require(coverage["counts"] == expected.get("counts"), "selector coverage release counts drift")
+    for name in set(routes.values()):
+        artifact, _ = load_json(release_dir / "contracts" / name / "artifact.json", "frozen selector artifact")
+        require(digest(artifact) == release.get("contracts", {}).get(name, {}).get("artifactSha256"),
+                "selector coverage artifact digest drift: " + name)
+    validate_coverage(release_dir, simulated, original, coverage, witnesses)
     return routes
 
 
@@ -467,7 +473,9 @@ class Preflight:
         c = self.candidate
         inventory, _ = load_json(self.release_dir / "combined-contracts.json", "frozen combined selector inventory")
         coverage, _ = load_json(self.release_dir / "selector-coverage.json", "frozen selector coverage")
-        self.expected_selector_artifacts = validate_release_manifest(self.release, inventory, coverage)
+        witnesses, _ = load_json(self.release_dir / "selector-witnesses.json", "frozen selector witnesses")
+        self.expected_selector_artifacts = validate_release_manifest(self.release, inventory, coverage, witnesses,
+                                                                      self.release_dir)
         conversion = self.release.get("conversion", {})
         require(conversion.get("facetCount") == FACET_COUNT and conversion.get("selectorCount") == SELECTOR_COUNT,
                 "release evidence does not cover the full conversion receipt matrix")

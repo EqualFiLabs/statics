@@ -1,9 +1,12 @@
 """Observed Diamond execution on the shared Phase 2 fork, including restored branches."""
 from collections import Counter
+from functools import cache
 import json
 from pathlib import Path
 
-from execution_evidence import calls, read_inside, require, validate_transaction, validate_view
+from execution_evidence import at_path, calls, read_inside, require, validate_transaction, validate_view
+from coverage_configuration import INSTALLERS
+from phase_two_runtime import FIELDS, keccak
 from phase_two_pin import SELECTOR_COUNT
 
 
@@ -14,9 +17,9 @@ def jsonl(path):
                 yield json.loads(line)
 
 
-def inventory(destination, checked, original):
+def inventory(destination, checked, original, schemas=None):
     """Only installed methods in frozen artifacts are eligible. Resolve overloads by signature."""
-    from eth_utils.abi import abi_to_signature
+    from eth_utils.abi import abi_to_signature, collapse_if_tuple
 
     existing = {key.lower() for facet in original["facets"] for key in facet["selectors"]}
     result = {}
@@ -25,16 +28,18 @@ def inventory(destination, checked, original):
             continue
         name = facet["artifact"]
         artifact = read_inside(destination, f"contracts/{name}/artifact.json")
-        methods = {abi_to_signature(item): item["stateMutability"] for item in artifact["abi"]
-                   if item["type"] == "function"}
+        methods = {abi_to_signature(item): item for item in artifact["abi"] if item["type"] == "function"}
         for signature, value in artifact["methodIdentifiers"].items():
             key = "0x" + value
             if key not in facet["selectors"]:
                 continue
             require(key not in result and signature in methods, "ambiguous or missing selector ABI")
             result[key] = dict(facet=name, facetAddress=facet["address"].lower(),
-                               signature=signature, mutability=methods[signature],
+                               signature=signature, mutability=methods[signature]["stateMutability"],
                                origin="existing" if key in existing else "new", evidence={})
+            if schemas is not None:
+                schemas[key] = tuple([collapse_if_tuple(item) for item in methods[signature][field]]
+                                     for field in ("inputs", "outputs"))
     require(len(result) == SELECTOR_COUNT and set(result) >= existing, "incomplete installed selector ABI")
     return result
 
@@ -77,9 +82,7 @@ class Observations:
                 continue
             # A proxy call counts once. Prove which installed facet actually handled it.
             if source != "installation":
-                require(any(child["type"] == "DELEGATECALL" and
-                            child.get("to", "").lower() == item["facetAddress"] and child.get("input") == payload
-                            for child in call.get("calls", [])), "Diamond selector dispatched to unexpected facet")
+                _installed_dispatch(call, item)
             # A completed child rolled back by its parent is neither a success nor a child rejection.
             if call.get("error"):
                 outcome = "reverted"
@@ -210,3 +213,228 @@ def report(destination, rehearsal, conversion, original):
     return dict(sourceCommit=rehearsal["sourceCommit"], forkBlock=rehearsal["forkBlock"],
                 forkBlockHash=rehearsal["forkBlockHash"], diamond=obs.diamond, cutTransactionHash=obs.cut,
                 postUpgradeBlock=conversion["postUpgradeBlock"], selectors=selectors, counts=totals(selectors))
+
+
+@cache
+def selector(signature):
+    return "0x" + keccak(signature.encode())[:4].hex()
+
+
+def _qualified_references(coverage):
+    """Pick a reproducible witness per qualified method using fixed source and outcome precedence."""
+    rows = coverage["selectors"]
+    counts = totals(rows)
+    installers = {selector(signature): (name, signature, selector(error)) for name, signature, error in INSTALLERS}
+    require(counts == coverage["counts"], "selector coverage counts drift")
+    expected = {"installed": SELECTOR_COUNT, "reads": 183, "writes": 181, "successful": 360,
+                "successfulReads": 183, "successfulWrites": 177, "revertOnly": 4, "unobserved": 0}
+    require(all(counts.get(key) == value for key, value in expected.items()),
+            "selector coverage must qualify 360 executions and exactly four installed-state rejections")
+    references = {}
+    for selected, item in rows.items():
+        observed = item["evidence"]
+        if selected in installers:
+            name, signature, _ = installers[selected]
+            reference = observed.get("main", {}).get("reverted", {})
+            require(item["signature"] == signature and item["mutability"] == "nonpayable"
+                    and reference.get("case") == name
+                    and all(not {"direct", "nested", "read"}.intersection(hits)
+                            for source, hits in observed.items() if source != "installation"),
+                    "selector coverage is missing the exact installed-state case: " + name)
+            references[selected] = ("main", "reverted", reference)
+            continue
+        samples = [(source, outcome, observed[source][outcome])
+                   for outcome in ("read", "direct", "nested")
+                   if outcome != "read" or item["mutability"] in ("view", "pure")
+                   for source in ("main", "wallet", "wallet-setup", "conversion", "morpho")
+                   if outcome in observed.get(source, {})]
+        require(samples, "selector coverage has no qualified execution: " + selected)
+        references[selected] = samples[0]
+    return references
+
+
+def _witness_key(source, reference):
+    return f'{source}:{reference["file"]}:{reference.get("line", 0)}'
+
+
+def _transaction_files(root, trace_file):
+    if trace_file.endswith("-trace.json"):
+        base = trace_file.removesuffix("-trace.json")
+        return {key: read_inside(root, base + "-" + key + ".json")
+                for key in ("receipt", "transaction", "trace", "block")}
+    item = read_inside(root, trace_file)
+    return {key: item[key] for key in ("receipt", "transaction", "trace", "block") if key in item}
+
+
+def collect_witnesses(destination, root, coverage):
+    """Freeze one selected evidence sample per selector, sharing transaction data across calls."""
+    root = Path(root)
+    cases = {row["case"]: row for row in jsonl(root / "case-evidence.jsonl")}
+    cut = cases["upgrade-cut"]
+    observations = {}
+    rejections = {}
+    journals = {}
+    for source, outcome, ref in _qualified_references(coverage).values():
+        file = ref["file"]
+        key = _witness_key(source, ref)
+        if key not in observations:
+            if outcome == "read":
+                if file not in journals:
+                    path = (root / file).resolve()
+                    require(path.is_relative_to(root.resolve()), "selector coverage view reference escapes the run")
+                    journals[file] = list(jsonl(path))
+                row = journals[file][ref["line"] - 1]
+                validate_view(root / Path(file).parent, row)
+                observations[key] = dict(row=row, block=read_inside(root / Path(file).parent, row["blockFile"]))
+            else:
+                observations[key] = _transaction_files(destination if source == "conversion" else root, file)
+        if outcome == "reverted":
+            row = cases[ref["case"]]
+            rejections[ref["case"]] = dict(row=row, state=read_inside(root, row["stateFile"]))
+    return dict(cut=dict(row=cut, **_transaction_files(root, cut["traceFile"])),
+                observations=observations, rejections=rejections)
+
+
+def _bound_transaction(witness, reference, *, require_block):
+    receipt, transaction, trace = (witness[name] for name in ("receipt", "transaction", "trace"))
+    require(receipt["transactionHash"] == transaction["hash"] == reference["transactionHash"]
+            and receipt["blockHash"] == transaction["blockHash"] == reference["blockHash"]
+            and receipt["blockNumber"] == transaction["blockNumber"]
+            and receipt["status"] in ("0x0", "0x1"), "selector coverage receipt and transaction binding drift")
+    block = witness.get("block")
+    if require_block or block is not None:
+        require(block and receipt["blockHash"] == block["hash"] and receipt["blockNumber"] == block["number"]
+                and transaction["hash"] in [member["hash"] if isinstance(member, dict) else member
+                                             for member in block["transactions"]],
+                "selector coverage mined block binding drift")
+    require(receipt["from"].lower() == transaction["from"].lower() == trace["from"].lower()
+            and receipt["to"].lower() == transaction["to"].lower() == trace["to"].lower()
+            and transaction["input"] == trace["input"]
+            and int(transaction["value"], 16) == int(trace["value"], 16)
+            and bool(trace.get("error")) == (receipt["status"] == "0x0"),
+            "selector coverage outer call differs from the mined transaction")
+    return receipt, trace
+
+
+def _frame_at(trace, path):
+    require(isinstance(path, list) and all(type(index) is int and index >= 0 for index in path),
+            "selector coverage invalid trace path")
+    try:
+        return at_path(trace, path)
+    except (KeyError, IndexError) as error:
+        raise ValueError("selector coverage missing trace path") from error
+
+
+def _verify_abi(types, encoded):
+    from eth_abi import decode, encode
+    from eth_abi.exceptions import DecodingError, EncodingError
+
+    try:
+        value = bytes.fromhex(encoded)
+        require(value.hex() == encoded.lower() and encode(types, decode(types, value)) == value,
+                "selector coverage ABI encoding is noncanonical")
+    except (ValueError, DecodingError, EncodingError) as error:
+        raise ValueError("selector coverage ABI witness drift") from error
+
+
+def _installed_dispatch(frame, item):
+    matches = [delegate for delegate in frame.get("calls", [])
+               if delegate["type"] == "DELEGATECALL" and delegate.get("to", "").lower() == item["facetAddress"]
+               and delegate.get("input") == frame["input"]]
+    require(len(matches) == 1, "Diamond selector dispatched to an unexpected facet or dispatched more than once")
+    delegate = matches[0]
+    require(bool(delegate.get("error")) == bool(frame.get("error")),
+            "selector coverage facet outcome differs from the Diamond call")
+    return delegate
+
+
+def _verify_frame(frame, diamond, selected, item):
+    allowed = ("CALL", "STATICCALL") if item["mutability"] in ("view", "pure") else ("CALL",)
+    require(frame["type"] in allowed and frame["to"].lower() == diamond and frame["input"][:10].lower() == selected,
+            "selector coverage Diamond call does not match the requested selector: " + selected)
+    return _installed_dispatch(frame, item)
+
+
+def _verify_rejection(witness, row, receipt, frame, delegate, ancestors, ref, selected, owner, diamond, cut_hash):
+    names = {selector(signature): (case, selector(error)) for case, signature, error in INSTALLERS}
+    case, error = names[selected]
+    state = witness["state"]
+    require(receipt["status"] == "0x0" and not receipt["logs"] and ancestors
+            and ancestors[0]["to"].lower() == owner
+            and ancestors[0]["input"][:10] == selector("execTransaction(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,bytes)")
+            and frame["from"].lower() == owner and frame["type"] == "CALL"
+            and frame.get("error") and frame.get("output", "").lower() == error,
+            "selector coverage rejection did not reach the exact already-installed guard: " + case)
+    require(delegate.get("output", "").lower() == error,
+            "selector coverage installed facet returned different revert data: " + case)
+    require(row["case"] == ref["case"] == case and row["status"] == "0x0"
+            and row["transactionHash"] == receipt["transactionHash"] != cut_hash
+            and row["blockHash"] == receipt["blockHash"] and row["blockNumber"] == receipt["blockNumber"]
+            and row["traceFile"] == ref["file"] and row["callPath"] == ref["callPath"]
+            and row["selector"] == selected and row["calldata"] == frame["input"]
+            and row["sender"].lower() == owner and row["to"].lower() == diamond
+            and row["expectedError"].lower() == error, "selector coverage installed-state case identity drift")
+    require(state["before"] == state["after"] and set(FIELDS) <= set(row["requiredState"])
+            and all(isinstance(state["before"].get(key), (dict, list)) and state["before"][key] for key in FIELDS)
+            and state["before"]["topology"]["owner"].lower() == owner, "selector coverage rollback evidence drift")
+
+
+def validate_coverage(destination, checked, original, coverage, witnesses):
+    """Enforce and independently recheck the frozen Phase 2 qualification at preflight."""
+    schemas = {}
+    frozen = inventory(destination, checked, original, schemas)
+    rows = coverage["selectors"]
+    require(set(rows) == set(frozen) and all(
+        {field: value for field, value in item.items() if field != "evidence"} ==
+        {field: value for field, value in frozen[selected].items() if field != "evidence"}
+        for selected, item in rows.items()), "selector coverage differs from the installed frozen ABI")
+    references = _qualified_references(coverage)
+    diamond, owner = original["diamond"].lower(), original["owner"].lower()
+    require(coverage["diamond"] == diamond, "selector coverage original Diamond drift")
+    cut = witnesses["cut"]
+    cut_row = cut["row"]
+    cut_receipt, cut_trace = _bound_transaction(cut, cut_row, require_block=True)
+    cut_height = int(cut_receipt["blockNumber"], 16)
+    cut_hash = cut_receipt["transactionHash"]
+    cut_frame, cut_parents = _frame_at(cut_trace, cut_row["callPath"])
+    require(cut_row.get("case") == "upgrade-cut" and cut_hash == coverage["cutTransactionHash"]
+            and cut_receipt["status"] == "0x1" and cut_frame["type"] == "CALL"
+            and cut_frame["to"].lower() == diamond and cut_frame["from"].lower() == owner
+            and cut_frame["input"][:10] == selector("diamondCut((address,uint8,bytes4[])[],address,bytes)")
+            and not any(call.get("error") for call in [cut_frame, *cut_parents])
+            and coverage["forkBlock"] < cut_height < int(coverage["postUpgradeBlock"]["number"], 16),
+            "selector coverage cut anchor drift")
+
+    observations, rejections = witnesses["observations"], witnesses["rejections"]
+    require(set(observations) == {_witness_key(source, ref) for source, _, ref in references.values()}
+            and set(rejections) == {name for name, _, _ in INSTALLERS},
+            "selector coverage witness set drift")
+    for selected, (source, outcome, ref) in references.items():
+        sample = observations[_witness_key(source, ref)]
+        if outcome == "read":
+            row, block = sample["row"], sample["block"]
+            require(row["status"] == "0x1" and row["result"].startswith("0x")
+                    and row["request"]["to"].lower() == row["to"].lower() == diamond
+                    and row["request"]["data"][:10].lower() == row["selector"].lower() == selected
+                    and row["blockHash"] == block["hash"] == ref["blockHash"]
+                    and row["blockNumber"] == block["number"] and type(ref["line"]) is int and ref["line"] > 0
+                    and (int(block["number"], 16) > cut_height or
+                         (int(block["number"], 16) == cut_height and block["hash"] == cut_receipt["blockHash"])),
+                    "selector coverage successful read witness drift: " + selected)
+            inputs, outputs = schemas[selected]
+            _verify_abi(inputs, row["request"]["data"][10:])
+            _verify_abi(outputs, row["result"][2:])
+            continue
+        receipt, trace = _bound_transaction(sample, ref, require_block=source != "conversion")
+        require(int(receipt["blockNumber"], 16) > cut_height, "selector coverage receipt predates installation")
+        frame, ancestors = _frame_at(trace, ref["callPath"])
+        delegate = _verify_frame(frame, diamond, selected, rows[selected])
+        if outcome == "reverted":
+            _verify_abi(schemas[selected][0], frame["input"][10:])
+            rejection = rejections[ref["case"]]
+            _verify_rejection(rejection, rejection["row"], receipt, frame, delegate, ancestors, ref, selected, owner,
+                              diamond, cut_hash)
+        else:
+            require(receipt["status"] == "0x1" and not any(call.get("error") for call in [frame, *ancestors])
+                    and bool(ancestors) == (outcome == "nested"),
+                    "selector coverage success rolled back or its call path differs: " + selected)

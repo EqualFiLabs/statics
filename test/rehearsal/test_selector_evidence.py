@@ -30,6 +30,8 @@ class SelectorEvidenceTests(unittest.TestCase):
 
     def call(self, key, **kwargs):
         delegate = dict(to=self.facet, input=key, type="DELEGATECALL")
+        if "error" in kwargs:
+            delegate["error"] = kwargs["error"]
         return dict(to=self.diamond, input=key, type="CALL", calls=[delegate]) | kwargs
 
     def counts(self):
@@ -107,3 +109,98 @@ class SelectorEvidenceTests(unittest.TestCase):
         self.assertEqual(rows[self.read]["signature"], "rate(uint256)")
         self.assertEqual(rows[self.write]["mutability"], "nonpayable")
         self.assertEqual(rows[self.read]["origin"], "new")
+
+
+def qualified_fixture(root, original, simulated, anchor):
+    """Create a complete ledger with independent ABI declarations and receipt witnesses."""
+    diamond, owner = original["diamond"].lower(), original["owner"].lower()
+    cut_height = simulated["forkBlock"] + 1
+    installers = {evidence.selector(signature): (case, signature, evidence.selector(error))
+                  for case, signature, error in evidence.INSTALLERS}
+    by_artifact = {}
+    read_slots = 183
+    for index, (label, facet) in enumerate(simulated["contracts"].items(), 1):
+        if not label.startswith("facet-"):
+            continue
+        facet["address"] = f"0x{index + 1_000:040x}"
+        for selected in facet["selectors"]:
+            signature = installers.get(selected, (None, f"example{selected[2:]}()", None))[1]
+            mutability = "view" if selected not in installers and read_slots else "nonpayable"
+            read_slots -= mutability == "view"
+            by_artifact.setdefault(facet["artifact"], []).append((selected, signature, mutability))
+    artifacts = {}
+    for name, members in by_artifact.items():
+        functions = []
+        for _, signature, mutability in members:
+            function, args = signature.removesuffix(")").split("(")
+            functions.append(dict(type="function", name=function, stateMutability=mutability,
+                                  inputs=[dict(type=kind) for kind in args.split(",") if kind],
+                                  outputs=[dict(type="uint256")] if mutability == "view" else []))
+        artifact = dict(methodIdentifiers={signature: selected[2:] for selected, signature, _ in members},
+                        abi=functions)
+        path = root / "contracts" / name / "artifact.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(artifact))
+        artifacts[name] = artifact
+    rows = evidence.inventory(root, simulated, original)
+
+    def transaction(index, calldata, error=None, facet=None, safe=False):
+        tx_hash, block_hash = f"0x{index:064x}", f"0x{index + 1_000:064x}"
+        block = dict(hash=block_hash, number=hex(cut_height + index - 1), transactions=[tx_hash])
+        status = "0x0" if error else "0x1"
+        target = owner if safe else diamond
+        sender = "0x" + "aa" * 20
+        payload = evidence.selector(
+            "execTransaction(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,bytes)") if safe else calldata
+        receipt = {"transactionHash": tx_hash, "blockHash": block_hash, "blockNumber": block["number"],
+                   "status": status, "to": target, "from": sender, "logs": []}
+        tx = {"hash": tx_hash, "blockHash": block_hash, "blockNumber": block["number"], "input": payload,
+              "to": target, "from": sender, "value": "0x0"}
+        delegate = [dict(type="DELEGATECALL", to=facet, input=calldata)] if facet else []
+        diamond_call = {"type": "CALL", "from": owner if safe else sender, "to": diamond,
+                        "input": calldata, "value": "0x0", "calls": delegate}
+        trace = ({"type": "CALL", "from": sender, "to": owner, "input": payload, "value": "0x0", "calls": [diamond_call]}
+                 if safe else diamond_call)
+        if error:
+            trace.update(error="reverted", output=error)
+            diamond_call.update(error="reverted", output=error)
+            delegate[0].update(error="reverted", output=error)
+        return dict(receipt=receipt, transaction=tx, trace=trace, block=block)
+
+    cut = transaction(1, evidence.selector("diamondCut((address,uint8,bytes4[])[],address,bytes)"), safe=True)
+    cut_receipt = cut["receipt"]
+    cut["row"] = dict(case="upgrade-cut", blockHash=cut_receipt["blockHash"], callPath=[0],
+                      transactionHash=cut_receipt["transactionHash"])
+    witnesses = dict(cut=cut, observations={}, rejections={})
+    for index, (selected, item) in enumerate(rows.items(), 2):
+        observations = item["evidence"]["main"] = {}
+        if item["mutability"] == "view":
+            block = {"hash": anchor["hash"], "number": anchor["number"]}
+            reference = dict(file="observed-views.jsonl", line=index, blockHash=block["hash"])
+            observations["read"] = reference
+            row = dict(request=dict(to=diamond, data=selected), to=diamond, selector=selected,
+                       result="0x" + "00" * 31 + "01", status="0x1", blockNumber=block["number"], blockHash=block["hash"])
+            sample = dict(row=row, block=block)
+        else:
+            case, signature, error = installers.get(selected, (None, None, None))
+            payload = selected + ("00" * 31 + "01") * signature.count("address") if case else selected
+            sample = transaction(index, payload, error, item["facetAddress"], safe=bool(case))
+            receipt = sample["receipt"]
+            file = f'execution/{receipt["blockHash"]}-{receipt["transactionHash"]}-trace.json'
+            reference = dict(file=file, transactionHash=receipt["transactionHash"],
+                             blockHash=receipt["blockHash"], callPath=[0] if case else [])
+            observations["reverted" if case else "direct"] = reference
+            if case:
+                reference["case"] = case
+                row = dict(case=case, status="0x0", selector=selected, to=diamond, sender=owner,
+                           calldata=payload, traceFile=file, callPath=[0], expectedError=error,
+                           blockNumber=receipt["blockNumber"], blockHash=receipt["blockHash"],
+                           transactionHash=receipt["transactionHash"], requiredState=list(evidence.FIELDS))
+                state = {field: {"retained": True} for field in evidence.FIELDS}
+                state["topology"]["owner"] = owner
+                witnesses["rejections"][case] = dict(row=row, state=dict(before=state, after=state.copy()))
+        witnesses["observations"][evidence._witness_key("main", reference)] = sample
+    coverage = dict(forkBlock=simulated["forkBlock"], forkBlockHash=simulated["forkBlockHash"], diamond=diamond,
+                    cutTransactionHash=cut_receipt["transactionHash"], sourceCommit=simulated["sourceCommit"],
+                    selectors=rows, postUpgradeBlock=anchor, counts=evidence.totals(rows))
+    return coverage, witnesses, artifacts

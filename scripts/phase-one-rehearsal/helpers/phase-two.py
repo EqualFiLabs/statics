@@ -11,6 +11,11 @@ from phase_two_runtime import (
 from execution_evidence import block, isolated, require, save
 import composed_lifecycle
 import configuration_lifecycle
+import coverage_baskets
+import coverage_configuration
+import coverage_markets
+import credit_composition_lifecycle
+import genesis_lifecycle
 import native_lifecycle
 import permissioned_lifecycle
 import position_lifecycle
@@ -40,8 +45,13 @@ LIFECYCLE = (
     *configuration_lifecycle.REWARD_POLICY, *native_lifecycle.NATIVE,
     *permissioned_lifecycle.PERMISSIONED, *configuration_lifecycle.CONFIGURE,
 )
+INSTALLER_CASES = frozenset(label for label, _, _ in coverage_configuration.INSTALLERS)
+ADDITIONAL_LIFECYCLE = {
+    *INSTALLER_CASES, *coverage_configuration.GOVERNANCE, *coverage_markets.MARKET_CASES,
+    coverage_baskets.CANCEL, *credit_composition_lifecycle.MANDATORY, *genesis_lifecycle.MANDATORY,
+}
 MANDATORY = {
-    *LIFECYCLE,
+    *LIFECYCLE, *ADDITIONAL_LIFECYCLE,
     "legacy-stake", "legacy-managed-ingress", "upgrade-late-rollback", "upgrade-cut",
     "general-cross-version-create", "general-zero-fee", "general-hook-attacker", "general-create", "general-second-create", "general-rebind",
     "general-liquidity", "general-swap-in", "general-swap-out", "general-second-liquidity", "general-second-swap",
@@ -94,7 +104,17 @@ def check_lifecycle(cases, anchor):
     require(setup["status"] == "0x1" and setup["blockHash"] == anchor["hash"]
             and setup["blockNumber"] == anchor["number"], "post-upgrade checkpoint drift")
     height = int(anchor["number"], 16)
-    require(int(cases["upgrade-cut"]["blockNumber"], 16) < height, "lifecycle checkpoint precedes cut")
+    upgrade = cases["upgrade-cut"]
+    require(int(upgrade["blockNumber"], 16) < height, "lifecycle checkpoint precedes cut")
+    for name in ADDITIONAL_LIFECYCLE:
+        row = cases.get(name)
+        require(row and int(row["blockNumber"], 16) > height, "additional lifecycle case precedes checkpoint: " + name)
+    for name, signature, error in coverage_configuration.INSTALLERS:
+        row = cases[name]
+        expected_selector, expected_error = ("0x" + keccak(value.encode())[:4].hex() for value in (signature, error))
+        require(row["status"] == "0x0" and row.get("selector") == expected_selector
+                and row.get("expectedError") == expected_error and row.get("to") == upgrade.get("to")
+                and row.get("sender") == upgrade.get("sender"), "invalid installed-state rejection: " + name)
     for name in LIFECYCLE:
         row = cases.get(name)
         require(row and row["status"] == "0x1" and int(row["blockNumber"], 16) > height,
@@ -115,16 +135,29 @@ def retained_lifecycle(run):
     with isolated(run) as start:
         # Zero fees restrict creation to the Safe. Exercise the paid public creator path.
         run.govern("lifecycle-pool-creation-fee", "setPoolCreationFee(uint256)", 1)
+        coverage_configuration.discover(run)
+        coverage_configuration.reject_installers(run)
+        coverage_baskets.cancel_staged_launch(run)
+        credit_composition_lifecycle.run_credit_composition(run)
         composed_lifecycle.exercise(run, transfer_and_exercise_controls)
         # Use the transferred empty position before subsequent markets mint other positions.
         configuration_lifecycle.exercise_reward_policy(run)
         native_lifecycle.exercise(run)
         permissioned_lifecycle.exercise(run)
+        treasury = run.scalar(run.diamond, "treasury()(address)")
         configuration_lifecycle.configure(run)
+        # Genesis contracts still bind the original treasury Safe.
+        run.govern(None, "setTreasury(address)", treasury)
+        coverage_configuration.governance(run)
+        genesis_lifecycle.run_genesis(run)
         observed = tuple(name for name in run.required if name not in prior)
-        require(observed == LIFECYCLE, "incomplete or out-of-order lifecycle evidence")
-        for name in observed:
+        require(tuple(name for name in observed if name not in ADDITIONAL_LIFECYCLE) == LIFECYCLE,
+                "incomplete or out-of-order lifecycle evidence")
+        require(ADDITIONAL_LIFECYCLE <= set(observed), "missing additional post-cut cases")
+        for name in LIFECYCLE:
             require(run.required[name]["status"] == "0x1", "unsuccessful lifecycle case: " + name)
+        for name in INSTALLER_CASES:
+            require(run.required[name]["status"] == "0x0", "installed integration accepted reinstallation: " + name)
     return start
 
 
@@ -527,6 +560,9 @@ class PhaseTwo(Rehearsal):
     def settlement(self):
         key = self.basket_keys[0]
         basket_zero = key[0].lower() == self.token.lower()
+        pool = self.pool_id(key)
+        require(self.scalar(self.diamond, coverage_baskets.ACCRUAL, pool) is False,
+                "new Basket pool has eligible rewards before holder maturity")
         for asset in (key[0], key[1]):
             self.approve(asset, self.candidate["router"])
         forged = data("authorizeBasketPoolSettlement(bytes32,int256,uint8)", self.pool_id(key), 0, 0)
@@ -551,6 +587,8 @@ class PhaseTwo(Rehearsal):
         forged_claim = data("authorizeBasketPoolClaim(bytes32,address,address,uint256)", self.pool_id(key), self.token, self.alice, 1)
         self.send("basket-claim-forged", self.diamond, forged_claim, error="OnlyRegisteredBasketHook(address,address)")
         self.warp(25 * 3600)
+        require(self.scalar(self.diamond, coverage_baskets.ACCRUAL, pool) is True,
+                "mature holders did not make the Basket pool eligible for rewards")
         self.approve(self.token, self.diamond)
         before = self.holder_reserve(self.basket_id, self.token)
         self.send("basket-holder-funding", self.diamond,
@@ -803,8 +841,13 @@ class PhaseTwo(Rehearsal):
                     self.send("basket-pol-close" if not recorded_close else None, self.diamond,
                               data("closeProtocolPolPosition(uint256,uint256,uint256,uint256)", position, 0, 0, self.deadline()), sender=self.owner)
                     recorded_close = True
+            asset = (self.weth, self.statics)[index]
+            require(self.scalar(self.diamond, coverage_baskets.UNWOUND, self.basket_id, asset) is False,
+                    "Basket liquidity marked unwound before withdrawal")
             self.send("basket-unwind" if index == 0 else None, self.diamond,
-                      data("unwindBasketLiquidity(uint256,address)", self.basket_id, (self.weth, self.statics)[index]))
+                      data("unwindBasketLiquidity(uint256,address)", self.basket_id, asset))
+            require(self.scalar(self.diamond, coverage_baskets.UNWOUND, self.basket_id, asset) is True,
+                    "Basket liquidity not marked unwound after withdrawal")
         self.send("basket-unwind-replay", self.diamond,
                   data("unwindBasketLiquidity(uint256,address)", self.basket_id, self.weth),
                   error="BasketLiquidityAlreadyUnwound(uint256,address)")
@@ -1249,11 +1292,11 @@ if __name__ == "__main__":
     from credit_evidence import check_credit_cases
     from wallet_evidence import check_wallet_cases
     from release import run_matrix
+    lifecycle_start = retained_lifecycle(run)
     credit_start = block(run)
+    require(credit_start == lifecycle_start, "credit and retained lifecycle started at different blocks")
     run_credit_cases(run, run.root / "credit-cases")
     run.credit_evidence = check_credit_cases(run.root, run.candidate, run.fixture, credit_start)
-    lifecycle_start = retained_lifecycle(run)
-    require(credit_start == lifecycle_start, "credit and retained lifecycle started at different blocks")
     run_matrix(run, Path(os.environ["STATICS_REHEARSAL_RELEASE_DIR"]))
     run_cases(run, run.root / "wallet-cases")
     run.wallet_evidence = check_wallet_cases(run.root, run.candidate, run.fixture)

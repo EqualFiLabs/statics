@@ -1,3 +1,4 @@
+from copy import deepcopy
 import importlib.util
 import json
 from pathlib import Path
@@ -5,6 +6,9 @@ import tempfile
 import tomllib
 import unittest
 from unittest.mock import patch
+
+from test_selector_evidence import qualified_fixture
+from selector_evidence import INSTALLERS
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/phase-two-rehearsal/production-preflight.py"
@@ -462,10 +466,15 @@ class ProductionPreflightInputTest(unittest.TestCase):
                 broken._assert_action_semantics("basket-prepare", missing_factory)
 
     def test_release_manifest_and_artifact_digests_are_recomputed(self):
-        selectors = {f"0x{index:08x}": "Facet" for index in range(353)}
+        original = json.loads((p.ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
         conversion = {p.selector(signature): "BasketConversionFacet" for signature in p.CONVERSION_SIGNATURES}
         credit = {p.selector(signature): "BasketCreditConversionFacet" for signature in p.CREDIT_SIGNATURES}
         lending = {p.selector(signature): "LendingFacet" for signature in (p.CREDIT_FEE_VIEW, p.CREDIT_FEE_SETTER)}
+        selectors = {selected: "Facet" for facet in original["facets"] for selected in facet["selectors"]
+                     if selected not in (conversion | credit | lending)}
+        selectors.update({p.selector(signature): "Facet" for _, signature, _ in INSTALLERS})
+        selectors.update({f"0x{index:08x}": "Facet" for index in range(353 - len(selectors))})
+        self.assertEqual(len(selectors | conversion | credit | lending), 364)
         block, block_hash = 150_000_000, "0x" + "c" * 64
         simulated = dict(facetCount=52, selectorCount=364, sourceCommit="candidate", forkBlock=block,
                          forkBlockHash=block_hash, contracts={
@@ -478,7 +487,6 @@ class ProductionPreflightInputTest(unittest.TestCase):
                          })
         for index, selected in enumerate(selectors):
             simulated["contracts"][f"facet-{index % 49}"]["selectors"].append(selected)
-        original = json.loads((p.ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
         wallets = dict(core=original["diamond"].lower(), sha256="a" * 64,
                        postUpgradeBlock=dict(number=hex(block + 99), hash="0x" + "b" * 64),
                        cases={case: dict(receipts=count, reverted=errors)
@@ -492,27 +500,28 @@ class ProductionPreflightInputTest(unittest.TestCase):
                                                     feeKinds=[0, 1, 2] if size == 4 else [0, 1],
                                                     maxGas=dict.fromkeys(p.CREDIT_SIGNATURES, 100_000))
                               for size in SIZES})
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        destination = Path(temporary.name)
+        coverage, witnesses, artifacts = qualified_fixture(destination, original, simulated, wallets["postUpgradeBlock"])
         evidence = dict(chainId=4663, checkedSha256=p.digest(simulated), sourceCommit="candidate",
                         walletCases=wallets, creditCases=credits, forkBlock=block, forkBlockHash=block_hash)
-        rows = {key: dict(facet=role, mutability="view", origin="new", evidence={})
-                for key, role in (selectors | conversion | credit | lending).items()}
-        coverage = dict(forkBlock=block, forkBlockHash=block_hash, diamond=original["diamond"].lower(),
-                        cutTransactionHash="0x" + "4" * 64, sourceCommit="candidate", selectors=rows,
-                        postUpgradeBlock=wallets["postUpgradeBlock"], counts=p.selector_totals(rows))
         evidence["selectorCoverage"] = dict(sha256=p.digest(coverage), counts=coverage["counts"],
-                                            cutTransactionHash=coverage["cutTransactionHash"])
+                                            cutTransactionHash=coverage["cutTransactionHash"],
+                                            witnessesSha256=p.digest(witnesses))
         release = dict(format=3, commit="candidate", rehearsal=evidence,
                        conversion=dict(forkBlock=block, forkBlockHash=block_hash,
                                        postUpgradeBlock=wallets["postUpgradeBlock"]),
-                       contracts={name: {} for name in p.ROLES.values()})
+                       contracts={name: {"artifactSha256": p.digest(artifacts[name])} if name in artifacts else {}
+                                  for name in set(p.ROLES.values()) | set(artifacts)})
         release["releaseId"] = p.digest(release)
-        self.assertEqual(p.validate_release_manifest(release, simulated, coverage), selectors | conversion | credit | lending)
+        self.assertEqual(p.validate_release_manifest(release, simulated, coverage, witnesses, destination), selectors | conversion | credit | lending)
         wrong_facet = json.loads(json.dumps(simulated))
         wrong_facet["contracts"]["facet-LendingFacet"]["artifact"] = "BasketAdminFacet"
         with self.assertRaisesRegex(ValueError, "credit allocation routing"):
             p.selector_inventory(wrong_facet)
         with self.assertRaisesRegex(ValueError, "coverage digest"):
-            p.validate_release_manifest(release, simulated, {})
+            p.validate_release_manifest(release, simulated, {}, witnesses, destination)
         for field, value in [("counts", {}), ("selectors", {}), ("postUpgradeBlock", {}),
                              ("sourceCommit", "other"), ("cutTransactionHash", "0x" + "5" * 64)]:
             drift = coverage | {field: value}
@@ -521,25 +530,25 @@ class ProductionPreflightInputTest(unittest.TestCase):
             del changed["releaseId"]
             changed["releaseId"] = p.digest(changed)
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "selector coverage"):
-                p.validate_release_manifest(changed, simulated, drift)
+                p.validate_release_manifest(changed, simulated, drift, witnesses, destination)
         no_wallets = json.loads(json.dumps(release))
         del no_wallets["rehearsal"]["walletCases"]
         del no_wallets["releaseId"]
         no_wallets["releaseId"] = p.digest(no_wallets)
         with self.assertRaises(ValueError):
-            p.validate_release_manifest(no_wallets, simulated, coverage)
+            p.validate_release_manifest(no_wallets, simulated, coverage, witnesses, destination)
 
         missing = {key: value for key, value in release.items() if key != "releaseId"}
         missing["contracts"] = {}
         missing["releaseId"] = p.digest(missing)
         with self.assertRaisesRegex(ValueError, "qualified deployment"):
-            p.validate_release_manifest(missing, simulated, coverage)
+            p.validate_release_manifest(missing, simulated, coverage, witnesses, destination)
         changed = json.loads(json.dumps(release))
         changed["format"] = 1
         with self.assertRaisesRegex(ValueError, "manifest digest"):
-            p.validate_release_manifest(changed, simulated, coverage)
+            p.validate_release_manifest(changed, simulated, coverage, witnesses, destination)
         with self.assertRaisesRegex(ValueError, "inventory digest"):
-            p.validate_release_manifest(release, simulated | {"forkBlock": block + 1}, coverage)
+            p.validate_release_manifest(release, simulated | {"forkBlock": block + 1}, coverage, witnesses, destination)
         for field, value in [("forkBlock", block + 1), ("forkBlockHash", "0x" + "a" * 64),
                              ("postUpgradeBlock", {})]:
             changed = json.loads(json.dumps(release))
@@ -547,7 +556,83 @@ class ProductionPreflightInputTest(unittest.TestCase):
             del changed["releaseId"]
             changed["releaseId"] = p.digest(changed)
             with self.subTest(field=field), self.assertRaises(ValueError):
-                p.validate_release_manifest(changed, simulated, coverage)
+                p.validate_release_manifest(changed, simulated, coverage, witnesses, destination)
+
+        def reject(adjust, message):
+            report = deepcopy(coverage)
+            proof = deepcopy(witnesses)
+            adjust(report, proof)
+            revised = deepcopy(release)
+            revised["rehearsal"]["selectorCoverage"].update(
+                sha256=p.digest(report), witnessesSha256=p.digest(proof), counts=report["counts"])
+            del revised["releaseId"]
+            revised["releaseId"] = p.digest(revised)
+            with self.assertRaisesRegex(ValueError, message):
+                p.validate_release_manifest(revised, simulated, report, proof, destination)
+
+        from selector_evidence import _witness_key, totals
+
+        case, signature, _ = INSTALLERS[0]
+        rejected = p.selector(signature)
+        ref = coverage["selectors"][rejected]["evidence"]["main"]["reverted"]
+        rejected_file = _witness_key("main", ref)
+        writes = {key for key, item in coverage["selectors"].items() if "direct" in item["evidence"]["main"]}
+        write = sorted(writes)[0]
+        write_ref = coverage["selectors"][write]["evidence"]["main"]["direct"]
+        write_file = _witness_key("main", write_ref)
+        read = next(item["evidence"]["main"]["read"] for item in coverage["selectors"].values()
+                    if item["mutability"] == "view")
+        read_file = _witness_key("main", read)
+
+        reject(lambda report, proof: proof["rejections"].pop(case), "witness set")
+        reject(lambda report, proof: proof["rejections"][case]["row"].update(sender=self.owner), "case identity drift")
+        reject(lambda report, proof: proof["observations"][rejected_file]["trace"]["calls"][0].update(
+            {"from": self.owner}), "exact already-installed guard")
+        reject(lambda report, proof: proof["observations"][rejected_file]["trace"]["calls"][0].update(
+            output="0x" + "00" * 4), "exact already-installed guard")
+        reject(lambda report, proof: proof["observations"][rejected_file]["trace"]["calls"][0].update(
+            output=ref.get("output", proof["rejections"][case]["row"]["expectedError"]) + "00"), "exact already-installed guard")
+        reject(lambda report, proof: proof["rejections"][case]["row"].update(case="arbitrary"),
+               "case identity drift")
+        reject(lambda report, proof: report["selectors"][rejected]["evidence"]["main"]["reverted"].update(case="arbitrary"),
+               "exact installed-state case")
+        reject(lambda report, proof: proof["rejections"][case]["row"].update(selector=write), "case identity drift")
+        reject(lambda report, proof: proof["rejections"][case]["state"]["after"].update(tokens={}),
+               "rollback evidence drift")
+        reject(lambda report, proof: proof["observations"][write_file]["trace"]["calls"][0].update(to=self.owner),
+               "unexpected facet")
+        reject(lambda report, proof: proof["observations"][write_file]["trace"]["calls"][0].update(error="reverted"),
+               "facet outcome differs")
+        reject(lambda report, proof: proof["observations"][rejected_file]["trace"]["calls"][0]["calls"][0].update(
+            output="0x" + "00" * 4), "installed facet returned different revert data")
+        reject(lambda report, proof: proof["observations"][rejected_file]["trace"]["calls"][0]["calls"][0].pop("error"),
+               "facet outcome differs")
+        reject(lambda report, proof: report["selectors"][write]["evidence"]["main"]["direct"].update(callPath=[-1]),
+               "invalid trace path")
+        reject(lambda report, proof: proof["observations"][read_file]["row"].update(result="0x01"), "ABI witness drift")
+        reject(lambda report, proof: report["selectors"][write].update(mutability="view"), "frozen ABI")
+        reject(lambda report, proof: report["selectors"].pop(write), "inventory drift")
+        reject(lambda report, proof: report["selectors"].update({"0xff000000": report["selectors"][write]}),
+               "inventory drift")
+
+        def replace_qualified_rejection(report, _):
+            rows = report["selectors"]
+            rows[write]["evidence"], rows[rejected]["evidence"] = rows[rejected]["evidence"], rows[write]["evidence"]
+            report["counts"] = totals(rows)
+
+        reject(replace_qualified_rejection, "exact installed-state case")
+
+        def roll_back_parent(report, proof):
+            sample = proof["observations"][write_file]
+            nested = sample["trace"]
+            payload = "0x12345678"
+            sample["trace"] = nested | {"to": self.owner, "input": payload, "error": "reverted", "calls": [nested]}
+            sample["transaction"].update(to=self.owner, input=payload)
+            sample["receipt"].update(to=self.owner, status="0x0")
+            occurrence = report["selectors"][write]["evidence"]["main"].pop("direct")
+            report["selectors"][write]["evidence"]["main"]["nested"] = occurrence | {"callPath": [0]}
+
+        reject(roll_back_parent, "success rolled back")
 
         misrouted = json.loads(json.dumps(simulated))
         misrouted["contracts"]["facet-BasketConversionFacet"]["selectors"][0], misrouted["contracts"]["facet-0"]["selectors"][0] = (

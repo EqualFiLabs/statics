@@ -2,6 +2,7 @@
 pragma solidity 0.8.33;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
@@ -9,6 +10,8 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {SwapParams, ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {IStaticsFlashAssetBorrower} from "../../../src/interfaces/IStaticsFlashAssetBorrower.sol";
+import {IStaticsFlashBorrower} from "../../../src/interfaces/IStaticsFlashBorrower.sol";
 
 /// @dev Disposable ordinary constituent used to exercise the sixteen-asset basket ceiling.
 contract PhaseTwoRehearsalAsset is ERC20 {
@@ -35,8 +38,52 @@ contract PhaseTwoRehearsalAsset is ERC20 {
 }
 
 /// @dev Disposable fork actor. No privileged protocol storage access or cheatcodes.
-contract PhaseTwoRehearsalActor {
+contract PhaseTwoRehearsalActor is IStaticsFlashBorrower, IStaticsFlashAssetBorrower {
+    using SafeERC20 for IERC20;
+
+    address private transient flashDiamond;
+    error InvalidFlashCallback();
+
     function execute(address target, bytes calldata data) external payable returns (bytes memory result) {
+        return _execute(target, data);
+    }
+
+    function executeFlash(address diamond, bytes calldata data) external {
+        if (flashDiamond != address(0)) revert InvalidFlashCallback();
+        flashDiamond = diamond;
+        _execute(diamond, data);
+        flashDiamond = address(0);
+    }
+
+    function onStaticsFlashLoan(
+        address initiator,
+        uint256,
+        address[] calldata assets,
+        uint256[] calldata amounts,
+        uint256[] calldata fees,
+        bytes calldata
+    ) external returns (bytes32) {
+        _authenticateFlash(initiator);
+        for (uint256 i; i < assets.length; ++i) {
+            IERC20(assets[i]).forceApprove(msg.sender, amounts[i] + fees[i]);
+        }
+        return keccak256("IStaticsFlashBorrower.onStaticsFlashLoan");
+    }
+
+    function onStaticsFlashLoanAsset(address initiator, address asset, uint256 amount, uint256 fee, bytes calldata)
+        external
+        returns (bytes32)
+    {
+        _authenticateFlash(initiator);
+        IERC20(asset).forceApprove(msg.sender, amount + fee);
+        return keccak256("IStaticsFlashAssetBorrower.onStaticsFlashLoanAsset");
+    }
+
+    function _authenticateFlash(address initiator) private view {
+        if (msg.sender != flashDiamond || initiator != address(this)) revert InvalidFlashCallback();
+    }
+
+    function _execute(address target, bytes calldata data) private returns (bytes memory result) {
         bool success;
         (success, result) = target.call{value: msg.value}(data);
         if (!success) {
