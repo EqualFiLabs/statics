@@ -76,6 +76,18 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         return LibBasketCreditQuote.quoteBorrow(borrower, draw);
     }
 
+    function _repaySelective(uint256 loanId, bytes calldata amounts) internal {
+        LibLoanSettlement.repaySelective(
+            loanId, msg.sender, LibLoanSettlement.validateRepayment(loanId, amounts), false
+        );
+    }
+
+    function _extendSelective(uint256 loanId, bytes calldata grossFees) internal returns (uint256[] memory received) {
+        LibLending.Loan storage current = LibLending.requireLoan(loanId);
+        uint256 length = LibBasket.requireBasket(current.basketId).assets.length;
+        return LibLoanSettlement.extendSelective(loanId, msg.sender, LibPackedAmounts.decode(grossFees, length), false);
+    }
+
     function repay(uint256 loanId) external nonReentrant {
         LibLoanSettlement.repay(loanId, msg.sender, new uint256[](0), false);
     }

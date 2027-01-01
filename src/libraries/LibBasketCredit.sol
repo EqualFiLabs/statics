@@ -2,6 +2,7 @@
 pragma solidity 0.8.33;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IStaticsBasketToken} from "../interfaces/IStaticsBasketToken.sol";
 import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {LibBasket} from "./LibBasket.sol";
@@ -9,6 +10,7 @@ import {LibCustody} from "./LibCustody.sol";
 
 library LibBasketCredit {
     error CreditDisabled();
+    error InexactCreditDebit(address asset, uint256 required, uint256 spent);
     error InexactCreditTransfer(address asset, uint256 required, uint256 received);
     error InvalidWalletLockChange(uint256 previous, uint256 locked, uint256 burned);
     error CreditImpairmentChanged(uint256 basketId);
@@ -141,6 +143,14 @@ library LibBasketCredit {
             IStaticsBasketToken(token).closeCredit(borrower, previous - locked, burned);
         }
         emit IStaticsLending.WalletCreditLockChanged(basketId, borrower, previous, locked, burned);
+    }
+
+    function pullExact(bytes32 account, address asset, address payer, uint256 amount) internal {
+        uint256 beforeBalance = IERC20(asset).balanceOf(payer);
+        uint256 received = LibCustody.pullAndReserve(account, asset, payer, amount);
+        if (received != amount) revert InexactCreditTransfer(asset, amount, received);
+        uint256 spent = positiveDifference(beforeBalance, IERC20(asset).balanceOf(payer));
+        if (spent != amount) revert InexactCreditDebit(asset, amount, spent);
     }
 
     function pushExact(bytes32 account, address asset, address receiver, uint256 amount) internal {

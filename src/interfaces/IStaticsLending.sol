@@ -122,6 +122,17 @@ interface IStaticsLending {
         uint256 previousPrincipal,
         uint256 principal
     );
+    event LoanRepaid(uint256 indexed loanId, address indexed borrower, uint256 indexed basketId, address payer);
+    event LoanExtended(uint256 indexed loanId, address indexed borrower, uint256 indexed basketId, uint40 maturity);
+    event LoanExtensionFeePaid(
+        uint256 indexed loanId,
+        address indexed borrower,
+        uint256 indexed basketId,
+        address asset,
+        uint256 requiredFee,
+        uint256 receivedFee
+    );
+    event LoanClosed(uint256 indexed loanId, address indexed borrower, uint256 indexed basketId);
     event WalletCreditLockChanged(
         uint256 indexed basketId,
         address indexed borrower,

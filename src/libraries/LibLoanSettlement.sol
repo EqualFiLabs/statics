@@ -4,14 +4,18 @@ pragma solidity 0.8.33;
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IStaticsBasketErrors} from "../interfaces/IStaticsBasketErrors.sol";
 import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
+import {IStaticsBasketToken} from "../interfaces/IStaticsBasketToken.sol";
 import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 import {LibBasket} from "./LibBasket.sol";
+import {LibBasketCredit} from "./LibBasketCredit.sol";
+import {LibBasketCreditQuote} from "./LibBasketCreditQuote.sol";
 import {LibBasketCreditRevenue} from "./LibBasketCreditRevenue.sol";
 import {LibBasketHolderRewards} from "./LibBasketHolderRewards.sol";
 import {LibCustody} from "./LibCustody.sol";
 import {LibGlobalRewards} from "./LibGlobalRewards.sol";
 import {LibGovernance} from "./LibGovernance.sol";
 import {LibLending} from "./LibLending.sol";
+import {LibPackedAmounts} from "./LibPackedAmounts.sol";
 
 /// @notice Shared loan accounting for direct and exactly delivered conversion payments.
 library LibLoanSettlement {
@@ -20,6 +24,153 @@ library LibLoanSettlement {
     error LoanExpired(uint256 loanId, uint40 maturity);
     error InvalidLoanPaymentLength(uint256 expected, uint256 actual);
     error InexactLoanPayment(address asset, uint256 required, uint256 received);
+
+    error EmptyLoanPayment();
+    error LoanPaymentExceedsPrincipal(address asset, uint256 amount, uint256 principal);
+
+    function validateRepayment(uint256 loanId, bytes calldata packedAmounts) internal view returns (uint256[] memory) {
+        LibLending.Loan storage current = LibLending.requireLoan(loanId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
+        uint256[] memory amounts = LibPackedAmounts.decode(packedAmounts, configured.assets.length);
+        _validatePrincipalAmounts(loanId, current.basketId, configured.assets, amounts);
+        return amounts;
+    }
+
+    function repaySelective(uint256 loanId, address payer, uint256[] memory amounts, bool retained) internal {
+        LibLending.Loan memory current = LibLending.requireLoan(loanId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
+        uint256 mask = _validatePrincipalAmounts(loanId, current.basketId, configured.assets, amounts);
+        bytes32 account = LibCustody.basketAccount(current.basketId);
+        for (uint256 i; i < amounts.length; ++i) {
+            if (amounts[i] != 0) _collectPayment(account, configured.assets[i], payer, amounts[i], retained);
+        }
+        LibBasketCredit.enforceImpairmentUnchanged(current.basketId, mask);
+
+        LibLending.LendingStorage storage ls = LibLending.lendingStorage();
+        for (uint256 i; i < amounts.length; ++i) {
+            if (amounts[i] == 0) continue;
+            address asset = configured.assets[i];
+            uint256 principal = ls.principals[loanId][asset] - amounts[i];
+            settlePrincipal(
+                loanId, asset, principal, ls.walletAssets[current.basketId][current.borrower][asset].entitlement, 0
+            );
+        }
+        refreshWalletLock(current.basketId, current.borrower, configured.token);
+        emit IStaticsLending.LoanRepaid(loanId, current.borrower, current.basketId, payer);
+        closeSettledLoan(loanId, current, configured.assets);
+    }
+
+    function extendSelective(uint256 loanId, address payer, uint256[] memory amounts, bool retained)
+        internal
+        returns (uint256[] memory receivedAmounts)
+    {
+        LibLending.Loan storage current = requireExtension(loanId, payer);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
+        _checkAmounts(configured.assets.length, amounts.length);
+        uint256 maturity = uint256(current.maturity) + configured.loanDuration;
+        if (maturity > type(uint40).max) revert IStaticsBasketErrors.MaturityOverflow();
+
+        LibBasketHolderRewards.FeeSettlement memory fees = LibBasketHolderRewards.feeSettlement(current.basketId);
+        uint256[] memory required = extensionAmounts(loanId, configured);
+        for (uint256 i; i < amounts.length; ++i) {
+            address asset = configured.assets[i];
+            uint256 amount = amounts[i];
+            if (amount != required[i]) revert InexactLoanPayment(asset, required[i], amount);
+            if (amount != 0) _collectPayment(fees.sourceAccount, asset, payer, amount, retained);
+        }
+        requireExtension(loanId, payer);
+        // forge-lint: disable-next-line(unsafe-typecast)
+        current.maturity = uint40(maturity);
+        for (uint256 i; i < amounts.length; ++i) {
+            uint256 amount = amounts[i];
+            if (amount == 0) continue;
+            address asset = configured.assets[i];
+            LibBasketCreditRevenue.accrue(fees, loanId, asset, IStaticsLending.BasketCreditFeeKind.Extension, amount);
+            emit IStaticsLending.LoanExtensionFeePaid(loanId, payer, current.basketId, asset, amount, amount);
+        }
+        emit IStaticsLending.LoanExtended(loanId, payer, current.basketId, current.maturity);
+        return amounts;
+    }
+
+    function settlePrincipal(
+        uint256 loanId,
+        address asset,
+        uint256 principal,
+        uint256 entitlement,
+        uint256 backingBurned
+    ) internal {
+        LibLending.Loan storage current = LibLending.requireLoan(loanId);
+        LibLending.WalletAsset storage wallet =
+            LibLending.lendingStorage().walletAssets[current.basketId][current.borrower][asset];
+        uint256 previousEntitlement = wallet.entitlement;
+        LibBasketCredit.WalletCustody memory beforeBook =
+            LibBasketCredit.walletCustody(wallet.principal, previousEntitlement);
+        uint256 previousPrincipal = LibLending.setPrincipal(loanId, asset, principal);
+        wallet.entitlement = entitlement;
+        LibBasketCredit.WalletCustody memory afterBook = LibBasketCredit.walletCustody(wallet.principal, entitlement);
+        LibBasketCredit.reconcileCustody(current.basketId, asset, beforeBook, afterBook, backingBurned);
+        if (previousPrincipal != principal) {
+            emit IStaticsLending.LoanPrincipalChanged(
+                loanId, current.borrower, current.basketId, asset, previousPrincipal, principal
+            );
+        }
+        if (previousEntitlement != entitlement || beforeBook.reserve != afterBook.reserve) {
+            emit IStaticsLending.ReleasedBackingChanged(
+                current.basketId,
+                current.borrower,
+                asset,
+                previousEntitlement,
+                entitlement,
+                beforeBook.reserve,
+                afterBook.reserve
+            );
+        }
+    }
+
+    function refreshWalletLock(uint256 basketId, address borrower, address token) internal returns (uint256 locked) {
+        locked = LibLending.requiredCreditLock(basketId, borrower);
+        uint256 previous = IStaticsBasketToken(token).lockedBalanceOf(borrower);
+        LibBasketCredit.applyWalletLock(basketId, borrower, token, previous, locked, 0);
+    }
+
+    function closeSettledLoan(uint256 loanId, LibLending.Loan memory current, address[] storage assets) internal {
+        LibLending.LendingStorage storage ls = LibLending.lendingStorage();
+        for (uint256 i; i < assets.length; ++i) {
+            if (ls.principals[loanId][assets[i]] != 0) return;
+        }
+        for (uint256 i; i < assets.length; ++i) {
+            delete ls.feeRemainders[loanId][assets[i]];
+        }
+        delete ls.loans[loanId];
+        emit IStaticsLending.LoanClosed(loanId, current.borrower, current.basketId);
+    }
+
+    function _validatePrincipalAmounts(
+        uint256 loanId,
+        uint256 basketId,
+        address[] storage assets,
+        uint256[] memory amounts
+    ) private view returns (uint256 mask) {
+        _checkAmounts(assets.length, amounts.length);
+        mask = LibBasket.basketStorage().impairedAssets[basketId];
+        LibLending.LendingStorage storage ls = LibLending.lendingStorage();
+        bool selected;
+        for (uint256 i; i < amounts.length; ++i) {
+            uint256 amount = amounts[i];
+            if (amount == 0) continue;
+            address asset = assets[i];
+            if (mask & (1 << i) != 0) revert LibBasketCreditQuote.ImpairedCreditAsset(asset);
+            uint256 principal = ls.principals[loanId][asset];
+            if (amount > principal) revert LoanPaymentExceedsPrincipal(asset, amount, principal);
+            selected = true;
+        }
+        if (!selected) revert EmptyLoanPayment();
+    }
+
+    function _collectPayment(bytes32 account, address asset, address payer, uint256 amount, bool retained) private {
+        if (retained) LibCustody.reserve(account, asset, amount);
+        else LibBasketCredit.pullExact(account, asset, payer, amount);
+    }
 
     function requireLoan(LibLending.LendingStorage storage ls, uint256 loanId)
         internal

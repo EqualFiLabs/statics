@@ -7,6 +7,7 @@
 // ============================================================================
 pragma solidity 0.8.33;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {LibBasket} from "./LibBasket.sol";
 import {LibBasketCredit} from "./LibBasketCredit.sol";
 
@@ -64,6 +65,20 @@ library LibLending {
         current.borrower = borrower;
         current.basketId = basketId;
         current.maturity = maturity;
+    }
+
+    function requiredCreditLock(uint256 basketId, address borrower) internal view returns (uint256) {
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
+        uint256 mask = LibBasket.basketStorage().impairedAssets[basketId];
+        LendingStorage storage ls = lendingStorage();
+        uint256 lots;
+        for (uint256 i; i < configured.assets.length; ++i) {
+            if (mask & (1 << i) != 0) continue;
+            WalletAsset storage wallet = ls.walletAssets[basketId][borrower][configured.assets[i]];
+            uint256 units = LibBasketCredit.unitsPerIncrement(configured.bundleAmounts[i], configured.creditIncrement);
+            lots = Math.max(lots, LibBasketCredit.lotsRequired(wallet.requiredBacking, wallet.entitlement, units));
+        }
+        return lots * configured.creditIncrement;
     }
 
     /// @dev Only for healthy legs. An impaired write-off must leave wallet history intact.
