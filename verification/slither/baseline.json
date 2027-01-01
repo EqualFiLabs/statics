@@ -162,6 +162,8 @@
     {"id": "c15de38f05e85e667930349c", "check": "reentrancy-no-eth", "impact": "Medium", "classification": "INTENTIONAL", "occurrences": 1},
     {"id": "0a8183757ec2404ac29addb7", "check": "reentrancy-no-eth", "impact": "Medium", "classification": "FALSE POSITIVE", "occurrences": 1},
     {"id": "e49bb1ac9d1e7fe86dbbbc06", "check": "reentrancy-no-eth", "impact": "Medium", "classification": "INTENTIONAL", "occurrences": 1},
+    {"id": "4e42fcf4a1fd59df51d860d4", "check": "uninitialized-local", "impact": "Medium", "classification": "FALSE POSITIVE", "occurrences": 1},
+    {"id": "68c44cd7e34d067180c78769", "check": "uninitialized-local", "impact": "Medium", "classification": "FALSE POSITIVE", "occurrences": 1},
     {"id": "9b322b447f7d4042170c6f5b", "check": "uninitialized-local", "impact": "Medium", "classification": "FALSE POSITIVE", "occurrences": 1},
     {"id": "ba736ef618ab528270deeb0b", "check": "uninitialized-local", "impact": "Medium", "classification": "FALSE POSITIVE", "occurrences": 1},
     {"id": "0bad037e5d0ca10e11efae80", "check": "uninitialized-local", "impact": "Medium", "classification": "FALSE POSITIVE", "occurrences": 1},
