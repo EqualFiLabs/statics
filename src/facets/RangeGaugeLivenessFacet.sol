@@ -9,15 +9,11 @@ pragma solidity 0.8.33;
 
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
-import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
-import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {IStaticsLiquidityManager} from "../interfaces/IStaticsLiquidityManager.sol";
-import {IStaticsGaugeIncentives} from "../interfaces/IStaticsGaugeIncentives.sol";
 import {IStaticsProtocolPools} from "../interfaces/IStaticsProtocolPools.sol";
 import {IStaticsRangeGauge} from "../interfaces/IStaticsRangeGauge.sol";
-import {LibBasketLiquidity} from "../libraries/LibBasketLiquidity.sol";
 import {LibRewardPayout} from "../libraries/LibRewardPayout.sol";
 import {LibCustody} from "../libraries/LibCustody.sol";
 import {LibDiamond} from "../libraries/LibDiamond.sol";
@@ -32,8 +28,6 @@ import {LibBasketManagerSettlement} from "../libraries/LibBasketManagerSettlemen
 
 /// @notice Exit, claim, forfeiture, recovery, and final reconciliation for public range gauges.
 contract RangeGaugeLivenessFacet is ReentrancyGuard {
-    using StateLibrary for IPoolManager;
-
     struct ClaimContext {
         uint256 positionId;
         PoolId poolId;
@@ -259,11 +253,7 @@ contract RangeGaugeLivenessFacet is ReentrancyGuard {
     }
 
     function _synchronizeAndSettle(PoolId poolId, PoolKey memory key, LibRangeGauge.LpLeg storage leg) private {
-        LibBasketLiquidity.LiquidityStorage storage ls = LibBasketLiquidity.liquidityStorage();
-        (, int24 liveTick,,) = IPoolManager(ls.poolManager).getSlot0(poolId);
-        uint40 currentTime = LibRangeGauge.timestamp40(block.timestamp);
-        IStaticsGaugeIncentives(address(this)).checkpointGaugePool(poolId);
-        LibRangeGauge.synchronizeTopology(poolId, key.tickSpacing, liveTick, currentTime);
+        LibGaugeRouting.synchronizeRangeTopology(poolId, key.tickSpacing);
         LibRangeGauge.settleLeg(poolId, leg);
     }
 

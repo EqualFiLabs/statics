@@ -175,7 +175,10 @@ contract SeriesMigrationFacet is IStaticsDollarSeriesMigration, ReentrancyGuard 
         oldLeg.accruedCollateral += amounts.collateralCredit;
 
         newSeriesId = migration.newSeriesId;
-        if (amounts.newPrincipal != 0) _stakeMigrated(ps, positionId, newSeriesId, amounts.newPrincipal);
+        if (amounts.newPrincipal != 0) {
+            LibPeriphery.creditRiskStake(ps, positionId, newSeriesId, amounts.newPrincipal);
+            emit IStaticsDollarRiskLiquidity.RiskSharesStaked(positionId, newSeriesId, address(0), amounts.newPrincipal);
+        }
         newPrincipal = amounts.newPrincipal;
         emit PositionMigrationSettled(
             positionId,
@@ -284,32 +287,5 @@ contract SeriesMigrationFacet is IStaticsDollarSeriesMigration, ReentrancyGuard 
         if (successorMigration.returned && !successorMigration.claimed) {
             revert SeriesMigrationReclaimPending(successorSeriesId);
         }
-    }
-
-    function _stakeMigrated(LibPeriphery.PS storage ps, uint256 positionId, uint256 seriesId, uint256 amount) private {
-        LibPeriphery.PositionLeg storage leg_ = ps.leg[positionId][seriesId];
-        LibPeriphery.SeriesBook storage book = ps.series[seriesId];
-        if (!leg_.exists) {
-            bytes32 legKey = LibPosition.dollarLegKey(seriesId);
-            if (!LibPosition.positionStorage().activeLeg[positionId][legKey]) {
-                LibPosition.activateLeg(positionId, LibPosition.DOLLAR_MODULE, bytes32(seriesId));
-            }
-            leg_.exists = true;
-            leg_.epoch = book.epoch;
-            leg_.collateralCheckpointRay = book.collateralProceeds[book.epoch].accPerStoredRay;
-            leg_.staticsDollarCheckpointRay = book.staticsDollarProceeds[book.epoch].accPerStoredRay;
-            leg_.staticsCheckpointRay = book.staticsProceeds[book.epoch].accPerStoredRay;
-            LibPeriphery.addSeries(ps, positionId, seriesId);
-        } else {
-            LibPeriphery.settleLeg(ps, positionId, seriesId);
-            LibPeriphery.clearZeroValueLiquidity(ps, positionId, seriesId);
-        }
-        uint256 storedAdded = LibPeriphery.addLiquidity(book, amount);
-        leg_.stored += storedAdded;
-        leg_.epoch = book.epoch;
-        leg_.collateralCheckpointRay = book.collateralProceeds[book.epoch].accPerStoredRay;
-        leg_.staticsDollarCheckpointRay = book.staticsDollarProceeds[book.epoch].accPerStoredRay;
-        leg_.staticsCheckpointRay = book.staticsProceeds[book.epoch].accPerStoredRay;
-        emit IStaticsDollarRiskLiquidity.RiskSharesStaked(positionId, seriesId, address(0), amount);
     }
 }

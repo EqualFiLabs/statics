@@ -11,6 +11,7 @@ import {IMorphoBlue, MorphoMarketId, MorphoMarketParams, MorphoPosition} from ".
 import {IStaticsMorpho} from "../interfaces/IStaticsMorpho.sol";
 import {StaticsMorphoAccount} from "../morpho/StaticsMorphoAccount.sol";
 import {LibPosition} from "../position/LibPosition.sol";
+import {LibCustody} from "./LibCustody.sol";
 import {LibPositionPortfolio} from "./LibPositionPortfolio.sol";
 
 library LibMorpho {
@@ -74,6 +75,12 @@ library LibMorpho {
     error InvalidPerformanceFee(uint256 feeBps);
     error InvalidOperatorShare(uint256 shareBps);
     error InvalidReceiver(address receiver);
+    error IncompatibleTokenTransfer(address token, uint256 expected, uint256 actual);
+
+    function pushExactUnreserved(address token, address receiver, uint256 amount) internal {
+        (uint256 spent, uint256 received) = LibCustody.pushUnreserved(token, receiver, amount, amount);
+        if (spent != amount || received != amount) revert IncompatibleTokenTransfer(token, amount, received);
+    }
 
     function morphoStorage() internal pure returns (MorphoStorage storage ms) {
         bytes32 slot = STORAGE_POSITION;

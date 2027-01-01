@@ -27,7 +27,6 @@ contract MorphoFacet is ReentrancyGuard {
     error InsufficientTrackedCollateral(uint256 requested, uint256 tracked);
     error BorrowSlippage(uint256 sharesBorrowed, uint256 maximum);
     error RepaySlippage(uint256 assetsRepaid, uint256 maximum);
-    error IncompatibleTokenTransfer(address token, uint256 expected, uint256 actual);
 
     function deployMorphoCollateral(uint256 positionId, bytes32 marketId_, uint256 assets) external nonReentrant {
         if (assets == 0) revert InvalidAmount();
@@ -62,7 +61,9 @@ contract MorphoFacet is ReentrancyGuard {
         IMorphoBlue(ms.morpho)
             .withdrawCollateral(config.params, assets, LibMorpho.accountAddress(positionId), address(this));
         uint256 received = IERC20(config.params.collateralToken).balanceOf(address(this)) - beforeBalance;
-        if (received != assets) revert IncompatibleTokenTransfer(config.params.collateralToken, assets, received);
+        if (received != assets) {
+            revert LibMorpho.IncompatibleTokenTransfer(config.params.collateralToken, assets, received);
+        }
         tracked.trackedCollateral -= assets;
         ms.staticsCollateral[positionId] -= assets;
         LibCustody.reserve(LibCustody.stakingAccount(), config.params.collateralToken, assets);
@@ -91,7 +92,7 @@ contract MorphoFacet is ReentrancyGuard {
         if (sharesBorrowed > maxBorrowShares) revert BorrowSlippage(sharesBorrowed, maxBorrowShares);
         uint256 receiverReceived = IERC20(ms.usdStx).balanceOf(receiver) - receiverBefore;
         if (receiverReceived != assetsBorrowed) {
-            revert IncompatibleTokenTransfer(ms.usdStx, assetsBorrowed, receiverReceived);
+            revert LibMorpho.IncompatibleTokenTransfer(ms.usdStx, assetsBorrowed, receiverReceived);
         }
         MorphoPosition memory actual = LibMorpho.actualPosition(positionId, marketId_);
         LibMorpho.syncDebtObligation(positionId, marketId_, actual.borrowShares);
@@ -108,23 +109,18 @@ contract MorphoFacet is ReentrancyGuard {
         LibMorpho.MarketConfig storage config = LibMorpho.requireMarket(marketId_);
         LibMorpho.MorphoStorage storage ms = LibMorpho.requireInitialized();
         uint256 received = LibCustody.pull(ms.usdStx, msg.sender, maxAssets);
-        if (received != maxAssets) revert IncompatibleTokenTransfer(ms.usdStx, maxAssets, received);
+        if (received != maxAssets) revert LibMorpho.IncompatibleTokenTransfer(ms.usdStx, maxAssets, received);
         IERC20(ms.usdStx).forceApprove(ms.morpho, maxAssets);
         (assetsRepaid, sharesRepaid) =
             IMorphoBlue(ms.morpho).repay(config.params, assets, shares, LibMorpho.accountAddress(positionId), "");
         IERC20(ms.usdStx).forceApprove(ms.morpho, 0);
         if (assetsRepaid > maxAssets) revert RepaySlippage(assetsRepaid, maxAssets);
         if (maxAssets > assetsRepaid) {
-            _pushExactUnreserved(ms.usdStx, msg.sender, maxAssets - assetsRepaid);
+            LibMorpho.pushExactUnreserved(ms.usdStx, msg.sender, maxAssets - assetsRepaid);
         }
         MorphoPosition memory actual = LibMorpho.actualPosition(positionId, marketId_);
         LibMorpho.syncDebtObligation(positionId, marketId_, actual.borrowShares);
         LibMorpho.deactivateIfEmpty(positionId, marketId_, actual);
         emit IStaticsMorpho.MorphoRepaid(positionId, marketId_, assetsRepaid, sharesRepaid);
-    }
-
-    function _pushExactUnreserved(address token, address receiver, uint256 amount) private {
-        (uint256 spent, uint256 received) = LibCustody.pushUnreserved(token, receiver, amount, amount);
-        if (spent != amount || received != amount) revert IncompatibleTokenTransfer(token, amount, received);
     }
 }

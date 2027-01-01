@@ -207,8 +207,11 @@ contract MorphoCollateralTest is StaticsTestBase {
         morphoApi.borrowMorphoUsd(positionId, marketId, 3 ether, 3 ether, alice);
         assertEq(morphoApi.morphoPositionMarket(positionId, marketId).borrowShares, 5 ether);
 
-        usdStx.approve(address(diamond), 5 ether);
-        morphoApi.repayMorphoUsd(positionId, marketId, 5 ether, 0, 5 ether);
+        usdStx.mint(alice, 1 ether);
+        usdStx.approve(address(diamond), 6 ether);
+        morphoApi.repayMorphoUsd(positionId, marketId, 5 ether, 0, 6 ether);
+        assertEq(usdStx.balanceOf(alice), 1 ether);
+        assertEq(usdStx.balanceOf(address(diamond)), 0);
         assertEq(morphoApi.morphoPositionMarket(positionId, marketId).borrowShares, 0);
         morphoApi.recallMorphoCollateral(positionId, marketId, 10 ether);
         assertEq(morphoApi.morphoPositionMarket(positionId, marketId).trackedCollateral, 0);
@@ -226,13 +229,15 @@ contract MorphoCollateralTest is StaticsTestBase {
         vm.stopPrank();
 
         address liquidator = makeAddr("helperLiquidator");
-        usdStx.mint(liquidator, 2 ether);
+        usdStx.mint(liquidator, 3 ether);
         vm.startPrank(liquidator);
-        usdStx.approve(address(diamond), 2 ether);
+        usdStx.approve(address(diamond), 3 ether);
         (uint256 seized, uint256 repaid) =
-            morphoApi.liquidateMorphoAndSync(positionId, marketId, 2 ether, 0, 2 ether, 2 ether, liquidator);
+            morphoApi.liquidateMorphoAndSync(positionId, marketId, 2 ether, 0, 3 ether, 2 ether, liquidator);
         vm.stopPrank();
 
+        assertEq(usdStx.balanceOf(liquidator), 1 ether);
+        assertEq(usdStx.balanceOf(address(diamond)), 0);
         assertEq(seized, 2 ether);
         assertEq(repaid, 2 ether);
         assertEq(stakingAsset.balanceOf(liquidator), 2 ether);

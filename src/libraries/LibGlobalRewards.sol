@@ -321,12 +321,8 @@ library LibGlobalRewards {
         uint256 length = position.optedInAssets.length;
         for (uint256 i; i < length; ++i) {
             address asset = position.optedInAssets[i];
-            RewardBook storage book = rs.books[asset];
-            _rollMatured(asset, book);
-            PositionSelection storage selection = position.selections[asset];
-            _ensureSelectionWeight(selection);
-            _settleEligible(rs, position, positionId, asset, selection, book);
-            _syncMatured(position, positionId, asset, selection, book);
+            (RewardBook storage book, PositionSelection storage selection) =
+                _rollAndSettleSelection(rs, position, positionId, asset);
             _increasePending(positionId, asset, selection, book, amount, multiplierBps);
         }
     }
@@ -338,12 +334,8 @@ library LibGlobalRewards {
         uint256 length = position.optedInAssets.length;
         for (uint256 i; i < length; ++i) {
             address asset = position.optedInAssets[i];
-            RewardBook storage book = rs.books[asset];
-            _rollMatured(asset, book);
-            PositionSelection storage selection = position.selections[asset];
-            _ensureSelectionWeight(selection);
-            _settleEligible(rs, position, positionId, asset, selection, book);
-            _syncMatured(position, positionId, asset, selection, book);
+            (RewardBook storage book, PositionSelection storage selection) =
+                _rollAndSettleSelection(rs, position, positionId, asset);
 
             uint256 pendingReduction = amount < selection.pendingStake ? amount : selection.pendingStake;
             if (pendingReduction != 0) {
@@ -468,9 +460,7 @@ library LibGlobalRewards {
             address asset = position.optedInAssets[i];
             RewardBook storage book = rs.books[asset];
             PositionSelection storage selection = position.selections[asset];
-            _ensureSelectionWeight(selection);
-            _settleEligible(rs, position, positionId, asset, selection, book);
-            _syncMatured(position, positionId, asset, selection, book);
+            _settleSelection(rs, position, positionId, asset, selection, book);
 
             uint256 previousEligibleWeight = selection.eligibleWeight;
             uint256 nextEligibleWeight = _weight(selection.eligibleStake, newMultiplierBps);
@@ -532,12 +522,7 @@ library LibGlobalRewards {
         RewardStorage storage rs = rewardStorage();
         StakePosition storage position = rs.positions[positionId];
         if (position.optedInIndexPlusOne[asset] == 0) return;
-        RewardBook storage book = rs.books[asset];
-        _rollMatured(asset, book);
-        PositionSelection storage selection = position.selections[asset];
-        _ensureSelectionWeight(selection);
-        _settleEligible(rs, position, positionId, asset, selection, book);
-        _syncMatured(position, positionId, asset, selection, book);
+        _rollAndSettleSelection(rs, position, positionId, asset);
     }
 
     function pending(uint256 positionId, address asset) internal view returns (uint256 amount) {
@@ -803,7 +788,19 @@ library LibGlobalRewards {
         );
     }
 
-    function _settleEligible(
+    function _rollAndSettleSelection(
+        RewardStorage storage rs,
+        StakePosition storage position,
+        uint256 positionId,
+        address asset
+    ) private returns (RewardBook storage book, PositionSelection storage selection) {
+        book = rs.books[asset];
+        _rollMatured(asset, book);
+        selection = position.selections[asset];
+        _settleSelection(rs, position, positionId, asset, selection, book);
+    }
+
+    function _settleSelection(
         RewardStorage storage rs,
         StakePosition storage position,
         uint256 positionId,
@@ -811,6 +808,7 @@ library LibGlobalRewards {
         PositionSelection storage selection,
         RewardBook storage book
     ) private {
+        _ensureSelectionWeight(selection);
         uint256 priorIndex = selection.checkpointRay;
         uint256 added;
         if (selection.eligibleWeight != 0 && book.indexRay > priorIndex) {
@@ -820,6 +818,7 @@ library LibGlobalRewards {
         }
         selection.checkpointRay = book.indexRay;
         emit IStaticsGlobalRewards.PositionRewardSettled(positionId, asset, added);
+        _syncMatured(position, positionId, asset, selection, book);
     }
 
     function _increaseClaimable(RewardStorage storage rs, StakePosition storage position, address asset, uint256 amount)

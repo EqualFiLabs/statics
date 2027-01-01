@@ -652,6 +652,30 @@ contract PeripherySecurityRegressionTest is Test, IERC1155Receiver {
         assertEq(staking.riskLiquidity(positionId, successorSeriesId).effectiveShares, successorPrincipal);
     }
 
+    function test_MigratedStakeAddsToExistingSuccessorLeg() public {
+        (, uint256 shares) = _deposit(alice, 3 ether);
+        uint256 positionId = _createAndStake(alice, shares);
+
+        oracle.setPriceWad(4_000e18);
+        transition.startSeriesTransition(PROFILE_ID);
+        seriesMigration.processSeriesTransition(SERIES_ID);
+        vm.warp(block.timestamp + transition.SERIES_TRANSITION_DELAY());
+        uint256 successorSeriesId = transition.finalizeSeriesTransition(SERIES_ID);
+        seriesMigration.processSeriesTransition(SERIES_ID);
+
+        (, uint256 directShares) = _deposit(alice, 1 ether);
+        vm.startPrank(alice);
+        staking.stakeRiskShares(positionId, successorSeriesId, directShares);
+        assertEq(staking.riskLiquidity(positionId, successorSeriesId).effectiveShares, directShares);
+        (, uint256 migratedShares) = seriesMigration.settleSeriesMigration(positionId, SERIES_ID);
+        vm.stopPrank();
+
+        assertGt(migratedShares, 0);
+        assertEq(staking.riskLiquidity(positionId, SERIES_ID).effectiveShares, 0);
+        assertEq(staking.riskLiquidity(positionId, successorSeriesId).effectiveShares, directShares + migratedShares);
+        assertEq(staticsDollarRisk.balanceOf(deployment.diamond, successorSeriesId), directShares + migratedShares);
+    }
+
     function test_CancelledSuccessorMigrationMustReclaimBeforeLatePredecessorRecovery() public {
         (uint256 aliceDollars, uint256 aliceShares) = _deposit(alice, 3 ether);
         uint256 alicePosition = _createAndStake(alice, aliceShares);

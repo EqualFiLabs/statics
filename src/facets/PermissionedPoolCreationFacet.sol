@@ -10,11 +10,9 @@ pragma solidity 0.8.33;
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
-import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
-import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -25,6 +23,7 @@ import {LibBasketLiquidity} from "../libraries/LibBasketLiquidity.sol";
 import {LibDiamond} from "../libraries/LibDiamond.sol";
 import {LibGovernance} from "../libraries/LibGovernance.sol";
 import {LibPermissionedPools} from "../libraries/LibPermissionedPools.sol";
+import {LibPoolCreation} from "../libraries/LibPoolCreation.sol";
 import {LibProtocolPoolFee} from "../libraries/LibProtocolPoolFee.sol";
 import {LibBasket} from "../libraries/LibBasket.sol";
 
@@ -33,11 +32,6 @@ contract PermissionedPoolCreationFacet is ReentrancyGuard {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
-    uint256 private constant Q96 = 1 << 96;
-    bytes32 private constant EIP712_DOMAIN_TYPEHASH =
-        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
-    bytes32 private constant DOMAIN_NAME_HASH = keccak256(bytes("Statics Permissioned Pools"));
-    bytes32 private constant DOMAIN_VERSION_HASH = keccak256(bytes("1"));
     bytes32 private constant CREATE_TYPEHASH = keccak256(
         "CreatePermissionedPool(bytes32 poolId,uint160 sqrtPriceX96,address creator,address controller,bytes32 economicsHash,uint256 authorizationNonce,uint256 deadline,bytes32 agreementHash)"
     );
@@ -50,8 +44,6 @@ contract PermissionedPoolCreationFacet is ReentrancyGuard {
     error InvalidController(address controller);
     error InvalidTickSpacing(int24 tickSpacing);
     error InvalidNativeLpFee(uint24 lpFee);
-    error InvalidPoolPrice(uint160 sqrtPriceBPerAX96);
-    error InvalidEconomics();
     error DeadlineExpired(uint256 deadline);
     error InvalidCreatorAuthorization(address creator);
     error AuthorizationNonceAlreadyUsed(address creator, uint256 nonce);
@@ -140,8 +132,8 @@ contract PermissionedPoolCreationFacet is ReentrancyGuard {
         if (!_validController(params.controller)) revert InvalidController(params.controller);
         if (!LibProtocolPoolFee.isValidTickSpacing(params.tickSpacing)) revert InvalidTickSpacing(params.tickSpacing);
         if (!LibProtocolPoolFee.isValidStaticLpFee(params.lpFee)) revert InvalidNativeLpFee(params.lpFee);
-        _validateEconomics(params.economics);
-        quote.sqrtPriceX96 = _sortedSqrtPrice(params.tokenA, params.tokenB, params.sqrtPriceBPerAX96);
+        LibPermissionedPools.validateEconomics(params.economics);
+        quote.sqrtPriceX96 = LibPoolCreation.sortedSqrtPrice(params.tokenA, params.tokenB, params.sqrtPriceBPerAX96);
         quote.key = PoolKey({
             currency0: params.tokenA < params.tokenB ? Currency.wrap(params.tokenA) : Currency.wrap(params.tokenB),
             currency1: params.tokenA < params.tokenB ? Currency.wrap(params.tokenB) : Currency.wrap(params.tokenA),
@@ -165,62 +157,13 @@ contract PermissionedPoolCreationFacet is ReentrancyGuard {
                 sqrtPriceX96,
                 params.creator,
                 params.controller,
-                _economicsHash(params.economics),
+                LibPermissionedPools.economicsHash(params.economics),
                 params.authorizationNonce,
                 params.deadline,
                 params.agreementHash
             )
         );
-        return keccak256(abi.encodePacked("\x19\x01", _domainSeparator(), structHash));
-    }
-
-    function _economicsHash(IStaticsPermissionedSwapFeeHook.PoolEconomics calldata economics)
-        private
-        pure
-        returns (bytes32)
-    {
-        IStaticsPermissionedSwapFeeHook.FeeAllocation calldata a = economics.allocation;
-        return keccak256(
-            abi.encode(
-                economics.venueFeeBps,
-                economics.additionalRewardRestrictedMask,
-                a.creatorShareBps,
-                a.treasuryShareBps,
-                a.staticsStakerShareBps,
-                a.basketStakerShareBps
-            )
-        );
-    }
-
-    function _domainSeparator() private view returns (bytes32) {
-        return keccak256(
-            abi.encode(EIP712_DOMAIN_TYPEHASH, DOMAIN_NAME_HASH, DOMAIN_VERSION_HASH, block.chainid, address(this))
-        );
-    }
-
-    function _sortedSqrtPrice(address tokenA, address tokenB, uint160 sqrtPriceBPerAX96)
-        private
-        pure
-        returns (uint160 sqrtPriceX96)
-    {
-        if (sqrtPriceBPerAX96 == 0) revert InvalidPoolPrice(sqrtPriceBPerAX96);
-        uint256 sorted =
-            tokenA < tokenB ? uint256(sqrtPriceBPerAX96) : Math.mulDiv(Q96, Q96, uint256(sqrtPriceBPerAX96));
-        if (sorted > type(uint160).max) revert InvalidPoolPrice(sqrtPriceBPerAX96);
-        sqrtPriceX96 = uint160(sorted);
-        if (sqrtPriceX96 < TickMath.MIN_SQRT_PRICE || sqrtPriceX96 >= TickMath.MAX_SQRT_PRICE) {
-            revert InvalidPoolPrice(sqrtPriceBPerAX96);
-        }
-    }
-
-    function _validateEconomics(IStaticsPermissionedSwapFeeHook.PoolEconomics calldata economics) private pure {
-        IStaticsPermissionedSwapFeeHook.FeeAllocation calldata a = economics.allocation;
-        uint256 total = uint256(a.creatorShareBps) + uint256(a.treasuryShareBps) + uint256(a.staticsStakerShareBps)
-            + uint256(a.basketStakerShareBps);
-        if (
-            economics.venueFeeBps > 10_000 || economics.additionalRewardRestrictedMask > 3 || total != 10_000
-                || a.basketStakerShareBps != 0
-        ) revert InvalidEconomics();
+        return LibPermissionedPools.authorizationDigest(structHash);
     }
 
     function _validController(address controller) private view returns (bool valid) {
