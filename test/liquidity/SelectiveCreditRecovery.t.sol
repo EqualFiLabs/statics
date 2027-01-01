@@ -112,7 +112,10 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
         vm.prank(alice);
         (uint256 loanId,) = credit.borrow(draw, alice);
         _assertBooks();
-        assertEq(credit.walletCredit(basketId, alice).freeBacking[1], 20_000e6);
+        IStaticsLending.WalletCredit memory wallet = credit.walletCredit(basketId, alice);
+        assertEq(wallet.freeBacking[1], 20_000e6);
+        assertEq(wallet.requiredLockedShares, credit.requiredCreditLock(basketId, alice));
+        assertEq(wallet.spendableShares + wallet.requiredLockedShares, token.balanceOf(alice));
 
         vm.prank(alice);
         assetB.approve(address(diamond), 8_000e6);

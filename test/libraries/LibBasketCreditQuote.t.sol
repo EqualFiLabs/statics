@@ -252,7 +252,8 @@ contract LibBasketCreditQuoteTest is Test {
         external
         returns (IStaticsLending.BorrowQuote memory result)
     {
-        result = LibBasketCreditQuote.authorizeBorrow(borrower, draw).quote;
+        LibBasket.Basket storage configured = LibBasket.requireBasket(draw.basketId);
+        result = LibBasketCreditQuote.authorizeBorrow(borrower, draw, configured).quote;
         uint256 loanId = draw.increase ? draw.loanId : LibLending.openLoan(draw.basketId, borrower, result.maturity);
         for (uint256 i; i < result.assets.length; ++i) {
             if (result.gross[i] != 0) {

@@ -7,6 +7,7 @@
 // ============================================================================
 pragma solidity 0.8.33;
 
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IStaticsBasketErrors} from "../interfaces/IStaticsBasketErrors.sol";
 import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {LibBasket} from "./LibBasket.sol";
@@ -16,6 +17,7 @@ import {LibBasketCreditRevenue} from "./LibBasketCreditRevenue.sol";
 import {LibBasketHolderRewards} from "./LibBasketHolderRewards.sol";
 import {LibLending} from "./LibLending.sol";
 import {LibLoanSettlement} from "./LibLoanSettlement.sol";
+import {LibPackedAmounts} from "./LibPackedAmounts.sol";
 
 library LibLoanOrigination {
     struct DrawRecipients {
@@ -28,12 +30,45 @@ library LibLoanOrigination {
         internal
         returns (uint256 loanId, uint256[] memory net)
     {
+        _validateRecipients(recipients);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(draw.basketId);
+        LibBasketCreditQuote.DrawPreview memory preview =
+            LibBasketCreditQuote.authorizeBorrow(recipients.borrower, draw, configured);
+        return _originate(draw, recipients, configured, preview);
+    }
+
+    function originateToZap(
+        IStaticsLending.Draw calldata draw,
+        DrawRecipients memory recipients,
+        LibBasket.Basket storage configured
+    ) internal returns (uint256 loanId, uint256[] memory net, uint256[] memory startingBalances) {
+        LibBasketCreditQuote.DrawTerms memory terms;
+        uint256 count = configured.assets.length;
+        terms.gross = LibPackedAmounts.decode(draw.gross, count);
+        startingBalances = new uint256[](count);
+        for (uint256 i; i < count; ++i) {
+            if (terms.gross[i] != 0) {
+                startingBalances[i] = IERC20(configured.assets[i]).balanceOf(recipients.principalReceiver);
+            }
+        }
+        _validateRecipients(recipients);
+        LibBasketCreditQuote.DrawPreview memory preview =
+            LibBasketCreditQuote.authorizeDecodedBorrow(recipients.borrower, draw, configured, terms);
+        (loanId, net) = _originate(draw, recipients, configured, preview);
+    }
+
+    function _validateRecipients(DrawRecipients memory recipients) private view {
         if (recipients.eventReceiver == address(0) || recipients.principalReceiver == address(this)) {
             revert IStaticsBasketErrors.InvalidReceiver();
         }
-        LibBasketCreditQuote.DrawPreview memory preview =
-            LibBasketCreditQuote.authorizeBorrow(recipients.borrower, draw);
-        LibBasket.Basket storage configured = LibBasket.requireBasket(draw.basketId);
+    }
+
+    function _originate(
+        IStaticsLending.Draw calldata draw,
+        DrawRecipients memory recipients,
+        LibBasket.Basket storage configured,
+        LibBasketCreditQuote.DrawPreview memory preview
+    ) private returns (uint256 loanId, uint256[] memory net) {
         loanId = draw.increase
             ? draw.loanId
             : LibLending.openLoan(draw.basketId, recipients.borrower, preview.quote.maturity);

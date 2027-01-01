@@ -73,17 +73,27 @@ library LibLending {
     }
 
     function requiredCreditLock(uint256 basketId, address borrower) internal view returns (uint256) {
-        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
+        return requiredCreditLock(basketId, borrower, LibBasket.requireBasket(basketId));
+    }
+
+    function requiredCreditLock(uint256 basketId, address borrower, LibBasket.Basket storage configured)
+        internal
+        view
+        returns (uint256)
+    {
         uint256 mask = LibBasket.basketStorage().impairedAssets[basketId];
         LendingStorage storage ls = lendingStorage();
+        uint256 increment = configured.creditIncrement;
         uint256 lots = 0;
         for (uint256 i; i < configured.assets.length; ++i) {
             if (mask & (1 << i) != 0) continue;
             WalletAsset storage wallet = ls.walletAssets[basketId][borrower][configured.assets[i]];
-            uint256 units = LibBasketCredit.unitsPerIncrement(configured.bundleAmounts[i], configured.creditIncrement);
-            lots = Math.max(lots, LibBasketCredit.lotsRequired(wallet.requiredBacking, wallet.entitlement, units));
+            uint256 assetLots = LibBasketCredit.creditLockLots(
+                wallet.requiredBacking, wallet.entitlement, configured.bundleAmounts[i], increment
+            );
+            lots = Math.max(lots, assetLots);
         }
-        return lots * configured.creditIncrement;
+        return lots * increment;
     }
 
     /// @dev The wallet and basket must match the validated loan and healthy asset.

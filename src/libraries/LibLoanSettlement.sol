@@ -36,9 +36,26 @@ library LibLoanSettlement {
         return amounts;
     }
 
-    function repay(uint256 loanId, address payer, uint256[] memory amounts, bool retained) internal {
+    function repay(uint256 loanId, address payer, bytes calldata packedAmounts) internal {
         LibLending.Loan memory current = LibLending.requireLoan(loanId);
         LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
+        uint256[] memory amounts = LibPackedAmounts.decode(packedAmounts, configured.assets.length);
+        _repay(loanId, payer, current, configured, amounts, false);
+    }
+
+    function repayRetained(uint256 loanId, address payer, uint256[] memory amounts) internal {
+        LibLending.Loan memory current = LibLending.requireLoan(loanId);
+        _repay(loanId, payer, current, LibBasket.requireBasket(current.basketId), amounts, true);
+    }
+
+    function _repay(
+        uint256 loanId,
+        address payer,
+        LibLending.Loan memory current,
+        LibBasket.Basket storage configured,
+        uint256[] memory amounts,
+        bool retained
+    ) private {
         uint256 mask = _validatePrincipalAmounts(loanId, current.basketId, configured.assets, amounts);
         bytes32 account = LibCustody.basketAccount(current.basketId);
         for (uint256 i; i < amounts.length; ++i) {
@@ -54,7 +71,7 @@ library LibLoanSettlement {
             LibLending.WalletAsset storage wallet = ls.walletAssets[current.basketId][current.borrower][asset];
             settlePrincipal(loanId, current, wallet, asset, principal, wallet.entitlement, 0);
         }
-        refreshWalletLock(current.basketId, current.borrower, configured.token);
+        refreshWalletLock(current.basketId, current.borrower, configured);
         emit IStaticsLending.LoanRepaid(loanId, current.borrower, current.basketId, payer);
         closeSettledLoan(loanId, current, configured.assets);
     }
@@ -63,11 +80,12 @@ library LibLoanSettlement {
         LibLending.Loan memory current = LibLending.requireLoan(loanId);
         if (borrower != current.borrower) revert UnauthorizedBorrower(loanId, borrower);
         LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
-        uint256[] memory amounts = validateRepayment(loanId, packedAmounts);
+        uint256[] memory amounts = LibPackedAmounts.decode(packedAmounts, configured.assets.length);
+        _validatePrincipalAmounts(loanId, current.basketId, configured.assets, amounts);
         for (uint256 i; i < amounts.length; ++i) {
             if (amounts[i] != 0) _offsetLeg(loanId, configured.assets[i], amounts[i], current);
         }
-        refreshWalletLock(current.basketId, borrower, configured.token);
+        refreshWalletLock(current.basketId, borrower, configured);
         closeSettledLoan(loanId, current, configured.assets);
     }
 
@@ -102,12 +120,30 @@ library LibLoanSettlement {
         emit IStaticsLending.ReleasedBackingClaimed(basketId, borrower, asset, amount);
     }
 
-    function extend(uint256 loanId, address payer, uint256[] memory amounts, bool retained)
-        internal
-        returns (uint256[] memory receivedAmounts)
-    {
-        LibLending.Loan storage current = requireExtension(loanId, payer);
+    function extend(uint256 loanId, address payer, bytes calldata packedAmounts) internal returns (uint256[] memory) {
+        LibLending.Loan storage current = LibLending.requireLoan(loanId);
         LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
+        uint256[] memory amounts = LibPackedAmounts.decode(packedAmounts, configured.assets.length);
+        _requireExtensionsEnabled();
+        _validateExtensionLoan(loanId, payer, current);
+        LibBasket.enforceActive(configured, current.basketId);
+        _extend(loanId, payer, current, configured, amounts, false);
+        return amounts;
+    }
+
+    function extendRetained(uint256 loanId, address payer, uint256[] memory amounts) internal {
+        LibLending.Loan storage current = requireExtension(loanId, payer);
+        _extend(loanId, payer, current, LibBasket.requireBasket(current.basketId), amounts, true);
+    }
+
+    function _extend(
+        uint256 loanId,
+        address payer,
+        LibLending.Loan storage current,
+        LibBasket.Basket storage configured,
+        uint256[] memory amounts,
+        bool retained
+    ) private {
         _checkAmounts(configured.assets.length, amounts.length);
         uint256 maturity = uint256(current.maturity) + configured.loanDuration;
         if (maturity > type(uint40).max) revert IStaticsBasketErrors.MaturityOverflow();
@@ -131,7 +167,6 @@ library LibLoanSettlement {
             emit IStaticsLending.LoanExtensionFeePaid(loanId, payer, current.basketId, asset, amount, amount);
         }
         emit IStaticsLending.LoanExtended(loanId, payer, current.basketId, current.maturity);
-        return amounts;
     }
 
     /// @dev The wallet must correspond to the validated loan and healthy asset.
@@ -169,8 +204,12 @@ library LibLoanSettlement {
         }
     }
 
-    function refreshWalletLock(uint256 basketId, address borrower, address token) internal returns (uint256 locked) {
-        locked = LibLending.requiredCreditLock(basketId, borrower);
+    function refreshWalletLock(uint256 basketId, address borrower, LibBasket.Basket storage configured)
+        internal
+        returns (uint256 locked)
+    {
+        locked = LibLending.requiredCreditLock(basketId, borrower, configured);
+        address token = configured.token;
         uint256 previous = IStaticsBasketToken(token).lockedBalanceOf(borrower);
         LibBasketCredit.applyWalletLock(basketId, borrower, token, previous, locked, 0);
     }
@@ -179,7 +218,7 @@ library LibLoanSettlement {
         LibLending.Loan memory current = LibLending.requireLoan(loanId);
         LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
         if (!closeSettledLoan(loanId, current, configured.assets)) revert LoanHasHealthyPrincipal(loanId);
-        refreshWalletLock(current.basketId, current.borrower, configured.token);
+        refreshWalletLock(current.basketId, current.borrower, configured);
     }
 
     function closeSettledLoan(uint256 loanId, LibLending.Loan memory current, address[] storage assets)
@@ -229,13 +268,21 @@ library LibLoanSettlement {
     }
 
     function requireExtension(uint256 loanId, address caller) internal view returns (LibLending.Loan storage current) {
+        _requireExtensionsEnabled();
+        current = LibLending.requireLoan(loanId);
+        _validateExtensionLoan(loanId, caller, current);
+        LibBasket.enforceActive(LibBasket.requireBasket(current.basketId), current.basketId);
+    }
+
+    function _requireExtensionsEnabled() private view {
         if (LibGovernance.governanceStorage().pausedActions & LibGovernance.PAUSE_EXTEND != 0) {
             revert IStaticsBasketErrors.ActionPaused(LibGovernance.PAUSE_EXTEND);
         }
-        current = LibLending.requireLoan(loanId);
+    }
+
+    function _validateExtensionLoan(uint256 loanId, address caller, LibLending.Loan storage current) private view {
         if (caller != current.borrower) revert UnauthorizedBorrower(loanId, caller);
         if (block.timestamp > current.maturity) revert LoanExpired(loanId, current.maturity);
-        LibBasket.enforceActive(LibBasket.requireBasket(current.basketId), current.basketId);
     }
 
     function extensionAmounts(uint256 loanId, LibBasket.Basket storage configured)
