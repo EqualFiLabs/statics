@@ -163,7 +163,7 @@ library SelectiveCreditInvariantOracle {
         return amount / unit + (amount % unit == 0 ? 0 : 1);
     }
 
-    function positiveDifference(uint256 left, uint256 right) private pure returns (uint256) {
+    function positiveDifference(uint256 left, uint256 right) internal pure returns (uint256) {
         return left > right ? left - right : 0;
     }
 }
