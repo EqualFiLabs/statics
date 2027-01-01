@@ -132,6 +132,12 @@ interface IStaticsLending {
         uint256 requiredFee,
         uint256 receivedFee
     );
+    event LoanOffset(
+        uint256 indexed loanId, address indexed borrower, uint256 indexed basketId, address asset, uint256 amount
+    );
+    event ReleasedBackingClaimed(
+        uint256 indexed basketId, address indexed borrower, address indexed asset, uint256 amount
+    );
     event LoanClosed(uint256 indexed loanId, address indexed borrower, uint256 indexed basketId);
     event WalletCreditLockChanged(
         uint256 indexed basketId,

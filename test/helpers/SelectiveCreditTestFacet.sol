@@ -2,6 +2,11 @@
 pragma solidity 0.8.33;
 
 import {LendingFacet} from "../../src/facets/LendingFacet.sol";
+import {LibBasket} from "../../src/libraries/LibBasket.sol";
+import {LibBasketCredit} from "../../src/libraries/LibBasketCredit.sol";
+import {LibCustody} from "../../src/libraries/LibCustody.sol";
+import {LibDiamond} from "../../src/libraries/LibDiamond.sol";
+import {LibLending} from "../../src/libraries/LibLending.sol";
 import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
 
 /// @dev Exercises staged credit internals through the production Diamond before the ABI switch.
@@ -16,6 +21,40 @@ contract SelectiveCreditTestFacet is LendingFacet {
 
     function repaySelective(uint256 loanId, bytes calldata amounts) external nonReentrant {
         _repaySelective(loanId, amounts);
+    }
+
+    function offsetSelective(uint256 loanId, bytes calldata amounts) external nonReentrant {
+        _offsetSelective(loanId, amounts);
+    }
+
+    function claimReleased(uint256 basketId, address asset, uint256 amount) external nonReentrant {
+        _claimReleased(basketId, asset, amount);
+    }
+
+    function walletCredit(uint256 basketId, address borrower) external view returns (WalletCredit memory) {
+        return _walletCredit(basketId, borrower);
+    }
+
+    /// @dev Seed a balanced recovery cash position before the recovery path is available to the tests.
+    function seedReleased(uint256 basketId, address borrower, address asset, uint256 amount, address emptyToken)
+        external
+    {
+        LibDiamond.enforceIsContractOwner();
+        if (emptyToken != address(0)) {
+            LibBasket.Basket storage configured = LibBasket.basketStorage().baskets[basketId];
+            require(configured.token == address(0));
+            configured.token = emptyToken;
+            configured.assets.push(asset);
+            configured.bundleAmounts.push(1 ether);
+            configured.creditIncrement = 1;
+        }
+        LibLending.WalletAsset storage wallet = LibLending.lendingStorage().walletAssets[basketId][borrower][asset];
+        LibBasketCredit.pullExact(LibCustody.basketAccount(basketId), asset, msg.sender, amount);
+        LibBasketCredit.WalletCustody memory prior = LibBasketCredit.walletCustody(wallet.principal, wallet.entitlement);
+        wallet.entitlement += amount;
+        LibBasketCredit.reconcileCustody(
+            basketId, asset, prior, LibBasketCredit.walletCustody(wallet.principal, wallet.entitlement), 0
+        );
     }
 
     function extendSelective(uint256 loanId, bytes calldata grossFees)
@@ -37,11 +76,15 @@ contract SelectiveCreditTestFacet is LendingFacet {
 
 library SelectiveCreditTestTools {
     function install(address diamond) internal returns (SelectiveCreditTestFacet credit) {
-        bytes4[] memory selectors = new bytes4[](4);
+        bytes4[] memory selectors = new bytes4[](8);
         selectors[0] = SelectiveCreditTestFacet.borrowSelective.selector;
         selectors[1] = SelectiveCreditTestFacet.quoteSelectiveBorrow.selector;
         selectors[2] = SelectiveCreditTestFacet.repaySelective.selector;
         selectors[3] = SelectiveCreditTestFacet.extendSelective.selector;
+        selectors[4] = SelectiveCreditTestFacet.offsetSelective.selector;
+        selectors[5] = SelectiveCreditTestFacet.claimReleased.selector;
+        selectors[6] = SelectiveCreditTestFacet.walletCredit.selector;
+        selectors[7] = SelectiveCreditTestFacet.seedReleased.selector;
         IDiamondCut.FacetCut[] memory cuts = new IDiamondCut.FacetCut[](1);
         cuts[0] =
             IDiamondCut.FacetCut(address(new SelectiveCreditTestFacet()), IDiamondCut.FacetCutAction.Add, selectors);

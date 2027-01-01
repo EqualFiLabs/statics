@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {MockRevertingERC20} from "../mocks/MockERC20.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {LibBasketCreditQuote} from "../../src/libraries/LibBasketCreditQuote.sol";
 import {LibLending} from "../../src/libraries/LibLending.sol";
@@ -17,6 +19,7 @@ contract SelectiveCreditLifecycleTest is StaticsTestBase {
 
     function setUp() public override {
         super.setUp();
+        assetB = new MockRevertingERC20();
         address tokenAddress;
         (basketId, tokenAddress) = _createDefaultBasket(0, 0);
         token = StaticsBasketToken(tokenAddress);
@@ -109,6 +112,86 @@ contract SelectiveCreditLifecycleTest is StaticsTestBase {
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.LoanExpired.selector, sibling, maturity));
         credit.extendSelective(sibling, _packed(0, 0.025 ether));
+    }
+
+    function testFullOffsetUsesCommittedEntitlementWithoutMovingTokens() public {
+        uint256 loanId = _borrow(10 ether, 0);
+        _seedReleased(5 ether, 0);
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.UnauthorizedBorrower.selector, loanId, bob));
+        credit.offsetSelective(loanId, _packed(1 ether, 0));
+
+        vm.prank(alice);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                LibLoanSettlement.InsufficientReleasedBacking.selector, address(assetA), 6 ether, 5 ether
+            )
+        );
+        credit.offsetSelective(loanId, _packed(6 ether, 0));
+
+        _seedReleased(7 ether, 0);
+        uint256 diamondBefore = assetA.balanceOf(address(diamond));
+        uint256 borrowerBefore = assetA.balanceOf(alice);
+        vm.prank(alice);
+        credit.offsetSelective(loanId, _packed(10 ether, 0));
+        assertEq(assetA.balanceOf(address(diamond)), diamondBefore);
+        assertEq(assetA.balanceOf(alice), borrowerBefore);
+        assertEq(token.lockedBalanceOf(alice), 0);
+        assertEq(credit.walletCredit(basketId, alice).freeBacking[0], 2 ether);
+        vm.expectRevert(abi.encodeWithSelector(LibLending.LoanNotFound.selector, loanId));
+        credit.repaySelective(loanId, _packed(1, 0));
+
+        vm.prank(alice);
+        credit.claimReleased(basketId, address(assetA), 2 ether);
+        assertEq(assetA.balanceOf(alice) - borrowerBefore, 2 ether);
+        assertEq(credit.walletCredit(basketId, alice).freeBacking[0], 0);
+    }
+
+    function testBlockedClaimPreservesItsEntitlementAndAnotherClaimStillSucceeds() public {
+        _seedReleased(4 ether, 7 ether);
+        MockRevertingERC20(address(assetB)).setTransfersRevert(true);
+        vm.prank(alice);
+        vm.expectRevert(MockRevertingERC20.TransferBlocked.selector);
+        credit.claimReleased(basketId, address(assetB), 7 ether);
+        assertEq(credit.walletCredit(basketId, alice).freeBacking[1], 7 ether);
+
+        vm.prank(bob);
+        vm.expectRevert(
+            abi.encodeWithSelector(LibLoanSettlement.InsufficientReleasedBacking.selector, address(assetA), 1, 0)
+        );
+        credit.claimReleased(basketId, address(assetA), 1);
+        vm.prank(alice);
+        credit.claimReleased(basketId, address(assetA), 4 ether);
+        assertEq(assetA.balanceOf(alice), 4 ether);
+        assertEq(credit.walletCredit(basketId, alice).freeBacking[1], 7 ether);
+    }
+
+    function testReleasedClaimWithZeroBasketSupplyAndNoLiveDebt() public {
+        uint256 emptyBasketId = basketId + 1;
+        StaticsBasketToken empty =
+            new StaticsBasketToken("Empty", "EMPTY", address(diamond), emptyBasketId, IPoolManager(address(1)));
+        assetA.mint(address(this), 3 ether);
+        assetA.approve(address(diamond), 3 ether);
+        credit.seedReleased(emptyBasketId, alice, address(assetA), 3 ether, address(empty));
+        assertEq(empty.totalSupply(), 0);
+        assertEq(credit.walletCredit(emptyBasketId, alice).freeBacking[0], 3 ether);
+        vm.prank(alice);
+        credit.claimReleased(emptyBasketId, address(assetA), 3 ether);
+        assertEq(assetA.balanceOf(alice), 3 ether);
+        assertEq(credit.walletCredit(emptyBasketId, alice).freeBacking[0], 0);
+    }
+
+    function _seedReleased(uint256 first, uint256 second) private {
+        if (first != 0) {
+            assetA.mint(address(this), first);
+            assetA.approve(address(diamond), first);
+            credit.seedReleased(basketId, alice, address(assetA), first, address(0));
+        }
+        if (second != 0) {
+            assetB.mint(address(this), second);
+            assetB.approve(address(diamond), second);
+            credit.seedReleased(basketId, alice, address(assetB), second, address(0));
+        }
     }
 
     function _borrow(uint256 first, uint256 second) private returns (uint256 loanId) {

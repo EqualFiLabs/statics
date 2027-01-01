@@ -55,6 +55,41 @@ library LibBasketCreditQuote {
         uint256[] caps;
     }
 
+    function walletCredit(uint256 basketId, address borrower)
+        internal
+        view
+        returns (IStaticsLending.WalletCredit memory result)
+    {
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
+        result.assets = configured.assets;
+        result.creditIncrement = configured.creditIncrement;
+        result.recordedLockedShares = IStaticsBasketToken(configured.token).lockedBalanceOf(borrower);
+        result.requiredLockedShares = LibLending.requiredCreditLock(basketId, borrower);
+        result.spendableShares = IERC20(configured.token).balanceOf(borrower) - result.requiredLockedShares;
+
+        uint256 count = result.assets.length;
+        result.principals = new uint256[](count);
+        result.requiredBacking = new uint256[](count);
+        result.entitlement = new uint256[](count);
+        result.committedBacking = new uint256[](count);
+        result.freeBacking = new uint256[](count);
+        result.frozenBacking = new uint256[](count);
+        uint256 mask = LibBasket.basketStorage().impairedAssets[basketId];
+        LibLending.LendingStorage storage ls = LibLending.lendingStorage();
+        for (uint256 i; i < count; ++i) {
+            LibLending.WalletAsset storage wallet = ls.walletAssets[basketId][borrower][result.assets[i]];
+            result.entitlement[i] = wallet.entitlement;
+            if (mask & (1 << i) != 0) {
+                result.frozenBacking[i] = LibBasketCredit.positiveDifference(wallet.entitlement, wallet.principal);
+                continue;
+            }
+            result.principals[i] = wallet.principal;
+            result.requiredBacking[i] = wallet.requiredBacking;
+            result.committedBacking[i] = Math.min(wallet.entitlement, wallet.requiredBacking);
+            result.freeBacking[i] = LibBasketCredit.positiveDifference(wallet.entitlement, wallet.requiredBacking);
+        }
+    }
+
     function quoteBorrow(address borrower, IStaticsLending.Draw calldata draw)
         internal
         view

@@ -26,6 +26,8 @@ library LibLoanSettlement {
     error InexactLoanPayment(address asset, uint256 required, uint256 received);
 
     error EmptyLoanPayment();
+    error ZeroReleasedBackingClaim();
+    error InsufficientReleasedBacking(address asset, uint256 required, uint256 available);
     error LoanPaymentExceedsPrincipal(address asset, uint256 amount, uint256 principal);
 
     function validateRepayment(uint256 loanId, bytes calldata packedAmounts) internal view returns (uint256[] memory) {
@@ -58,6 +60,48 @@ library LibLoanSettlement {
         refreshWalletLock(current.basketId, current.borrower, configured.token);
         emit IStaticsLending.LoanRepaid(loanId, current.borrower, current.basketId, payer);
         closeSettledLoan(loanId, current, configured.assets);
+    }
+
+    function offsetSelective(uint256 loanId, address borrower, bytes calldata packedAmounts) internal {
+        LibLending.Loan memory current = LibLending.requireLoan(loanId);
+        if (borrower != current.borrower) revert UnauthorizedBorrower(loanId, borrower);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
+        uint256[] memory amounts = validateRepayment(loanId, packedAmounts);
+        for (uint256 i; i < amounts.length; ++i) {
+            if (amounts[i] != 0) _offsetLeg(loanId, configured.assets[i], amounts[i], current);
+        }
+        refreshWalletLock(current.basketId, borrower, configured.token);
+        closeSettledLoan(loanId, current, configured.assets);
+    }
+
+    function _offsetLeg(uint256 loanId, address asset, uint256 amount, LibLending.Loan memory current) private {
+        LibLending.LendingStorage storage ls = LibLending.lendingStorage();
+        uint256 entitlement = ls.walletAssets[current.basketId][current.borrower][asset].entitlement;
+        if (amount > entitlement) revert InsufficientReleasedBacking(asset, amount, entitlement);
+        settlePrincipal(loanId, asset, ls.principals[loanId][asset] - amount, entitlement - amount, 0);
+        emit IStaticsLending.LoanOffset(loanId, current.borrower, current.basketId, asset, amount);
+    }
+
+    function claimReleased(uint256 basketId, address borrower, address asset, uint256 amount) internal {
+        if (amount == 0) revert ZeroReleasedBackingClaim();
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
+        uint256 mask = LibBasket.basketStorage().impairedAssets[basketId];
+        if (mask & (1 << LibBasket.assetIndex(configured, basketId, asset)) != 0) {
+            revert LibBasketCreditQuote.ImpairedCreditAsset(asset);
+        }
+        LibLending.WalletAsset storage wallet = LibLending.lendingStorage().walletAssets[basketId][borrower][asset];
+        uint256 entitlement = wallet.entitlement;
+        uint256 free = LibBasketCredit.positiveDifference(entitlement, wallet.requiredBacking);
+        if (amount > free) revert InsufficientReleasedBacking(asset, amount, free);
+
+        uint256 reserve = entitlement - wallet.principal;
+        wallet.entitlement = entitlement - amount;
+        LibBasketCredit.pushExact(LibCustody.basketRecoveryAccount(basketId), asset, borrower, amount);
+        LibBasketCredit.enforceImpairmentUnchanged(basketId, mask);
+        emit IStaticsLending.ReleasedBackingChanged(
+            basketId, borrower, asset, entitlement, wallet.entitlement, reserve, reserve - amount
+        );
+        emit IStaticsLending.ReleasedBackingClaimed(basketId, borrower, asset, amount);
     }
 
     function extendSelective(uint256 loanId, address payer, uint256[] memory amounts, bool retained)
