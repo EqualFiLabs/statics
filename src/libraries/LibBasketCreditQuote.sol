@@ -55,6 +55,26 @@ library LibBasketCreditQuote {
         uint256[] caps;
     }
 
+    function loan(uint256 loanId) internal view returns (IStaticsLending.SelectiveLoanView memory result) {
+        LibLending.Loan storage current = LibLending.requireLoan(loanId);
+        result.loanId = loanId;
+        result.borrower = current.borrower;
+        result.basketId = current.basketId;
+        result.maturity = current.maturity;
+        result.recoverableAt = uint256(current.maturity) + LibLending.RECOVERY_GRACE_PERIOD;
+        result.assets = LibBasket.requireBasket(current.basketId).assets;
+        uint256 count = result.assets.length;
+        result.principals = new uint256[](count);
+        result.impairedPrincipals = new uint256[](count);
+        uint256 mask = LibBasket.basketStorage().impairedAssets[current.basketId];
+        LibLending.LendingStorage storage ls = LibLending.lendingStorage();
+        for (uint256 i; i < count; ++i) {
+            uint256 principal = ls.principals[loanId][result.assets[i]];
+            if (mask & (1 << i) == 0) result.principals[i] = principal;
+            else result.impairedPrincipals[i] = principal;
+        }
+    }
+
     function walletCredit(uint256 basketId, address borrower)
         internal
         view

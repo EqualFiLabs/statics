@@ -6,6 +6,7 @@ import {MockRevertingERC20} from "../mocks/MockERC20.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {LibBasketCreditQuote} from "../../src/libraries/LibBasketCreditQuote.sol";
 import {LibLending} from "../../src/libraries/LibLending.sol";
+import {LibLoanRecovery} from "../../src/libraries/LibLoanRecovery.sol";
 import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
@@ -179,6 +180,46 @@ contract SelectiveCreditLifecycleTest is StaticsTestBase {
         credit.claimReleased(emptyBasketId, address(assetA), 3 ether);
         assertEq(assetA.balanceOf(alice), 3 ether);
         assertEq(credit.walletCredit(emptyBasketId, alice).freeBacking[0], 0);
+    }
+
+    function testRecoveryEnforcesStrictGraceAndPaysOnlyTheActualPenalty() public {
+        uint256 first = _borrow(19 ether, 0);
+        uint256 sibling = _borrow(0, 10 ether);
+        IStaticsLending.SelectiveRecoveryQuote memory preview = credit.quoteSelectiveRecovery(first);
+        assertEq(preview.burnShares, 9.975 ether);
+        assertEq(preview.unlockedShares, 0.025 ether);
+        assertEq(preview.callerAmounts[0], 0.19 ether);
+        assertEq(preview.protocolAmounts[0], 0.76 ether);
+        assertEq(preview.callerAmounts[1], 0);
+        assertEq(preview.protocolAmounts[1], 0);
+        vm.warp(preview.recoverableAt);
+        vm.expectRevert(
+            abi.encodeWithSelector(LibLoanRecovery.LoanNotRecoverable.selector, first, preview.recoverableAt)
+        );
+        credit.recoverSelective(first);
+
+        vm.warp(preview.recoverableAt + 1);
+        uint256 supplyBefore = token.totalSupply();
+        vm.prank(bob);
+        credit.recoverSelective(first);
+        assertEq(supplyBefore - token.totalSupply(), preview.burnShares);
+        assertEq(assetA.balanceOf(bob), preview.callerAmounts[0]);
+        assertEq(assetB.balanceOf(bob), 0);
+        assertEq(credit.selectiveLoan(sibling).principals[1], 10 ether);
+        assertEq(credit.selectiveLoan(sibling).maturity + lending.recoveryGracePeriod(), preview.recoverableAt);
+        vm.expectRevert(abi.encodeWithSelector(LibLending.LoanNotFound.selector, first));
+        credit.recoverSelective(first);
+
+        // The first burn released enough B to settle the sibling without another burn.
+        preview = credit.quoteSelectiveRecovery(sibling);
+        assertEq(preview.burnShares, 0);
+        assertEq(preview.callerAmounts[1], 0.1 ether);
+        supplyBefore = token.totalSupply();
+        vm.prank(bob);
+        credit.recoverSelective(sibling);
+        assertEq(token.totalSupply(), supplyBefore);
+        assertEq(assetB.balanceOf(bob), 0.1 ether);
+        assertEq(credit.walletCredit(basketId, alice).freeBacking[1], 39.375 ether);
     }
 
     function _seedReleased(uint256 first, uint256 second) private {

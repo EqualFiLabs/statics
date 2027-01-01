@@ -331,6 +331,20 @@ library LibLoanSettlement {
         emit IStaticsLending.LoanExtended(loanId, current.maturity);
     }
 
+    /// @dev Permanently impaired wallet aggregates are historical. Write down raw debt
+    ///      exactly once without deriving new cash reserve from its smaller outstanding balance.
+    function writeOffSelectivePrincipal(uint256 loanId, address asset) internal {
+        LibLending.LendingStorage storage ls = LibLending.lendingStorage();
+        LibLending.Loan storage current = LibLending.requireLoan(loanId);
+        uint256 principal = ls.principals[loanId][asset];
+        if (principal == 0) return;
+        ls.outstandingPrincipal[current.basketId][asset] -= principal;
+        delete ls.principals[loanId][asset];
+        emit IStaticsLending.LoanImpairedPrincipalWrittenOff(
+            loanId, current.borrower, current.basketId, asset, principal
+        );
+    }
+
     function writeOffPrincipal(LibLending.LendingStorage storage ls, uint256 loanId, uint256 basketId, address asset)
         internal
     {

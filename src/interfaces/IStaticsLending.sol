@@ -138,6 +138,26 @@ interface IStaticsLending {
     event ReleasedBackingClaimed(
         uint256 indexed basketId, address indexed borrower, address indexed asset, uint256 amount
     );
+    event LoanRecovered(
+        uint256 indexed loanId,
+        address indexed borrower,
+        uint256 indexed basketId,
+        address caller,
+        uint256 burnedShares,
+        uint256 unlockedShares
+    );
+    event LoanImpairedPrincipalWrittenOff(
+        uint256 indexed loanId, address indexed borrower, uint256 indexed basketId, address asset, uint256 principal
+    );
+    event RecoveryPenaltyDistributed(
+        uint256 indexed loanId,
+        address indexed borrower,
+        uint256 indexed basketId,
+        address asset,
+        uint256 callerAmount,
+        uint256 callerReceived,
+        uint256 protocolAmount
+    );
     event LoanClosed(uint256 indexed loanId, address indexed borrower, uint256 indexed basketId);
     event WalletCreditLockChanged(
         uint256 indexed basketId,

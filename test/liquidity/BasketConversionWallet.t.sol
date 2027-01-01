@@ -8,6 +8,8 @@ import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {IStaticsPosition} from "../../src/interfaces/IStaticsPosition.sol";
 import {BasketConversionRequest} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
+import {SelectiveCreditTestFacet, SelectiveCreditTestTools} from "../helpers/SelectiveCreditTestFacet.sol";
 import {LibBasketConversion} from "../../src/libraries/LibBasketConversion.sol";
 import {BasketConversionBounds, BasketConversionStep} from "../../src/liquidity/StaticsBasketConversionRouter.sol";
 import {BasketConversionTestBase} from "../helpers/BasketConversionTestBase.sol";
@@ -77,23 +79,19 @@ contract BasketConversionWalletTest is BasketConversionTestBase {
         uint256 priorReserve = holderRewards.basketHolderRewardReserve(f.basketId, asset);
         assertEq(priorReserve, priorEarned);
 
-        vm.prank(alice);
-        (uint256 loanId,) = lending.borrow(f.basketId, 2 ether, alice);
-        IStaticsLending.LoanView memory loan = lending.loan(loanId);
-        assertEq(loan.borrower, alice);
-        assertEq(loan.feeShares, 0.02 ether);
-        assertEq(ledger.effectiveEligibleShares(), 9.98 ether);
+        SelectiveCreditTestFacet credit = SelectiveCreditTestTools.install(address(diamond));
+        uint256 loanId = _borrowSingleConstituent(credit, f.basketId);
+        assertEq(ledger.effectiveEligibleShares(), 10 ether);
 
-        // A 0.02-share burn releases 0.00002 underlying. The 45% holder allocation funds 9e12 units.
+        // The 1% fee on 2e15 gross funds the same 9e12 units at the 45% holder share.
         uint256 creditReward = 9e12;
         assertEq(holderRewards.basketHolderRewardReserve(f.basketId, asset) - priorReserve, creditReward);
-        // Indexing over the post-burn supply leaves one unit to reconcile when Alice exits.
-        uint256 earned = priorEarned + creditReward - 1;
+        uint256 earned = priorEarned + creditReward;
         assertEq(holderRewards.basketHolderEarned(f.basketId, alice, asset), earned);
         assertEq(holderRewards.basketHolderEarned(f.basketId, bob, asset), 0);
 
         _assertLockedSellsPreserveState(f, token);
-        _repay(loanId, loan);
+        _repay(credit, loanId);
         _assertFullExitAndClaim(f, token, asset, earned);
         assertEq(IStaticsPosition(address(diamond)).nextPositionId(), nextPosition);
     }
@@ -125,8 +123,8 @@ contract BasketConversionWalletTest is BasketConversionTestBase {
         assertEq(IERC20(f.token).balanceOf(alice), 0);
         assertEq(token.rewardLedger().effectiveEligibleShares(), 0);
         assertEq(holderRewards.basketHolderEarned(f.basketId, alice, asset), earned);
-        assertEq(holderRewards.basketHolderRewardReserve(f.basketId, asset), earned + 1);
-        assertEq(token.rewardLedger().treasuryDust(asset), 1);
+        assertEq(holderRewards.basketHolderRewardReserve(f.basketId, asset), earned);
+        assertEq(token.rewardLedger().treasuryDust(asset), 0);
 
         uint256 walletBefore = IERC20(asset).balanceOf(alice);
         uint256 treasuryBefore = globalRewards.treasuryAccrued(asset);
@@ -134,7 +132,7 @@ contract BasketConversionWalletTest is BasketConversionTestBase {
         assertEq(holderRewards.claimBasketHolderRewards(f.basketId, 2)[1], earned);
         assertEq(IERC20(asset).balanceOf(alice) - walletBefore, earned);
         assertEq(holderRewards.basketHolderEarned(f.basketId, alice, asset), 0);
-        assertEq(globalRewards.treasuryAccrued(asset) - treasuryBefore, 1);
+        assertEq(globalRewards.treasuryAccrued(asset) - treasuryBefore, 0);
         assertEq(holderRewards.basketHolderRewardReserve(f.basketId, asset), 0);
         assertEq(token.rewardLedger().treasuryDust(asset), 0);
         _assertBacking(f);
@@ -253,12 +251,24 @@ contract BasketConversionWalletTest is BasketConversionTestBase {
         }
     }
 
-    function _repay(uint256 loanId, IStaticsLending.LoanView memory loan) private {
+    function _borrowSingleConstituent(SelectiveCreditTestFacet credit, uint256 basketId) private returns (uint256 id) {
+        uint256[] memory gross = new uint256[](2);
+        gross[0] = 2e15;
+        IStaticsLending.Draw memory draw =
+            IStaticsLending.Draw(basketId, false, 0, LibPackedAmounts.pack(gross), 3 ether, "");
+        vm.prank(alice);
+        (id,) = credit.borrowSelective(draw, alice);
+        IStaticsLending.SelectiveLoanView memory loan = credit.selectiveLoan(id);
+        assertEq(loan.borrower, alice);
+        assertEq(loan.principals, gross);
+    }
+
+    function _repay(SelectiveCreditTestFacet credit, uint256 loanId) private {
+        IStaticsLending.SelectiveLoanView memory loan = credit.selectiveLoan(loanId);
+        assetA.mint(alice, 2e13);
         vm.startPrank(alice);
-        for (uint256 i; i < loan.assets.length; ++i) {
-            IERC20(loan.assets[i]).approve(address(diamond), loan.principals[i]);
-        }
-        lending.repay(loanId);
+        assetA.approve(address(diamond), loan.principals[0]);
+        credit.repaySelective(loanId, LibPackedAmounts.pack(loan.principals));
         vm.stopPrank();
     }
 
