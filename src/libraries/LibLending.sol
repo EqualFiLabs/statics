@@ -67,6 +67,15 @@ library LibLending {
         current.maturity = maturity;
     }
 
+    function activePrincipal(uint256 basketId, address asset) internal view returns (uint256 principal) {
+        principal = lendingStorage().outstandingPrincipal[basketId][asset];
+        uint256 mask = LibBasket.basketStorage().impairedAssets[basketId];
+        if (principal == 0 || mask == 0) return principal;
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
+        uint256 index = LibBasket.assetIndex(configured, basketId, asset);
+        if (mask & (1 << index) != 0) return 0;
+    }
+
     function requiredCreditLock(uint256 basketId, address borrower) internal view returns (uint256) {
         LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         uint256 mask = LibBasket.basketStorage().impairedAssets[basketId];

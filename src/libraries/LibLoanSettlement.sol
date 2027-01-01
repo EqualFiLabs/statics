@@ -26,6 +26,7 @@ library LibLoanSettlement {
     error InexactLoanPayment(address asset, uint256 required, uint256 received);
 
     error EmptyLoanPayment();
+    error LoanHasHealthyPrincipal(uint256 loanId);
     error ZeroReleasedBackingClaim();
     error InsufficientReleasedBacking(address asset, uint256 required, uint256 available);
     error LoanPaymentExceedsPrincipal(address asset, uint256 amount, uint256 principal);
@@ -177,16 +178,30 @@ library LibLoanSettlement {
         LibBasketCredit.applyWalletLock(basketId, borrower, token, previous, locked, 0);
     }
 
-    function closeSettledLoan(uint256 loanId, LibLending.Loan memory current, address[] storage assets) internal {
+    function closeImpaired(uint256 loanId) internal {
+        LibLending.Loan memory current = LibLending.requireLoan(loanId);
+        LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
+        if (!closeSettledLoan(loanId, current, configured.assets)) revert LoanHasHealthyPrincipal(loanId);
+        refreshWalletLock(current.basketId, current.borrower, configured.token);
+    }
+
+    function closeSettledLoan(uint256 loanId, LibLending.Loan memory current, address[] storage assets)
+        internal
+        returns (bool closed)
+    {
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
+        uint256 mask = LibBasket.basketStorage().impairedAssets[current.basketId];
         for (uint256 i; i < assets.length; ++i) {
-            if (ls.principals[loanId][assets[i]] != 0) return;
+            if (mask & (1 << i) == 0 && ls.principals[loanId][assets[i]] != 0) return false;
         }
         for (uint256 i; i < assets.length; ++i) {
-            delete ls.feeRemainders[loanId][assets[i]];
+            address asset = assets[i];
+            if (mask & (1 << i) != 0) writeOffSelectivePrincipal(loanId, asset);
+            delete ls.feeRemainders[loanId][asset];
         }
         delete ls.loans[loanId];
         emit IStaticsLending.LoanClosed(loanId, current.borrower, current.basketId);
+        return true;
     }
 
     function _validatePrincipalAmounts(

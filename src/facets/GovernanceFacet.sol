@@ -7,6 +7,7 @@
 // ============================================================================
 pragma solidity 0.8.33;
 
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {IStaticsGovernance} from "../interfaces/IStaticsGovernance.sol";
 import {IStaticsBasketImpairment} from "../interfaces/IStaticsBasketImpairment.sol";
@@ -19,7 +20,7 @@ import {LibGovernance} from "../libraries/LibGovernance.sol";
 import {LibProtocolPools} from "../libraries/LibProtocolPools.sol";
 import {LibBasketMarkets} from "../libraries/LibBasketMarkets.sol";
 
-contract GovernanceFacet is IStaticsGovernance, IStaticsNonSwapRevenue {
+contract GovernanceFacet is IStaticsGovernance, IStaticsNonSwapRevenue, ReentrancyGuard {
     error InvalidActions(uint256 actions);
     error NotGuardianOrOwner(address caller);
     error NotGuardian(address caller);
@@ -94,7 +95,7 @@ contract GovernanceFacet is IStaticsGovernance, IStaticsNonSwapRevenue {
         emit BasketQuarantineReleased(basketId);
     }
 
-    function markBasketAssetImpaired(uint256 basketId, address asset) external {
+    function markBasketAssetImpaired(uint256 basketId, address asset) external nonReentrant {
         LibDiamond.enforceIsContractOwner();
         LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         if (configured.status == IStaticsBasket.BasketStatus.Pending) {

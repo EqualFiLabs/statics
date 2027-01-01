@@ -13,6 +13,7 @@ import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientSta
 import {IStaticsBasketRewardLedger} from "../interfaces/IStaticsBasketRewardLedger.sol";
 import {IStaticsBasketToken} from "../interfaces/IStaticsBasketToken.sol";
 import {IStaticsBasket} from "../interfaces/IStaticsBasket.sol";
+import {IStaticsCreditLock, IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {IStaticsBasketAdmin} from "../interfaces/IStaticsBasketAdmin.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {ERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol";
@@ -88,7 +89,7 @@ contract StaticsBasketToken is ERC20, ERC20Permit, IStaticsBasketToken {
     }
 
     function spendableBalanceOf(address account) external view returns (uint256) {
-        return balanceOf(account) - lockedBalances[account];
+        return balanceOf(account) - _effectiveCreditLock(account, lockedBalances[account]);
     }
 
     /// @dev Only the lending path changes the aggregate lock. Wallet ownership and reward weight are unchanged.
@@ -98,7 +99,7 @@ contract StaticsBasketToken is ERC20, ERC20Permit, IStaticsBasketToken {
         lockedBalances[account] += shares;
     }
 
-    /// @dev The Diamond derives both amounts from the loan it closes. Other locks still constrain the burn.
+    /// @dev The Diamond derives the lock decrease and burn while preserving surviving wallet obligations.
     function closeCredit(address account, uint256 lockedShares, uint256 burnedShares) external onlyProtocol {
         uint256 aggregate = lockedBalances[account];
         if (lockedShares == 0 || lockedShares > aggregate || burnedShares > lockedShares) {
@@ -188,9 +189,35 @@ contract StaticsBasketToken is ERC20, ERC20Permit, IStaticsBasketToken {
         super._update(from, to, amount);
     }
 
-    function _checkSpendable(address account, uint256 balance, uint256 amount) private view {
-        uint256 spendable = balance - lockedBalances[account];
+    function _checkSpendable(address account, uint256 balance, uint256 amount) private {
+        uint256 recorded = lockedBalances[account];
+        if (amount <= balance - recorded) return;
+
+        uint256 required = _effectiveCreditLock(account, recorded);
+        uint256 spendable = balance - required;
         if (amount > spendable) revert InsufficientSpendableBalance(account, amount, spendable);
+        if (required < recorded) {
+            lockedBalances[account] = required;
+            emit IStaticsLending.WalletCreditLockChanged(basketId, account, recorded, required, 0);
+        }
+    }
+
+    function _effectiveCreditLock(address account, uint256 recorded) private view returns (uint256) {
+        if (recorded == 0 || IStaticsBasket(protocol).basketStatus(basketId) != IStaticsBasket.BasketStatus.ExitOnly) {
+            return recorded;
+        }
+
+        try IStaticsCreditLock(protocol).requiredCreditLock(basketId, account) returns (uint256 required) {
+            return required < recorded ? required : recorded;
+        } catch (bytes memory reason) {
+            // The staged Diamond keeps the posted lock until the selective credit cut installs the read.
+            bytes memory missingView =
+                abi.encodeWithSignature("FunctionNotFound(bytes4)", IStaticsCreditLock.requiredCreditLock.selector);
+            if (keccak256(reason) == keccak256(missingView)) return recorded;
+            assembly ("memory-safe") {
+                revert(add(reason, 32), mload(reason))
+            }
+        }
     }
 
     function _transferSlot(address from, address to, uint256 amount) private pure returns (bytes32) {

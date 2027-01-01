@@ -101,6 +101,22 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         return LibLoanSettlement.extendSelective(loanId, msg.sender, LibPackedAmounts.decode(grossFees, length), false);
     }
 
+    function _syncCreditLock(uint256 basketId, address borrower) internal returns (uint256 locked) {
+        return LibLoanSettlement.refreshWalletLock(basketId, borrower, LibBasket.requireBasket(basketId).token);
+    }
+
+    function _requiredCreditLock(uint256 basketId, address borrower) internal view returns (uint256 locked) {
+        return LibLending.requiredCreditLock(basketId, borrower);
+    }
+
+    function _closeImpaired(uint256 loanId) internal {
+        LibLoanSettlement.closeImpaired(loanId);
+    }
+
+    function _activeOutstandingPrincipal(uint256 basketId, address asset) internal view returns (uint256) {
+        return LibLending.activePrincipal(basketId, asset);
+    }
+
     function _recoverSelective(uint256 loanId) internal {
         LibLoanRecovery.recover(loanId, msg.sender);
     }

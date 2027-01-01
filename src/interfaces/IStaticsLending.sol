@@ -7,6 +7,10 @@
 // ============================================================================
 pragma solidity 0.8.33;
 
+interface IStaticsCreditLock {
+    function requiredCreditLock(uint256 basketId, address borrower) external view returns (uint256 locked);
+}
+
 interface IStaticsLending {
     enum BasketCreditFeeKind {
         Origination,
