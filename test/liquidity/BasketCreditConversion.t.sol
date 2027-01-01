@@ -4,6 +4,8 @@ pragma solidity 0.8.33;
 import {IStaticsBasketErrors} from "../../src/interfaces/IStaticsBasketErrors.sol";
 import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
@@ -22,16 +24,143 @@ import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
 import {BasketConversionTestBase} from "../helpers/BasketConversionTestBase.sol";
 import {MockERC20, MockRevertingERC20, MockSenderExtraFeeERC20} from "../mocks/MockERC20.sol";
 
+contract SelectiveCreditConversionHarness is BasketCreditConversionFacet {
+    function drawToQuote(PoolId poolId, IStaticsLending.Draw calldata draw, BasketConversionRequest calldata request)
+        external
+        nonReentrant
+        returns (uint256, uint256)
+    {
+        return _borrowSelectiveToQuote(poolId, draw, request);
+    }
+
+    function payWithQuote(
+        PoolId poolId,
+        uint256 loanId,
+        bytes calldata amounts,
+        BasketConversionRequest calldata request
+    ) external nonReentrant returns (uint256) {
+        return _repaySelectiveWithQuote(poolId, loanId, amounts, request);
+    }
+
+    function extendLoanWithQuote(PoolId poolId, uint256 loanId, BasketConversionRequest calldata request)
+        external
+        nonReentrant
+        returns (uint256)
+    {
+        return _extendSelectiveWithQuote(poolId, loanId, request);
+    }
+}
+
 contract BasketCreditConversionTest is BasketConversionTestBase {
     using TransientStateLibrary for IPoolManager;
 
     IStaticsBasketCreditConversion private credit;
+    SelectiveCreditConversionHarness private selective;
     address private payer;
 
     function setUp() public override {
         super.setUp();
         credit = IStaticsBasketCreditConversion(address(diamond));
         payer = makeAddr("credit payer");
+    }
+
+    function _installSelectiveConversion() private {
+        bytes4[] memory selectors = new bytes4[](3);
+        selectors[0] = SelectiveCreditConversionHarness.drawToQuote.selector;
+        selectors[1] = SelectiveCreditConversionHarness.payWithQuote.selector;
+        selectors[2] = SelectiveCreditConversionHarness.extendLoanWithQuote.selector;
+        IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](1);
+        cut[0] = IDiamondCut.FacetCut(
+            address(new SelectiveCreditConversionHarness()), IDiamondCut.FacetCutAction.Add, selectors
+        );
+        IDiamondCut(address(diamond)).diamondCut(cut, address(0), "");
+        selective = SelectiveCreditConversionHarness(address(diamond));
+    }
+
+    function testSelectiveZeroHopDrawIncreaseExtendAndPartialRepayment() public {
+        _installSelectiveConversion();
+        Fixture memory f = _fundedFixture(true);
+        uint256 gross = 0.01 ether;
+        IStaticsLending.Draw memory draw =
+            IStaticsLending.Draw(f.basketId, false, 0, _singleAmount(3, 2, gross), 100 ether, "");
+        BasketConversionRequest memory sell = _selectiveRequest(f, 2, false);
+        sell.limit = 0.0099 ether;
+        vm.prank(alice);
+        (uint256 loanId, uint256 quoteOut) = selective.drawToQuote(f.poolId, draw, sell);
+        assertEq(loanId, 0);
+        assertEq(quoteOut, sell.limit);
+        uint40 maturity = lending.loan(loanId).maturity;
+        draw.increase = true;
+        draw.loanId = loanId;
+        vm.prank(alice);
+        (uint256 extendedId, uint256 secondOut) = selective.drawToQuote(f.poolId, draw, sell);
+        assertEq(extendedId, loanId);
+        assertEq(secondOut, quoteOut);
+        assertEq(lending.loan(loanId).maturity, maturity);
+        assertEq(lending.outstandingPrincipal(f.basketId, quoteToken), 2 * gross);
+        assertEq(lending.outstandingPrincipal(f.basketId, address(assetA)), 0);
+        _checkSelectivePayments(f, loanId, gross, maturity);
+        _assertCreditBacking(f);
+    }
+
+    function _checkSelectivePayments(Fixture memory f, uint256 loanId, uint256 gross, uint40 maturity) private {
+        _approvePayer(quoteToken, payer, 1 ether);
+        BasketConversionRequest memory buy = _selectiveRequest(f, 2, true);
+        vm.prank(payer);
+        assertEq(selective.payWithQuote(f.poolId, loanId, _singleAmount(3, 2, gross / 2), buy), gross / 2);
+        uint256 remaining = 2 * gross - gross / 2;
+        assertEq(lending.outstandingPrincipal(f.basketId, quoteToken), remaining);
+        assertGt(StaticsBasketToken(f.token).lockedBalanceOf(alice), 0);
+        vm.prank(alice);
+        assertGt(selective.extendLoanWithQuote(f.poolId, loanId, buy), 0);
+        assertGt(lending.loan(loanId).maturity, maturity);
+        vm.prank(payer);
+        assertEq(selective.payWithQuote(f.poolId, loanId, _singleAmount(3, 2, remaining), buy), remaining);
+        _assertLoanClosed(loanId);
+        assertEq(StaticsBasketToken(f.token).lockedBalanceOf(alice), 0);
+    }
+
+    function testSelectiveRouteUsesAnUnselectedHealthyIntermediateAndRollsBackSkippedLimitFailure() public {
+        _installSelectiveConversion();
+        _seedUnderlying(address(assetB), address(assetA));
+        Fixture memory f = _fundedFixture(true);
+        IStaticsLending.Draw memory draw =
+            IStaticsLending.Draw(f.basketId, false, 0, _singleAmount(3, 1, 0.01 ether), 100 ether, "");
+        BasketConversionRequest memory sell = _selectiveRequest(f, 1, false);
+        sell.routes[1] = _twoHops(quoteToken, address(assetA), address(assetB));
+        sell.routeLimits = _singleAmount(3, 0, 1);
+        vm.prank(alice);
+        vm.expectRevert(LibBasketConversion.InvalidConversionRoute.selector);
+        selective.drawToQuote(f.poolId, draw, sell);
+        assertEq(lending.outstandingPrincipal(f.basketId, address(assetB)), 0);
+        assertEq(StaticsBasketToken(f.token).lockedBalanceOf(alice), 0);
+
+        sell.routeLimits = LibPackedAmounts.zeros(3);
+        vm.prank(alice);
+        (uint256 loanId, uint256 amount) = selective.drawToQuote(f.poolId, draw, sell);
+        assertEq(loanId, 0);
+        assertGt(amount, 0);
+        assertEq(lending.outstandingPrincipal(f.basketId, address(assetA)), 0);
+        assertEq(lending.outstandingPrincipal(f.basketId, address(assetB)), 0.01 ether);
+        _assertCreditBacking(f);
+    }
+
+    function _selectiveRequest(Fixture memory f, uint256 selected, bool buying)
+        private
+        view
+        returns (BasketConversionRequest memory request)
+    {
+        request = _request(f, buying, false);
+        uint256 length = f.routes.length;
+        request.routes = new BasketConversionRoute[](length);
+        request.routes[selected] = f.routes[selected];
+        request.routeLimits = _singleAmount(length, selected, request.limit);
+    }
+
+    function _singleAmount(uint256 length, uint256 index, uint256 amount) private pure returns (bytes memory) {
+        uint256[] memory amounts = new uint256[](length);
+        amounts[index] = amount;
+        return LibPackedAmounts.pack(amounts);
     }
 
     function testBorrowExtendAndThirdPartyRepayWithQuoteConstituent() public {

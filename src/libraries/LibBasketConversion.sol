@@ -102,11 +102,41 @@ library LibBasketConversion {
         view
         returns (BasketConversionRoute[] memory paths, uint256[] memory limits)
     {
-        return resolveCredit(c, request, buying, 0);
+        (paths, limits) = _resolve(c, request, buying);
+        _validate(c, paths, 0, 0);
     }
 
-    function resolveCredit(Context memory c, BasketConversionRequest memory request, bool buying, uint256 impairedMask)
-        internal
+    function resolveCredit(
+        Context memory c,
+        BasketConversionRequest memory request,
+        bool buying,
+        uint256 impairedMask,
+        uint256[] memory amounts
+    ) internal view returns (BasketConversionRoute[] memory paths, uint256[] memory limits) {
+        (paths, limits) = _resolve(c, request, buying);
+        if (paths.length != c.assets.length) revert InvalidConversionRoute();
+        uint256 skippedMask;
+        bool inlineRoutes = request.expectedPresetHash == bytes32(0);
+        for (uint256 i; i < limits.length; ++i) {
+            uint256 bit = uint256(1) << i;
+            if (amounts[i] != 0) {
+                if (impairedMask & bit != 0) revert InvalidConversionRoute();
+                continue;
+            }
+            if (limits[i] != 0) revert InvalidConversionRoute();
+            if (inlineRoutes) {
+                BasketConversionRoute memory path = paths[i];
+                if (path.currencies.length != 0 || path.pools.length != 0 || path.hookData.length != 0) {
+                    revert InvalidConversionRoute();
+                }
+            }
+            skippedMask |= bit;
+        }
+        _validate(c, paths, impairedMask, skippedMask);
+    }
+
+    function _resolve(Context memory c, BasketConversionRequest memory request, bool buying)
+        private
         view
         returns (BasketConversionRoute[] memory paths, uint256[] memory limits)
     {
@@ -120,23 +150,22 @@ library LibBasketConversion {
                 revert InvalidConversionPreset();
             }
         }
-        _validate(c, paths, impairedMask);
-        if (impairedMask != 0) {
-            for (uint256 i; i < limits.length; ++i) {
-                if (impairedMask & (uint256(1) << i) != 0 && limits[i] != 0) revert InvalidConversionRoute();
-            }
-        }
     }
 
     function validate(Context memory c, BasketConversionRoute[] memory paths) internal view {
-        _validate(c, paths, 0);
+        _validate(c, paths, 0, 0);
     }
 
-    function _validate(Context memory c, BasketConversionRoute[] memory paths, uint256 impairedMask) private view {
+    function _validate(
+        Context memory c,
+        BasketConversionRoute[] memory paths,
+        uint256 impairedMask,
+        uint256 skippedMask
+    ) private view {
         if (paths.length != c.assets.length) revert InvalidConversionRoute();
         bool quoteValidated;
         for (uint256 i; i < paths.length; ++i) {
-            if (impairedMask & (uint256(1) << i) != 0) continue;
+            if (skippedMask & (uint256(1) << i) != 0) continue;
             BasketConversionRoute memory r = paths[i];
             uint256 n = r.pools.length;
             if (
@@ -257,11 +286,12 @@ library LibBasketConversion {
         for (uint256 i; i < c.assets.length; ++i) {
             IERC20 asset = IERC20(c.assets[i]);
             uint256 output = amounts[i];
+            if (retainQuote && output == 0) continue;
             if (asset.balanceOf(address(this)) != floors[i] + output) revert InexactConversionTransfer();
             if (retainQuote && address(asset) == c.market.quote) {
                 retainedQuote = output;
             } else {
-                if (output != 0 || !retainQuote) _settleSaleInput(c.manager, asset, output);
+                _settleSaleInput(c.manager, asset, output);
                 BasketConversionRoute memory r = paths[i];
                 for (uint256 j = r.pools.length; j != 0; --j) {
                     output = swap(c.manager, r.pools[j - 1], r.currencies[j], output, true, r.hookData[j - 1]);
