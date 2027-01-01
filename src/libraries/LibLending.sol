@@ -73,29 +73,43 @@ library LibLending {
     }
 
     function requiredCreditLock(uint256 basketId, address borrower) internal view returns (uint256) {
-        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
+        return requiredCreditLock(basketId, borrower, LibBasket.requireBasket(basketId));
+    }
+
+    function requiredCreditLock(uint256 basketId, address borrower, LibBasket.Basket storage configured)
+        internal
+        view
+        returns (uint256)
+    {
         uint256 mask = LibBasket.basketStorage().impairedAssets[basketId];
         LendingStorage storage ls = lendingStorage();
+        uint256 increment = configured.creditIncrement;
         uint256 lots = 0;
         for (uint256 i; i < configured.assets.length; ++i) {
             if (mask & (1 << i) != 0) continue;
             WalletAsset storage wallet = ls.walletAssets[basketId][borrower][configured.assets[i]];
-            uint256 units = LibBasketCredit.unitsPerIncrement(configured.bundleAmounts[i], configured.creditIncrement);
-            lots = Math.max(lots, LibBasketCredit.lotsRequired(wallet.requiredBacking, wallet.entitlement, units));
+            uint256 assetLots = LibBasketCredit.creditLockLots(
+                wallet.requiredBacking, wallet.entitlement, configured.bundleAmounts[i], increment
+            );
+            lots = Math.max(lots, assetLots);
         }
-        return lots * configured.creditIncrement;
+        return lots * increment;
     }
 
-    /// @dev Only for healthy legs. An impaired write-off must leave wallet history intact.
-    function setPrincipal(uint256 loanId, address asset, uint256 principal) internal returns (uint256 previous) {
+    /// @dev The wallet and basket must match the validated loan and healthy asset.
+    ///      An impaired write-off must leave wallet history intact.
+    function setPrincipal(
+        uint256 loanId,
+        uint256 basketId,
+        WalletAsset storage wallet,
+        address asset,
+        uint256 principal
+    ) internal returns (uint256 previous) {
         LendingStorage storage ls = lendingStorage();
-        Loan storage current = requireLoan(loanId);
         previous = ls.principals[loanId][asset];
         if (previous == principal) return previous;
 
-        uint256 basketId = current.basketId;
         LibBasket.Basket storage configured = LibBasket.basketStorage().baskets[basketId];
-        WalletAsset storage wallet = ls.walletAssets[basketId][current.borrower][asset];
         wallet.requiredBacking = LibBasketCredit.requiredBackingAfter(
             wallet.requiredBacking, previous, principal, configured.ltvBps, configured.recoveryPenaltyBps
         );

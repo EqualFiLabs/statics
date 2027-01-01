@@ -70,6 +70,14 @@ library LibBasketCredit {
         return Math.ceilDiv(positiveDifference(requirement, entitlement), unitsPerLot);
     }
 
+    function creditLockLots(uint256 requirement, uint256 entitlement, uint256 bundleAmount, uint256 increment)
+        internal
+        pure
+        returns (uint256)
+    {
+        return lotsRequired(requirement, entitlement, unitsPerIncrement(bundleAmount, increment));
+    }
+
     /// @dev Increase in the ceiling of cumulative gross drawn times the fee rate.
     ///      The remainder belongs to one loan leg and survives partial repayment.
     function originationFee(uint256 gross, uint16 rateBps, uint16 priorRemainder)

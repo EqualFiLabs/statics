@@ -84,9 +84,6 @@ library LibBasketCreditQuote {
         result.assets = configured.assets;
         result.creditIncrement = configured.creditIncrement;
         result.recordedLockedShares = IStaticsBasketToken(configured.token).lockedBalanceOf(borrower);
-        result.requiredLockedShares = LibLending.requiredCreditLock(basketId, borrower);
-        result.spendableShares = IERC20(configured.token).balanceOf(borrower) - result.requiredLockedShares;
-
         uint256 count = result.assets.length;
         result.principals = new uint256[](count);
         result.requiredBacking = new uint256[](count);
@@ -96,18 +93,28 @@ library LibBasketCreditQuote {
         result.frozenBacking = new uint256[](count);
         uint256 mask = LibBasket.basketStorage().impairedAssets[basketId];
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
+        uint256 lots = 0;
         for (uint256 i; i < count; ++i) {
             LibLending.WalletAsset storage wallet = ls.walletAssets[basketId][borrower][result.assets[i]];
-            result.entitlement[i] = wallet.entitlement;
+            uint256 entitlement = wallet.entitlement;
+            uint256 principal = wallet.principal;
+            result.entitlement[i] = entitlement;
             if (mask & (1 << i) != 0) {
-                result.frozenBacking[i] = LibBasketCredit.positiveDifference(wallet.entitlement, wallet.principal);
+                result.frozenBacking[i] = LibBasketCredit.positiveDifference(entitlement, principal);
                 continue;
             }
-            result.principals[i] = wallet.principal;
-            result.requiredBacking[i] = wallet.requiredBacking;
-            result.committedBacking[i] = Math.min(wallet.entitlement, wallet.requiredBacking);
-            result.freeBacking[i] = LibBasketCredit.positiveDifference(wallet.entitlement, wallet.requiredBacking);
+            uint256 required = wallet.requiredBacking;
+            result.principals[i] = principal;
+            result.requiredBacking[i] = required;
+            result.committedBacking[i] = Math.min(entitlement, required);
+            result.freeBacking[i] = LibBasketCredit.positiveDifference(entitlement, required);
+            uint256 assetLots = LibBasketCredit.creditLockLots(
+                required, entitlement, configured.bundleAmounts[i], result.creditIncrement
+            );
+            lots = Math.max(lots, assetLots);
         }
+        result.requiredLockedShares = lots * result.creditIncrement;
+        result.spendableShares = IERC20(configured.token).balanceOf(borrower) - result.requiredLockedShares;
     }
 
     function quoteBorrow(address borrower, IStaticsLending.Draw calldata draw)
@@ -119,13 +126,20 @@ library LibBasketCreditQuote {
         return _preview(borrower, draw, configured, drawTerms(borrower, draw, configured)).quote;
     }
 
-    function authorizeBorrow(address borrower, IStaticsLending.Draw calldata draw)
+    function authorizeBorrow(address borrower, IStaticsLending.Draw calldata draw, LibBasket.Basket storage configured)
         internal
         view
-        returns (DrawPreview memory preview)
+        returns (DrawPreview memory)
     {
-        LibBasket.Basket storage configured = LibBasket.requireBasket(draw.basketId);
-        DrawTerms memory terms = drawTerms(borrower, draw, configured);
+        return _authorizeBorrow(borrower, draw, configured, drawTerms(borrower, draw, configured));
+    }
+
+    function _authorizeBorrow(
+        address borrower,
+        IStaticsLending.Draw calldata draw,
+        LibBasket.Basket storage configured,
+        DrawTerms memory terms
+    ) private view returns (DrawPreview memory preview) {
         preview = _preview(borrower, draw, configured, terms);
 
         uint256 locked = preview.quote.resultingLockedShares;
@@ -234,6 +248,29 @@ library LibBasketCreditQuote {
         view
         returns (DrawTerms memory terms)
     {
+        _validateDrawState(borrower, draw, configured, terms);
+        terms.gross = LibPackedAmounts.decode(draw.gross, configured.assets.length);
+        _validateDrawSelection(draw, configured, terms);
+    }
+
+    /// @dev The caller must have decoded the gross vector from this draw for this basket.
+    function authorizeDecodedBorrow(
+        address borrower,
+        IStaticsLending.Draw calldata draw,
+        LibBasket.Basket storage configured,
+        DrawTerms memory terms
+    ) internal view returns (DrawPreview memory) {
+        _validateDrawState(borrower, draw, configured, terms);
+        _validateDrawSelection(draw, configured, terms);
+        return _authorizeBorrow(borrower, draw, configured, terms);
+    }
+
+    function _validateDrawState(
+        address borrower,
+        IStaticsLending.Draw calldata draw,
+        LibBasket.Basket storage configured,
+        DrawTerms memory terms
+    ) private view {
         if (borrower == address(0)) revert LibLending.InvalidBorrower();
         if (LibGovernance.governanceStorage().pausedActions & LibGovernance.PAUSE_BORROW != 0) {
             revert IStaticsBasketErrors.ActionPaused(LibGovernance.PAUSE_BORROW);
@@ -242,9 +279,14 @@ library LibBasketCreditQuote {
         if (configured.ltvBps == 0) revert LibBasketCredit.CreditDisabled();
         terms.maturity = _drawMaturity(borrower, draw, configured.loanDuration);
         terms.impairedMask = LibBasket.basketStorage().impairedAssets[draw.basketId];
+    }
 
+    function _validateDrawSelection(
+        IStaticsLending.Draw calldata draw,
+        LibBasket.Basket storage configured,
+        DrawTerms memory terms
+    ) private view {
         uint256 count = configured.assets.length;
-        terms.gross = LibPackedAmounts.decode(draw.gross, count);
         terms.caps = draw.maxReleasedBackingUsed.length == 0
             ? new uint256[](count)
             : LibPackedAmounts.decode(draw.maxReleasedBackingUsed, count);
