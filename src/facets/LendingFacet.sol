@@ -20,6 +20,7 @@ import {LibCustody} from "../libraries/LibCustody.sol";
 import {LibDiamond} from "../libraries/LibDiamond.sol";
 import {LibLending} from "../libraries/LibLending.sol";
 import {LibLoanOrigination} from "../libraries/LibLoanOrigination.sol";
+import {LibLoanRecovery} from "../libraries/LibLoanRecovery.sol";
 import {LibLoanSettlement} from "../libraries/LibLoanSettlement.sol";
 import {LibPackedAmounts} from "../libraries/LibPackedAmounts.sol";
 
@@ -98,6 +99,18 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
         LibLending.Loan storage current = LibLending.requireLoan(loanId);
         uint256 length = LibBasket.requireBasket(current.basketId).assets.length;
         return LibLoanSettlement.extendSelective(loanId, msg.sender, LibPackedAmounts.decode(grossFees, length), false);
+    }
+
+    function _recoverSelective(uint256 loanId) internal {
+        LibLoanRecovery.recover(loanId, msg.sender);
+    }
+
+    function _quoteSelectiveRecovery(uint256 loanId) internal view returns (SelectiveRecoveryQuote memory) {
+        return LibLoanRecovery.quoteRecovery(loanId);
+    }
+
+    function _selectiveLoan(uint256 loanId) internal view returns (SelectiveLoanView memory) {
+        return LibBasketCreditQuote.loan(loanId);
     }
 
     function repay(uint256 loanId) external nonReentrant {
