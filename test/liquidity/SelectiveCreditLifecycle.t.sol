@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {IStaticsBasketErrors} from "../../src/interfaces/IStaticsBasketErrors.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {LibBasketCreditQuote} from "../../src/libraries/LibBasketCreditQuote.sol";
+import {LibGovernance} from "../../src/libraries/LibGovernance.sol";
 import {LibLending} from "../../src/libraries/LibLending.sol";
 import {LibLoanRecovery} from "../../src/libraries/LibLoanRecovery.sol";
 import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
@@ -99,6 +101,27 @@ contract SelectiveCreditLifecycleTest is StaticsTestBase {
         assertEq(token.lockedBalanceOf(alice), beforeLock);
         assertEq(lending.loan(loanId).principals[0], 10 ether);
         assertEq(lending.loan(loanId).principals[1], 10 ether);
+    }
+
+    function testDirectPackedPaymentsPreserveValidationOrder() public {
+        vm.expectRevert(abi.encodeWithSelector(LibLending.LoanNotFound.selector, 0));
+        credit.repay(0, hex"01");
+        vm.expectRevert(abi.encodeWithSelector(LibLending.LoanNotFound.selector, 0));
+        credit.extend(0, hex"01");
+
+        uint256 loanId = _borrow(10 ether, 0);
+        governance.pause(LibGovernance.PAUSE_EXTEND);
+        vm.prank(bob);
+        vm.expectRevert(LibPackedAmounts.InvalidPackedAmounts.selector);
+        credit.repay(loanId, hex"01");
+        vm.prank(bob);
+        vm.expectRevert(LibPackedAmounts.InvalidPackedAmounts.selector);
+        credit.extend(loanId, hex"01");
+
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(IStaticsBasketErrors.ActionPaused.selector, LibGovernance.PAUSE_EXTEND));
+        credit.extend(loanId, _packed(0.025 ether, 0));
+        assertEq(lending.loan(loanId).principals[0], 10 ether);
     }
 
     function testExtensionAtMaturityUsesOutstandingPrincipalAndChangesOnlyOneId() public {

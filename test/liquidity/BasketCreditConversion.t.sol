@@ -60,6 +60,17 @@ contract BasketCreditConversionTest is BasketConversionTestBase {
         _assertCreditBacking(f);
     }
 
+    function testZapDrawRejectsMalformedGrossAmounts() public {
+        Fixture memory f = _fundedFixture(true);
+        IStaticsLending.Draw memory draw = IStaticsLending.Draw(f.basketId, false, 0, hex"01", 100 ether, "");
+        BasketConversionRequest memory sell = _selectiveRequest(f, 2, false);
+        vm.prank(alice);
+        vm.expectRevert(LibPackedAmounts.InvalidPackedAmounts.selector);
+        credit.borrowToQuote(f.poolId, draw, sell);
+        _assertLoanClosed(0);
+        assertEq(StaticsBasketToken(f.token).lockedBalanceOf(alice), 0);
+    }
+
     function _checkSelectivePayments(Fixture memory f, uint256 loanId, uint256 gross, uint40 maturity) private {
         _approvePayer(quoteToken, payer, 1 ether);
         BasketConversionRequest memory buy = _selectiveRequest(f, 2, true);
