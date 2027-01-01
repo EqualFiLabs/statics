@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {LibBasket} from "./LibBasket.sol";
 
 library LibBasketCredit {
+    error CreditDisabled();
+
     /// @dev Smallest share quantity with an integral backing change in every original asset.
     ///      The bundle contains at least one positive amount per basket definition.
     function creditIncrement(uint256[] memory bundleAmounts) internal pure returns (uint256) {
@@ -20,5 +23,41 @@ library LibBasketCredit {
     /// @dev Raw constituent units released by burning one credit increment.
     function unitsPerIncrement(uint256 bundleAmount, uint256 increment) internal pure returns (uint256) {
         return bundleAmount / (LibBasket.SHARE_SCALE / increment);
+    }
+
+    function recoveryCost(uint256 principal, uint16 penaltyBps) internal pure returns (uint256) {
+        return principal + Math.mulDiv(principal, penaltyBps, LibBasket.BPS, Math.Rounding.Ceil);
+    }
+
+    function requiredBacking(uint256 principal, uint16 ltvBps, uint16 penaltyBps) internal pure returns (uint256) {
+        if (principal == 0) return 0;
+        if (ltvBps == 0) revert CreditDisabled();
+        uint256 coverage = Math.mulDiv(principal, LibBasket.BPS, ltvBps, Math.Rounding.Ceil);
+        return Math.max(coverage, recoveryCost(principal, penaltyBps));
+    }
+
+    /// @dev Replace one leg's requirement within the wallet's aggregate for the same asset.
+    function requiredBackingAfter(
+        uint256 walletRequirement,
+        uint256 previousPrincipal,
+        uint256 principal,
+        uint16 ltvBps,
+        uint16 penaltyBps
+    ) internal pure returns (uint256) {
+        return walletRequirement - requiredBacking(previousPrincipal, ltvBps, penaltyBps)
+            + requiredBacking(principal, ltvBps, penaltyBps);
+    }
+
+    /// @dev Take the maximum of these per-asset values for the wallet's shared lock.
+    function lotsRequired(uint256 requirement, uint256 entitlement, uint256 unitsPerLot)
+        internal
+        pure
+        returns (uint256)
+    {
+        return Math.ceilDiv(positiveDifference(requirement, entitlement), unitsPerLot);
+    }
+
+    function positiveDifference(uint256 first, uint256 second) internal pure returns (uint256) {
+        return first > second ? first - second : 0;
     }
 }
