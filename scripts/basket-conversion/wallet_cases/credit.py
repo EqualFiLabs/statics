@@ -57,7 +57,9 @@ def fixture_for(run, size):
         run.rpc("anvil_setBalance", [wallet, hex(100 * U)])
         market.fund_quote(run, wallet, 10_000 * QUOTE_BUNDLE)
         run.approve(market.USDG, zap, sender=wallet, amount=10_000 * QUOTE_BUNDLE)
-        shares = (32 if size == 4 and wallet == holder else 10) * U
+        # The four-asset buyer must fund the later parallel draws after redeeming and recovering twice.
+        seed_shares = (32 if wallet == holder else 11) if size == 4 else 10
+        shares = seed_shares * U
         purchase = market.zap_data(pool, shares, wallet, market.request(paths, run.deadline(), True), True)
         run.send("credit-seed-" + label, zap, purchase, sender=wallet)
     run.govern("credit-revoke-distributor", "setBasketDistributor(uint256,address,bool)", basket, zap, False)

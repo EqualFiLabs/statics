@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from eth_abi import decode, encode
 from eth_utils import keccak
 from wallet_cases import credit, market
+from wallet_cases.model import ZT, ceil_div, credit_requirement
 from packed_amounts import pack_amounts_hex
 from phase_two_pin import CONVERSION_ROUTE, CREDIT_ARGUMENTS
 from phase_two_runtime import ZERO, abi, command, data
@@ -82,9 +83,30 @@ class CreditPathsTest(TestCase):
         ):
             model.fixture = credit.fixture_for(run, 4)
 
+        seeds = {
+            label: decode(ZT, bytes.fromhex(calldata[10:]))[1]
+            for (label, _, calldata), _ in run.send.call_args_list
+            if label.startswith("credit-seed-")
+        }
+        bundle, = set(model.fixture["bundleAmounts"])
+        increment = credit.U // bundle
+
+        def recovery_burn(principal):
+            penalty = ceil_div(principal * 500, 10_000)
+            return (principal + penalty) * increment
+
+        buyer_after_recovery = seeds["credit-seed-buyer"] - 3 * credit.U
+        buyer_after_recovery -= recovery_burn(2 * bundle * 9_500 // 10_000)
+        buyer_after_recovery -= recovery_burn(2 * bundle)
+        ordinary_requirement = credit_requirement(bundle * 9_500 // 10_000)
+        impaired_only_requirement = credit_requirement(bundle)
+        peak_lock = max(3 * ordinary_requirement, 2 * ordinary_requirement + impaired_only_requirement) * increment
+        self.assertGreaterEqual(buyer_after_recovery, peak_lock)
+        self.assertLess(buyer_after_recovery - credit.U, peak_lock)
+
         model.assets = model.fixture["assets"]
         model.buyer, model.holder = model.fixture["buyer"], model.fixture["holder"]
-        model.wallet = {model.buyer: (0, 10 * credit.U, 0, 90_000)}
+        model.wallet = {model.buyer: (0, seeds["credit-seed-buyer"], 0, 90_000)}
         model.num = Mock(return_value=0)
         model.state = {
             ("creditPolicy",): credit.DEFAULT_CREDIT_FEE_SPLIT,
