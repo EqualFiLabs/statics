@@ -65,6 +65,14 @@ contract SelectiveCreditTestFacet is LendingFacet {
         return _extendSelective(loanId, grossFees);
     }
 
+    function syncCreditLock(uint256 basketId, address borrower) external nonReentrant returns (uint256 locked) {
+        return _syncCreditLock(basketId, borrower);
+    }
+
+    function requiredCreditLock(uint256 basketId, address borrower) external view returns (uint256 locked) {
+        return _requiredCreditLock(basketId, borrower);
+    }
+
     function closeImpaired(uint256 loanId) external nonReentrant {
         _closeImpaired(loanId);
     }
@@ -96,7 +104,7 @@ contract SelectiveCreditTestFacet is LendingFacet {
 
 library SelectiveCreditTestTools {
     function install(address diamond) internal returns (SelectiveCreditTestFacet credit) {
-        bytes4[] memory selectors = new bytes4[](13);
+        bytes4[] memory selectors = new bytes4[](15);
         selectors[0] = SelectiveCreditTestFacet.borrowSelective.selector;
         selectors[1] = SelectiveCreditTestFacet.quoteSelectiveBorrow.selector;
         selectors[2] = SelectiveCreditTestFacet.repaySelective.selector;
@@ -110,6 +118,8 @@ library SelectiveCreditTestTools {
         selectors[10] = SelectiveCreditTestFacet.selectiveLoan.selector;
         selectors[11] = SelectiveCreditTestFacet.closeImpaired.selector;
         selectors[12] = SelectiveCreditTestFacet.activeOutstandingPrincipal.selector;
+        selectors[13] = SelectiveCreditTestFacet.syncCreditLock.selector;
+        selectors[14] = SelectiveCreditTestFacet.requiredCreditLock.selector;
         IDiamondCut.FacetCut[] memory cuts = new IDiamondCut.FacetCut[](1);
         cuts[0] =
             IDiamondCut.FacetCut(address(new SelectiveCreditTestFacet()), IDiamondCut.FacetCutAction.Add, selectors);

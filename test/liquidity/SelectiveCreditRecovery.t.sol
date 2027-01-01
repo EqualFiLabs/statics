@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
 import {LibBasketCreditQuote} from "../../src/libraries/LibBasketCreditQuote.sol";
@@ -183,6 +184,68 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
         assertEq(token.lockedBalanceOf(alice), 50 ether);
         assertEq(credit.selectiveLoan(usdgLoan).principals[1], 40_000e6);
         assertEq(assetA.balanceOf(bob), 0);
+    }
+
+    function testAnyoneCanRefreshAnImpairedLockAndRepeatTheCall() public {
+        IStaticsBasketImpairment(address(diamond)).markBasketAssetImpaired(basketId, address(assetA));
+        assertEq(token.lockedBalanceOf(alice), 80 ether);
+        assertEq(credit.requiredCreditLock(basketId, alice), 50 ether);
+        assertEq(token.spendableBalanceOf(alice), 50 ether);
+        vm.startPrank(bob);
+        assertEq(credit.syncCreditLock(basketId, alice), 50 ether);
+        assertEq(credit.syncCreditLock(basketId, alice), 50 ether);
+        vm.stopPrank();
+        assertEq(token.lockedBalanceOf(alice), 50 ether);
+        assertEq(token.totalSupply(), 100 ether);
+        assertEq(assetA.balanceOf(bob), 0);
+        assertEq(assetB.balanceOf(bob), 0);
+    }
+
+    function testImpairedRedemptionUsesAutomaticRefreshWithoutCallingTheMarkedAsset() public {
+        IStaticsBasketImpairment impairment = IStaticsBasketImpairment(address(diamond));
+        impairment.markBasketAssetImpaired(basketId, address(assetA));
+        vm.mockCallRevert(address(assetA), abi.encodeWithSelector(IERC20.balanceOf.selector), hex"aa");
+        vm.mockCallRevert(address(assetA), abi.encodeWithSelector(IERC20.transfer.selector), hex"aa");
+        basketAdmin.setBasketDistributor(basketId, bob, true);
+        bytes memory insufficient = abi.encodeWithSelector(
+            StaticsBasketToken.InsufficientSpendableBalance.selector, alice, 50 ether + 1, 50 ether
+        );
+
+        vm.prank(alice);
+        vm.expectRevert(insufficient);
+        token.transfer(bob, 50 ether + 1);
+        assertEq(token.lockedBalanceOf(alice), 80 ether);
+        vm.prank(alice);
+        vm.expectRevert(insufficient);
+        impairment.redeemImpaired(basketId, 50 ether + 1, alice, LibPackedAmounts.zeros(3));
+
+        vm.prank(alice);
+        uint256[] memory received = impairment.redeemImpaired(basketId, 50 ether, alice, LibPackedAmounts.zeros(3));
+        assertEq(received, _amounts(0, 50_000e6, 500 ether));
+        assertEq(token.lockedBalanceOf(alice), 50 ether);
+        assertEq(token.balanceOf(alice), 50 ether);
+        assertEq(credit.selectiveLoan(usdgLoan).principals[1], 40_000e6);
+    }
+
+    function testLaterHealthyRecoveryCannotAddToFrozenCash() public {
+        vm.warp(credit.selectiveLoan(ethLoan).maturity - 1);
+        uint256 laterEth = _borrow(8 ether, 0);
+        vm.warp(credit.quoteSelectiveRecovery(ethLoan).recoverableAt + 1);
+        _recover(ethLoan, 80 ether);
+        assertEq(token.lockedBalanceOf(alice), 10 ether);
+        IStaticsBasketImpairment(address(diamond)).markBasketAssetImpaired(basketId, address(assetB));
+        MockRevertingERC20(address(assetB)).setTransfersRevert(true);
+        vm.mockCallRevert(address(assetB), abi.encodeWithSelector(IERC20.balanceOf.selector), hex"aa");
+        credit.closeImpaired(usdgLoan);
+        assertEq(credit.walletCredit(basketId, alice).frozenBacking[1], 40_000e6);
+        vm.warp(credit.quoteSelectiveRecovery(laterEth).recoverableAt + 1);
+        credit.recoverSelective(laterEth);
+        IStaticsLending.WalletCredit memory wallet = credit.walletCredit(basketId, alice);
+        assertEq(wallet.entitlement[1], 80_000e6);
+        assertEq(wallet.frozenBacking[1], 40_000e6);
+        assertEq(wallet.freeBacking[1], 0);
+        assertEq(custody.reservedByAccount(LibCustody.basketRecoveryAccount(basketId), address(assetB)), 40_000e6);
+        assertEq(token.totalSupply(), 10 ether);
     }
 
     function _recoverEthAndClaimFree() private {

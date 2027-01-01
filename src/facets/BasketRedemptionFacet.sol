@@ -69,7 +69,7 @@ contract BasketRedemptionFacet is ReentrancyGuard {
         }
         uint256[] memory minAmountsOut = LibPackedAmounts.decode(packedMinAmountsOut, configured.assets.length);
         uint256 supply = IERC20(configured.token).totalSupply();
-        if (shares > IERC20(configured.token).balanceOf(msg.sender)) revert InvalidShares();
+        _checkRedeemBalance(StaticsBasketToken(configured.token), shares, impaired);
         RedeemQuote memory quoted = _quoteRedeem(bs, configured, basketId, shares, supply, true);
 
         StaticsBasketToken(configured.token).burn(msg.sender, shares);
@@ -78,6 +78,16 @@ contract BasketRedemptionFacet is ReentrancyGuard {
         emit IStaticsBasket.BasketRedeemed(basketId, msg.sender, receiver, shares);
         if (impaired) emit IStaticsBasketImpairment.BasketImpairedRedeemed(basketId, msg.sender, receiver, shares);
         return quoted.amountsOut;
+    }
+
+    function _checkRedeemBalance(StaticsBasketToken token, uint256 shares, bool impaired) private view {
+        if (shares > token.balanceOf(msg.sender)) revert InvalidShares();
+        if (impaired) {
+            uint256 available = token.spendableBalanceOf(msg.sender);
+            if (shares > available) {
+                revert StaticsBasketToken.InsufficientSpendableBalance(msg.sender, shares, available);
+            }
+        }
     }
 
     function quoteRedeem(uint256 basketId, uint256 shares) external view returns (uint256[] memory amountsOut) {
