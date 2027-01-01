@@ -29,6 +29,7 @@ library LibCustody {
     bytes32 internal constant GENESIS_REWARD_ACCOUNT = keccak256("statics.custody.account.genesis.rewards");
     bytes32 internal constant GAUGE_RESERVE_ACCOUNT = keccak256("statics.custody.account.gauge.reserve");
     bytes32 internal constant BASKET_ACCOUNT_DOMAIN = keccak256("statics.custody.account.basket");
+    bytes32 internal constant BASKET_RECOVERY_ACCOUNT_DOMAIN = keccak256("statics.custody.account.basket.recovery");
     bytes32 internal constant BASKET_HOLDER_REWARD_ACCOUNT_DOMAIN =
         keccak256("statics.custody.account.basket.holder.rewards");
     bytes32 internal constant PROTOCOL_POL_ACCOUNT_DOMAIN = keccak256("statics.custody.account.protocol.pol");
@@ -62,6 +63,10 @@ library LibCustody {
 
     function basketAccount(uint256 basketId) internal pure returns (bytes32) {
         return keccak256(abi.encode(BASKET_ACCOUNT_DOMAIN, basketId));
+    }
+
+    function basketRecoveryAccount(uint256 basketId) internal pure returns (bytes32) {
+        return keccak256(abi.encode(BASKET_RECOVERY_ACCOUNT_DOMAIN, basketId));
     }
 
     function basketHolderRewardAccount(uint256 basketId) internal pure returns (bytes32) {

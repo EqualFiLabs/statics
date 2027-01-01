@@ -7,7 +7,13 @@
 // ============================================================================
 pragma solidity 0.8.33;
 
+import {LibBasket} from "./LibBasket.sol";
+import {LibBasketCredit} from "./LibBasketCredit.sol";
+
 library LibLending {
+    error LoanNotFound(uint256 loanId);
+    error InvalidBorrower();
+
     bytes32 internal constant LENDING_STORAGE_POSITION = keccak256("statics.storage.lending");
     uint40 internal constant RECOVERY_GRACE_PERIOD = 1 hours;
     uint16 internal constant MAX_LTV_BPS = 9_500;
@@ -23,11 +29,19 @@ library LibLending {
         uint40 maturity;
     }
 
+    struct WalletAsset {
+        uint256 principal;
+        uint256 requiredBacking;
+        uint256 entitlement;
+    }
+
     struct LendingStorage {
         uint256 nextLoanId;
         mapping(uint256 loanId => Loan) loans;
         mapping(uint256 loanId => mapping(address asset => uint256 amount)) principals;
         mapping(uint256 basketId => mapping(address asset => uint256 amount)) outstandingPrincipal;
+        mapping(uint256 basketId => mapping(address borrower => mapping(address asset => WalletAsset))) walletAssets;
+        mapping(uint256 loanId => mapping(address asset => uint16 remainder)) feeRemainders;
     }
 
     function lendingStorage() internal pure returns (LendingStorage storage ls) {
@@ -35,5 +49,38 @@ library LibLending {
         assembly ("memory-safe") {
             ls.slot := position
         }
+    }
+
+    function requireLoan(uint256 loanId) internal view returns (Loan storage current) {
+        current = lendingStorage().loans[loanId];
+        if (current.borrower == address(0)) revert LoanNotFound(loanId);
+    }
+
+    function openLoan(uint256 basketId, address borrower, uint40 maturity) internal returns (uint256 loanId) {
+        if (borrower == address(0)) revert InvalidBorrower();
+        LendingStorage storage ls = lendingStorage();
+        loanId = ls.nextLoanId++;
+        Loan storage current = ls.loans[loanId];
+        current.borrower = borrower;
+        current.basketId = basketId;
+        current.maturity = maturity;
+    }
+
+    /// @dev Only for healthy legs. An impaired write-off must leave wallet history intact.
+    function setPrincipal(uint256 loanId, address asset, uint256 principal) internal returns (uint256 previous) {
+        LendingStorage storage ls = lendingStorage();
+        Loan storage current = requireLoan(loanId);
+        previous = ls.principals[loanId][asset];
+        if (previous == principal) return previous;
+
+        uint256 basketId = current.basketId;
+        LibBasket.Basket storage configured = LibBasket.basketStorage().baskets[basketId];
+        WalletAsset storage wallet = ls.walletAssets[basketId][current.borrower][asset];
+        wallet.requiredBacking = LibBasketCredit.requiredBackingAfter(
+            wallet.requiredBacking, previous, principal, configured.ltvBps, configured.recoveryPenaltyBps
+        );
+        wallet.principal = wallet.principal - previous + principal;
+        ls.outstandingPrincipal[basketId][asset] = ls.outstandingPrincipal[basketId][asset] - previous + principal;
+        ls.principals[loanId][asset] = principal;
     }
 }
