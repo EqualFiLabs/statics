@@ -51,9 +51,8 @@ library LibLoanSettlement {
             if (amounts[i] == 0) continue;
             address asset = configured.assets[i];
             uint256 principal = ls.principals[loanId][asset] - amounts[i];
-            settlePrincipal(
-                loanId, asset, principal, ls.walletAssets[current.basketId][current.borrower][asset].entitlement, 0
-            );
+            LibLending.WalletAsset storage wallet = ls.walletAssets[current.basketId][current.borrower][asset];
+            settlePrincipal(loanId, current, wallet, asset, principal, wallet.entitlement, 0);
         }
         refreshWalletLock(current.basketId, current.borrower, configured.token);
         emit IStaticsLending.LoanRepaid(loanId, current.borrower, current.basketId, payer);
@@ -74,9 +73,10 @@ library LibLoanSettlement {
 
     function _offsetLeg(uint256 loanId, address asset, uint256 amount, LibLending.Loan memory current) private {
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
-        uint256 entitlement = ls.walletAssets[current.basketId][current.borrower][asset].entitlement;
+        LibLending.WalletAsset storage wallet = ls.walletAssets[current.basketId][current.borrower][asset];
+        uint256 entitlement = wallet.entitlement;
         if (amount > entitlement) revert InsufficientReleasedBacking(asset, amount, entitlement);
-        settlePrincipal(loanId, asset, ls.principals[loanId][asset] - amount, entitlement - amount, 0);
+        settlePrincipal(loanId, current, wallet, asset, ls.principals[loanId][asset] - amount, entitlement - amount, 0);
         emit IStaticsLending.LoanOffset(loanId, current.borrower, current.basketId, asset, amount);
     }
 
@@ -134,21 +134,21 @@ library LibLoanSettlement {
         return amounts;
     }
 
+    /// @dev The wallet must correspond to the validated loan and healthy asset.
     function settlePrincipal(
         uint256 loanId,
+        LibLending.Loan memory current,
+        LibLending.WalletAsset storage wallet,
         address asset,
         uint256 principal,
         uint256 entitlement,
         uint256 backingBurned
     ) internal {
-        LibLending.Loan storage current = LibLending.requireLoan(loanId);
-        LibLending.WalletAsset storage wallet =
-            LibLending.lendingStorage().walletAssets[current.basketId][current.borrower][asset];
         uint256 previousEntitlement = wallet.entitlement;
         LibBasketCredit.WalletCustody memory beforeBook =
             LibBasketCredit.walletCustody(wallet.principal, previousEntitlement);
-        uint256 previousPrincipal = LibLending.setPrincipal(loanId, asset, principal);
-        wallet.entitlement = entitlement;
+        uint256 previousPrincipal = LibLending.setPrincipal(loanId, current.basketId, wallet, asset, principal);
+        if (previousEntitlement != entitlement) wallet.entitlement = entitlement;
         LibBasketCredit.WalletCustody memory afterBook = LibBasketCredit.walletCustody(wallet.principal, entitlement);
         LibBasketCredit.reconcileCustody(current.basketId, asset, beforeBook, afterBook, backingBurned);
         if (previousPrincipal != principal) {
