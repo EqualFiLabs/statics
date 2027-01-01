@@ -85,9 +85,9 @@ backing or let one basket consume another basket's assets.
 | --- | --- | --- |
 | Basket creation fee | Native asset sent directly to configured treasury | Creation reverts if the exact fee cannot be forwarded |
 | Basket mint and redemption fees | Constituent assets fund the originating basket's holder reward index and treasury | Governance configures one split per basket, defaulting to 100% to eligible basket holders. Treasury gets the remainder and the full fee when the holder allocation is unavailable. |
-| Basket-loan origination fee | Backing represented by burned fee shares enters the basket credit fee split | Treasury receives each unavailable reward share |
+| Basket-loan origination fee | The in-kind fee withheld from the gross draw enters the basket credit fee split | Treasury receives each unavailable reward share |
 | Basket-loan extension fee | Full measured constituent receipt enters the basket credit fee split | Treasury receives each unavailable reward share |
-| Repayment excess and quoted flash fee | Full surplus or fee receipt enters global non-swap rewards | Configured global share or treasury-only rule |
+| Quoted flash fee | The fee receipt enters global non-swap rewards | Configured global share or treasury-only rule |
 | Canonical swap hook fee | Effective global or pool-specific rates and five-way split | Disabled POL and unavailable Statics-staker shares redirect to treasury. Unavailable basket-holder shares redirect to active POL or treasury. |
 | Mature basket-loan recovery penalty | 20% to the caller, rounded down, and the remainder to the basket credit fee split for each healthy constituent | Treasury receives each unavailable reward share of the protocol amount |
 | Pegged-profile mint and redemption fee | Entire collateral-token fee enters global non-swap rewards | Same global 90/10 or treasury-only rule |
@@ -182,15 +182,16 @@ StaticsDiamond
 
 The current launcher and deployment tests expect:
 
-- **30 facets / 209 selectors** on the staged Phase 1 `StaticsDiamond`;
-- **42 facets / 302 selectors** after Phase 2;
-- **47 facets / 360 selectors** after Phase 3;
-- **52 facets / 387 selectors** on the full-stack `StaticsDiamond`; and
+- **35 facets / 229 selectors** on the staged Phase 1 `StaticsDiamond`;
+- **51 facets / 361 selectors** after base Phase 2;
+- **56 facets / 419 selectors** after base Phase 3;
+- **61 facets / 446 selectors** on the full-stack `StaticsDiamond`; and
 - **11 facets / 95 selectors** on `StaticsDollarCoreDiamond`.
 
 These source expectations come from one canonical four-phase plan and are
 verified through deployment-test loupe enumeration plus final staged-to-fresh
-runtime parity for both Diamonds. Governed upgrades can change the live
+runtime parity for both Diamonds. The combined public-hook and conversion cut
+installs 54 facets and 371 selectors on the Phase 1 deployment. Governed upgrades can change the live
 selector set without changing either Diamond address, so current deployed
 state belongs in the deployment manifest rather than this design document.
 Structural Position changes require an explicit storage-compatibility and
@@ -411,8 +412,9 @@ fee. The Diamond burns BasketTokens, reduces basket backing, transfers the
 receiver's net assets subject to per-asset minimums, and allocates the retained
 fee between the basket holder reward reservation and treasury.
 
-`redeem` burns the caller's spendable shares. A credit lock prevents transfers,
-redemption, and further borrowing against those shares until the loan closes.
+`redeem` burns the caller's spendable shares. A credit lock excludes shares
+from transfers and redemption. The wallet's locked balance can secure
+multiple loans subject to the remaining capacity of each constituent.
 Governance can change `basketMintRedemptionStakerShareBps` for future holder
 allocations without changing user fee tiers or accrued rewards.
 
@@ -429,8 +431,7 @@ after receipt. Further receipts recompute the pending balance's weighted start
 and maturity. Mature shares retain eligibility through top-ups. Transfers and
 burns consume pending shares first and preserve the sending wallet's accrued
 credit. Borrowing and repayment change the credit lock without moving shares.
-Origination and recovery burns follow the same pending-first accounting as
-other burns.
+Recovery burns follow the same pending-first accounting as other burns.
 
 Eligible balances receive the holder share of canonical swap fees, primary
 mint and redemption fees, credit fees, and permissionless reward funding.
@@ -541,44 +542,43 @@ the configured treasury. The caller cannot choose a recipient.
 
 ## Wallet-Owned Basket Lending
 
-A borrower locks spendable BasketTokens in their wallet. Locked shares retain
-the same holder-reward eligibility as unlocked shares. The BasketToken exposes
-`lockedBalanceOf(wallet)` and `spendableBalanceOf(wallet)` so integrators can
-distinguish collateral from shares available for transfer, redemption, or new
-borrowing.
+A borrower draws selected gross constituent amounts. An open assigns an
+independent loan ID and maturity. A borrower can increase any unexpired loan
+in the same basket, adding to an existing debt or selecting a new asset.
+Origination fees are withheld from the new gross amounts in kind. The Diamond
+records gross principal and preserves the complete BasketToken balance.
 
-`borrow` creates an independent tranche owned by the borrowing wallet. The
-origination fee burns BasketToken shares and routes their represented backing
-through the basket credit fee split. The remaining locked shares determine
-debt shares at the configured LTV and a creator-selected recovery penalty
-proportional to that debt. Debt plus penalty must fit inside collateral. There
-is no price-oracle liquidation.
+Each healthy loan leg requires enough backing to cover its remaining principal
+plus penalty and its principal at the configured LTV. The wallet adds these
+requirements by constituent, subtracts matching released entitlement, and
+locks enough full credit increments to meet the highest remaining requirement.
+The borrower caps the resulting total wallet lock and the decrease in free
+released backing for each constituent. Locked shares stay in the wallet and
+keep their reward eligibility.
 
-Repayment is permissionless and pulls the stored principal for each healthy
-constituent. Principal replenishes basket backing, and any measured excess
-enters global non-swap fees. Repayment writes off recorded principal for
-impaired constituents and unlocks that tranche's collateral. Only the borrower
-can extend an active basket's loan through its maturity timestamp. Extension
-requires at least the quoted fee per constituent and allocates the complete
-measured receipt through the credit fee split. Extension advances maturity by
-the configured duration and preserves principal and collateral.
+Anyone can pay a packed vector of healthy principal against one ID. Repayment
+credits the exact requested amounts and rejects an overpayment. The borrower
+can offset debt with matching released entitlement or withdraw free released
+backing by asset. Paying or offsetting an ID can reduce the shared lock while
+the other IDs keep their terms. The borrower can extend an active basket's
+loan at or before maturity by paying the exact fees quoted on outstanding
+principal. The configured duration is added to that ID.
 
-After maturity plus one hour, recovery is permissionless and removes only the
-expired tranche. Recovery burns debt plus penalty shares, clears the stored
-principal vector, and unlocks all remaining collateral. For each constituent:
+Recovery becomes permissionless strictly after maturity plus one hour. It
+applies matching released backing to that loan's healthy principal and
+explicit penalty. It burns only the additional BasketToken increments needed
+to cover the shortfall. The resulting entitlement protects surviving
+requirements and leaves any free backing claimable by the borrower. The caller
+gets 20% of the actual penalty in each healthy asset, rounded down. The fee
+allocation receives the remaining penalty. The burn consumes pending shares
+before eligible shares and preserves accrued rewards.
 
-```text
-penalty backing = backing removed by debt plus penalty shares - stored principal
-caller bounty = floor(penalty backing * 20%)
-protocol amount = penalty backing - caller bounty
-```
-
-Because principal is bounded by the self-backed collateral vector and LTV is at
-most 95%, an unpaid loan does not create bad debt or a claim on another basket.
-Only the configured debt-proportional penalty is charged. The caller
-receives 20% per healthy constituent, rounded down, and the protocol remainder
-enters the basket credit fee split. The burn consumes pending shares before
-reducing eligible supply, and the wallet keeps already-crystallized claims.
+Impairment permanently excludes the marked constituent from active credit
+requirements and freezes the remaining recovery reserve already held for it.
+Impaired principal is written off when the corresponding ID closes, without
+releasing frozen cash. Healthy repayment, recovery, and claims remain usable.
+Anyone may synchronize a stale recorded lock, and a permitted BasketToken
+debit can refresh it as needed.
 
 Governance sets the protocol-wide holder and STATICS staker shares with
 `setBasketCreditFeeAllocation(uint16,uint16)`. Both default to 4,500 basis
@@ -589,9 +589,8 @@ matured, selected stake for that constituent. Treasury receives the residual
 after eligible allocations. An unavailable leg contributes its full nominal
 share to treasury independently of the other leg.
 
-At 95% LTV, an ideal zero-fee sequence that repeatedly mints and borrows
-converges below 20 times the initial shares and 19 times the initial
-share-equivalent value.
+At 95% LTV, an ideal zero-fee full-vector remint sequence stays below 20 times
+the initial shares and 19 times the initial share-equivalent debt.
 Routers must impose their own depth, quote-freshness, approval, and slippage
 limits.
 
@@ -871,10 +870,10 @@ creator credits and claims remain available after decommissioning.
 
 ## Borrow-to-Liquidity
 
-`borrowAndProvideLiquidity` is an optional typed convenience path. It performs
-an ordinary wallet-owned borrow, applies the ordinary origination fee,
-calculates an ordinary basket mint from retained principal, and creates one
-user-owned PositionManager NFT per supplied canonical pool.
+`borrowAndProvideLiquidity` applies the ordinary selective draw authorization.
+It uses net proceeds from that draw to pay for the basket mint and every
+liquidity leg, then creates one user-owned PositionManager NFT per supplied
+canonical pool.
 
 The caller supplies one aligned entry per constituent with its
 tick range, exact liquidity, per-currency maximums, and deadline. Every pool
@@ -883,7 +882,7 @@ constituent. Any stale price, bad pool, cap, deadline, range, approval, or
 principal requirement reverts the loan, mint, and every LP creation.
 
 `borrowAndProvideLiquidity` accepts `lpRecipient`; that address
-receives the external NFTs, unused principal, and PositionManager refunds.
+receives the external NFTs, unused net proceeds, and PositionManager refunds.
 The manager's transaction-scoped inventory cannot enter basket backing, global staking,
 managed POL, or another user's accounting. Externally delivered v4
 NFTs remain independent of later loan repayment, extension, recovery, or
@@ -1535,31 +1534,45 @@ falls to zero, the ledger also assigns the remaining uncredited whole-token
 value to treasury and preserves wallets' settled credits. A loan lock leaves
 the wallet's eligible weight unchanged. The index excludes pending balances.
 
-### Borrow and extension
+### Borrow, extension, and recovery
+
+Let `Q` be 1e18 BasketToken atoms, `D` be 10,000 basis points, and
+`bundle_i` be the raw amount of constituent `i` represented by one whole
+BasketToken. Use the full original bundle to calculate the increment.
 
 ```text
-feeShares = ceil(sharesIn * originationFeeBps / D)
-collateralShares = sharesIn - feeShares
-fee underlying_i = B_i(S) - B_i(S - feeShares)
-debtShares = ceil(collateralShares * ltvBps / D)
-penaltyShares = ceil(debtShares * recoveryPenaltyBps / D)
-principal_i = floor(bundle_i * debtShares / Q)
-extension quote_i = ceil(stored principal_i * extensionFeeBps / D)
+creditIncrement = Q / gcd(Q, bundle_1, ..., bundle_n)
+unitsPerIncrement_i = bundle_i * creditIncrement / Q
+loanCost_i(p) = p + ceil(p * recoveryPenaltyBps / D)
+loanRequirement_i(p) = max(loanCost_i(p), ceil(p * D / ltvBps))
+walletRequirement_i = sum of loanRequirement_i(p) across live loans
+walletLock = creditIncrement * max over healthy i of
+    ceil(max(walletRequirement_i - releasedEntitlement_i, 0) / unitsPerIncrement_i)
 ```
 
-Creation and origination require
-`debtShares + penaltyShares <= collateralShares`. Exact rounding is defined by
-the onchain quote functions and stored tranche values.
+A zero LTV disables draws. A selected asset's origination fee is the increase
+in the rounded fee computed on that ID's cumulative gross draws. Payments
+reduce outstanding principal while preserving the origination rounding
+remainder. Extension charges `ceil(principal_i * extensionFeeBps / D)` on
+each outstanding leg.
 
-After maturity and the one-hour grace period:
+After maturity and grace, calculate the additional burn from the selected
+loan's healthy obligations. Other loans' requirements remain in the wallet
+book.
 
 ```text
-burnShares = debtShares + penaltyShares
-backingRemoved_i = B_i(S) - B_i(S - burnShares)
-penaltyBacking_i = backingRemoved_i - stored principal_i
-callerAmount_i = floor(penaltyBacking_i * 2,000 / D)
-protocolAmount_i = penaltyBacking_i - callerAmount_i
+burnIncrements = max over healthy i of
+    ceil(max(loanCost_i(principal_i) - releasedEntitlement_i, 0) / unitsPerIncrement_i)
+burnShares = creditIncrement * burnIncrements
+nextEntitlement_i = releasedEntitlement_i + burnIncrements * unitsPerIncrement_i
+    - loanCost_i(principal_i)
+callerAmount_i = floor((loanCost_i(principal_i) - principal_i) * 2,000 / D)
 ```
+
+Free backing is the positive difference between released entitlement and the
+remaining wallet requirement. Recovery cash held for a wallet is the positive
+difference between its entitlement and its active principal. These balances
+are reconciled per wallet and asset before aggregation.
 
 ### Flash loan
 
@@ -1653,17 +1666,17 @@ remainder. Clearing the rate override restores the latest global rates.
 8. Inbound accounting credits measured receipts, not requested amounts.
 9. Outbound accounting never exceeds its named reservation and authorized debit.
 10. Flat fee tiers select the greatest qualifying threshold; later duplicates win.
-11. Primary mint and redemption fees conserve across the originating basket's holder reward book and treasury. Basket credit fees conserve across the originating basket's holder reward book, the global STATICS reward book, and treasury. Repayment excess and quoted flash fees use the global non-swap ledger.
+11. Primary mint and redemption fees conserve across the originating basket's holder reward book and treasury. Basket credit fees conserve across the originating basket's holder reward book, the global STATICS reward book, and treasury. Quoted flash fees use the global non-swap ledger.
 12. Non-swap fees conserve across global staker and treasury books.
 13. No staker liability is created unless that asset has nonzero matured eligible stake.
 14. Reward opt-in and top-ups wait until an hourly boundary at least 24 hours later.
 15. Every matured bucket records its activation index and cannot receive historical accrual.
 16. Undeployed global stake has no withdrawal cooldown and pending stake is removed before eligible stake; every positive stake ingress starts or extends the PositionNFT gauge-allocation deadline without interrupting active allocations or locking unallocated principal, and Morpho-deployed stake must first be recalled.
 17. Treasury distribution has a fixed configured recipient even though triggering is permissionless.
-18. Locked BasketTokens remain in the borrower's wallet and cannot be transferred, redeemed, or pledged to a second tranche.
-19. Every loan tranche retains an independent principal vector and maturity.
-20. Repayment unlocks only the repaid tranche.
-21. Extension changes maturity but not principal, collateral, or global stake.
+18. Locked BasketTokens remain in the borrower's wallet. The same lock covers the largest constituent requirement across all of that wallet's loans.
+19. Every loan retains an independent principal vector and maturity.
+20. Partial and full repayment recompute the wallet's required lock while preserving other loans.
+21. Extension advances only the selected loan's maturity and charges fees on its outstanding principal.
 22. Flash disbursement is exact and bounded by the Diamond's starting physical ERC-20 balance.
 23. A flash callback may enter ordinary actions when physical liquidity permits but cannot nest either flash mode.
 24. Flash principal never changes basket vault or custody reservation accounting.
@@ -1687,7 +1700,7 @@ remainder. Clearing the rate override restores the latest global rates.
 42. Native fees earned by managed POL positions route only to treasury and are never compounded automatically.
 43. Exact-output hook fees gross up the requested net amount and reject an incomplete specified-leg fill.
 44. The liquidity manager mints user-owned and protocol-owned positions; protocol actions use fixed Diamond recipients and typed bindings.
-45. Mature-loan recovery burns only debt plus the creator-configured penalty, clears principal, unlocks remaining collateral, and splits penalty backing 20% to the caller and 80% to protocol fees.
+45. Mature-loan recovery applies released backing and burns any additional increments required for that loan. Other loans keep their terms, unused healthy backing remains with the borrower, and the caller receives 20% of each actual penalty, rounded down.
 46. A failed gateway permit never substitutes another owner: the typed action still pulls only from `msg.sender` under ordinary allowance rules, while a successful permit may deliberately preserve allowance above the current action input.
 47. PoolId-local canonical fee overrides change future input/output rates and preserve the 200-BPS combined-rate cap. The hook routes an unavailable basket-holder share to active POL with positive effective funding or to treasury, and an unavailable Statics-staker share to treasury.
 48. Guardian quarantine contains an active basket but neither releases quarantine nor adjudicates a black-swan physical deficit.
@@ -1718,7 +1731,7 @@ remainder. Clearing the rate override restores the latest global rates.
 | --- | --- |
 | **BasketToken** | ERC-20 claim on one basket's fixed constituent bundle, with distributor and protocol settlement rules for transfers |
 | **Bundle amount** | Constituent quantity represented by 1e18 BasketToken shares |
-| **Basket collateral** | BasketTokens locked in the borrower's wallet against an independent loan tranche |
+| **Basket collateral** | BasketTokens locked in a wallet against its aggregate per-constituent requirements |
 | **Basket holder reward** | Basket-and-asset claim indexed over eligible wallet balances, including locked shares |
 | **Global staking token** | Deployment-configured ERC-20 providing position stake weight; each reward asset's denominator includes only positions opted into that asset |
 | **Reward book** | Per-asset 1e27 index state for eligible global stake or eligible wallet-held BasketTokens |

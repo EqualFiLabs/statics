@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
+import {BasketCreditTestSupport} from "./BasketCreditTestSupport.sol";
 import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
@@ -49,6 +51,7 @@ import {BasketLiquidityLifecycleFacet} from "../../src/facets/BasketLiquidityLif
 import {BorrowLiquidityFacet} from "../../src/facets/BorrowLiquidityFacet.sol";
 import {FlashLoanFacet} from "../../src/facets/FlashLoanFacet.sol";
 import {LendingFacet} from "../../src/facets/LendingFacet.sol";
+import {LendingRecoveryFacet} from "../../src/facets/LendingRecoveryFacet.sol";
 import {PositionPortfolioFacet} from "../../src/facets/PositionPortfolioFacet.sol";
 import {ProtocolPoolCreationFacet} from "../../src/facets/ProtocolPoolCreationFacet.sol";
 import {ProtocolPoolAdminFacet} from "../../src/facets/ProtocolPoolAdminFacet.sol";
@@ -81,7 +84,7 @@ contract StaticsTestDeployer {
         external
         returns (StaticsDiamond diamond)
     {
-        IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](45);
+        IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](46);
         cut[0] = _cut(address(new DiamondCutFacet()), StaticsSelectors.diamondCut());
         cut[1] = _cut(address(new DiamondLoupeFacet()), StaticsSelectors.diamondLoupe());
         cut[2] = _cut(address(new OwnershipFacet()), StaticsSelectors.ownership());
@@ -130,6 +133,7 @@ contract StaticsTestDeployer {
         cut[42] = _cut(address(new BasketArbitrageDeploymentFacet()), StaticsSelectors.basketArbitrageDeployment());
         cut[43] = _cut(address(new SwapRewardFundingFacet()), StaticsSelectors.swapRewardFunding());
         cut[44] = _cut(address(new PublicHookPolicyFacet()), StaticsSelectors.publicHookPolicy());
+        cut[45] = _cut(address(new LendingRecoveryFacet()), StaticsSelectors.lendingRecovery());
         StaticsProtocolInit init = new StaticsProtocolInit();
         diamond = new StaticsDiamond(
             owner,
@@ -282,6 +286,26 @@ abstract contract StaticsTestBase is BasketFactoryTestTools {
     function _singleFeeTier(uint256 feeShares) internal pure returns (IStaticsBasket.FeeTier[] memory tiers) {
         tiers = new IStaticsBasket.FeeTier[](1);
         tiers[0] = IStaticsBasket.FeeTier({minActionShares: 0, feeShares: feeShares});
+    }
+
+    function _creditDraw(uint256 basketId, uint256 shares) internal view returns (IStaticsLending.Draw memory) {
+        return BasketCreditTestSupport.drawForBacking(baskets, basketId, shares);
+    }
+
+    function _openCredit(uint256 basketId, uint256 shares, address borrower, address receiver)
+        internal
+        returns (uint256 loanId, uint256[] memory principal)
+    {
+        IStaticsLending.Draw memory draw = _creditDraw(basketId, shares);
+        vm.prank(borrower);
+        (loanId,) = lending.borrow(draw, receiver);
+        principal = lending.loan(loanId).principals;
+    }
+
+    function _repayCredit(uint256 loanId, address payer) internal {
+        bytes memory amounts = LibPackedAmounts.pack(lending.loan(loanId).principals);
+        vm.prank(payer);
+        lending.repay(loanId, amounts);
     }
 
     function _fundAndApprove(address user, uint256 amountA, uint256 amountB) internal {

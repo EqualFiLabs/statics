@@ -40,7 +40,7 @@ Use compiled ABIs from these sources:
 | Basket shares | `src/interfaces/IStaticsBasketToken.sol` | Inspect credit locks, spendable balances, and the basket's reward ledger |
 | Basket holder rewards | `src/interfaces/IStaticsBasketHolderRewards.sol` and `IStaticsBasketRewardLedger.sol` | Inspect eligibility, fund and claim rewards, and read custody reserves |
 | Global rewards | `src/interfaces/IStaticsGlobalRewards.sol` | Stake, select reward assets, claim, distribute treasury fees, and inspect asset books |
-| Basket lending | `src/interfaces/IStaticsLending.sol` | Quote, borrow, repay, extend, recover, and inspect loans |
+| Basket lending | `src/interfaces/IStaticsLending.sol` | Quote draws and recovery, inspect loans and wallet credit, and settle credit |
 | Canonical liquidity | `src/interfaces/IStaticsBasketLiquidity.sol` | Pool lifecycle, fee configuration, and ExitOnly unwind |
 | Public hook fees | `src/interfaces/IStaticsSwapFeeHook.sol` for General pools and `src/interfaces/IStaticsBasketHook.sol` for Basket pending fees and settlement | Inspect claim-backed fee inventory and decode the correct pool-class distribution |
 | Public range gauges | `src/interfaces/IStaticsRangeGauge.sol` | Configure direct-slot allocator shares, fund continuous LP and allocator streams with funder-side share protection, inspect reserved protocol slot 0 and lifetime index-capacity usage, manage PositionNFT-owned v4 range positions, claim or forfeit LP rewards, exit principal, and inspect position state |
@@ -109,8 +109,9 @@ non-transferable LP positions, creator-selected controller and native v4 fee,
 and one PoolId-local output venue fee with no POL. Phase 2 adds baskets, credit,
 flash composition, and basket liquidity; Phase 3 adds Dollar; Phase 4 adds
 Morpho. The Basket hook queries currency reward eligibility directly, without
-loading full pool or basket views. The cumulative selector counts are 229, 355,
-413, and 440. The combined Phase 2 conversion cut installs 365 selectors.
+loading full pool or basket views. The cumulative selector counts are 229, 361,
+419, and 446. The combined Phase 2 conversion cut installs 371 selectors across
+54 facets.
 Integrators can discover ERC-165 interfaces and individual selector routes on
 the live Diamond.
 
@@ -464,31 +465,62 @@ state. Generative onchain SVG identity remains reserved for
 
 ## Basket lending and looping
 
-Call `quoteBorrow(basketId, sharesIn)`, then `borrow(basketId, sharesIn, receiver)`
-from the wallet holding the spendable BasketTokens. The quote returns the fee,
-lock, debt and penalty share amounts, along with assets and proportional
-principals. Each loan has its own maturity and belongs to the borrowing wallet.
-The origination fee burns shares and allocates their represented backing
-through the basket credit fee split. The remaining collateral locks in the same
-wallet and keeps its existing holder-reward eligibility.
+Build a `Draw` with the basket ID, the open or increase flag, the loan ID,
+packed gross amounts, the maximum total wallet lock in BasketToken atoms,
+and packed caps on newly committed released backing. Pack constituent
+amounts in immutable basket order using raw token units. A zero amount
+skips the constituent. Open with `increase = false` and a zero placeholder.
+`increase = true` selects an existing ID, including ID zero, and preserves
+its maturity. An increase must execute before that maturity.
 
-For a healthy basket, any payer can approve the stored principal vector and call
-`repay(loanId)` to unlock that tranche in the borrower's wallet. The impaired
-constituent repayment rules are documented in the [Basket Impairment ADR](adr/basket-impairment.md).
-`quoteExtension` returns fees derived from stored principal. Approve each asset
-for its gross payment and pass the [packed amounts](#packed-basket-amounts) to
-`extend`. Every measured receipt must meet its quote and the complete receipt
-enters the basket credit fee split. Extension preserves principal and collateral.
-USDG-settled borrowing and extension use the same allocation in the basket's
-constituents. `recover` is permissionless after maturity plus one hour and
-removes only the expired tranche.
+Call `quoteBorrow(borrower, draw)` before obtaining the borrower's execution
+limits. The quote returns assets, gross amounts, fees, net proceeds, resulting
+principal, maturity, credit increment, current and resulting lock, per-asset
+released backing use, estimated burn, and the burn ceiling at the quoted
+debt. Call `borrow(draw, receiver)` as the borrower. The Diamond recomputes
+the quote and enforces both caps. Empty backing consent authorizes zero for
+every asset. Origination fees are withheld in kind from the added gross
+principal.
 
-Recovery burns `debtShares + penaltyShares` and unlocks the remaining collateral
-in the borrower's wallet. The represented backing above written-off principal
-funds the recovery penalty. The caller receives 20%, rounded down per healthy
-constituent, and the basket credit fee split receives the protocol remainder.
-Call `quoteRecovery(loanId)` for the exact recoverable time, burned and unlocked
-shares, and per-asset caller and protocol amounts.
+A wallet adds required backing across its loans separately for each asset.
+Released backing in that asset reduces the remaining requirement. The
+largest remaining requirement sets the wallet lock, rounded up to the
+credit increment. Read `walletCredit(basketId, borrower)` for recorded and
+required locks, spendable shares, active principal, and required, committed,
+free, and frozen backing. Read `requiredCreditLock(basketId, borrower)`
+for the effective requirement alone. The BasketToken can refresh a stale
+recorded lock during a debit, and anyone can call `syncCreditLock`.
+
+Anyone can approve healthy constituent amounts and call
+`repay(loanId, amounts)` for a partial or full payment. Repayment remains
+available after maturity until the loan closes. For full repayment, pack the
+current healthy principal from `loan(loanId)`. An overpayment to a stale
+quote reverts. Only the borrower can call `offset(loanId, amounts)`
+to reduce local debt and matching released entitlement together, or call
+`claimReleased(basketId, asset, amount)` to collect free backing, including
+after exiting the basket or when BasketToken supply is zero.
+
+The borrower can extend an active basket's loan at or before maturity. Read
+`quoteExtension(loanId)` and approve the exact healthy fees in raw units
+before calling `extend(loanId, grossFees)` with the packed vector. The
+extension advances that ID by one configured term. USDG conversions use the
+same accounting. `borrowToQuote(poolId, draw, request)` sells the net draw.
+`repayWithQuote(poolId, loanId, amounts, request)` buys the requested principal,
+and `extendWithQuote(poolId, loanId, request)` buys the extension fees. Each
+request carries a deadline, an aggregate USDG limit, and per-asset route limits.
+For skipped legs, use a zero limit and an empty inline route. A selected USDG
+constituent uses a zero-hop path.
+
+After maturity plus one hour, anyone can call `recover(loanId)`. Recovery
+applies matching released backing before burning any additional full credit
+increments. It leaves other IDs active and keeps all unused healthy backing
+available to the borrower when free. `quoteRecovery(loanId)` reports the
+boundary, impairment mask, burn, resulting lock, unlocked unburned shares,
+penalty splits, and resulting free backing. The caller receives 20% of each
+actual penalty, rounded down. If governance impairs a constituent, its
+principal drops out of active requirements and its remaining recovery cash
+freezes. Anyone can close an impaired-only ID with `closeImpaired(loanId)`.
+See the [Basket Impairment ADR](adr/basket-impairment.md).
 
 Read the protocol-wide shares with `basketCreditFeeAllocation()`. Governance
 can set the two shares independently with
@@ -502,13 +534,12 @@ share. A 0/0 setting sends the entire fee to treasury.
 and constituent, including the loan, basket and fee kind. For aggregate credit
 revenue, count the gross amount in this event once. `GlobalFeeAccrued` also
 reports the STATICS and treasury portions entering the global ledger, and the
-basket ledger reports the holder portion. Repayment restores principal.
-Repayment surplus continues to use the ordinary global non-swap fee split.
+basket ledger reports the holder portion.
 
-At 95% LTV, a finite zero-fee loop stays below 20 times the initial collateral
-shares and 19 times the initial collateral expressed as debt shares. External
-looping helpers must impose depth, approval, quote-freshness, and slippage limits. Statics has
-no arbitrary execution surface.
+For a full-vector remint strategy at 95% LTV, a finite zero-fee loop stays
+below 20 times the initial collateral and 19 times that collateral in
+share-equivalent debt. External looping helpers need depth, approval,
+quote-freshness, and slippage limits.
 
 ## Protocol pools and managed POL
 
@@ -755,17 +786,17 @@ enter the PoolId-specific POL principal account.
 
 ## Optional borrow-to-liquidity flow
 
-Call `borrowAndProvideLiquidity(basketId, sharesIn, pools, lpRecipient)` from
-the wallet holding the spendable BasketTokens. The combined call locks
-collateral in that wallet and requires one active registered canonical pool
-per constituent with no duplicates.
+Call `borrowAndProvideLiquidity(draw, pools, lpRecipient)` from the borrower
+wallet. The combined call uses the same draw authorization and requires
+one active registered canonical pool for each distinct constituent.
 Each entry supplies an aligned tick range, exact liquidity, per-currency
 maximums, and a deadline.
 
-The call uses ordinary lending and mint fees, spends only the current call's
-retained principal, and sends one PositionManager NFT per constituent directly
-to `lpRecipient`. All unused input is refunded there. Any invalid pool, stale
-price, cap, range, deadline, or principal requirement reverts the entire flow.
+Net proceeds from that draw must cover the basket mint, its fees, and every
+pool input. The call sends one PositionManager NFT per constituent directly to
+`lpRecipient` along with any unused proceeds and liquidity refunds. An invalid
+pool, stale price, exceeded cap or deadline, invalid range, or insufficient
+proceeds reverts the entire flow.
 
 Discover positions from `BorrowedLiquidityPositionMinted`,
 `BorrowedLiquidityProvided`, manager `UserPositionMinted`, and ordinary
@@ -1004,8 +1035,11 @@ Index these event families, then reconcile with current views:
   `BasketMinted`, and `BasketRedeemed`;
 - wallet rewards: `BasketHolderRewardsFunded`, `BasketHolderRewardClaimed`,
   `BasketHolderRewardDustRouted`, and `BasketHolderThirdPartyClaimsPreferenceSet`;
-- wallet credit: index `LoanOriginated`, `LoanRepaid`, and `LoanRecovered` by
-  borrower address and reconcile with `loan(loanId)` and `lockedBalanceOf`;
+- wallet credit: index `LoanDrawn`, `LoanPrincipalChanged`, `LoanExtended`,
+  `LoanRecovered`, and `LoanClosed` by loan ID, borrower, and basket. Repayments
+  and offsets can leave the loan open. Record `ReleasedBackingChanged` and
+  `ReleasedBackingClaimed` by asset. Index `WalletCreditLockChanged` from both
+  the Diamond and the BasketToken, and reconcile with `loan` and `walletCredit`;
 - global rewards: `StakingPositionCreated`, `Staked`, `Unstaked`,
   `RewardStakeScheduled`, `RewardBucketMatured`,
   `PositionRewardEligibilityActivated`, `GlobalFeeAccrued`,

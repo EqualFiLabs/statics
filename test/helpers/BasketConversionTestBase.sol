@@ -15,10 +15,12 @@ import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
+import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.sol";
 import {IStaticsBasketConversion} from "../../src/interfaces/IStaticsBasketConversion.sol";
 import {BasketConversionRoute, BasketConversionRequest} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
+import {BasketCreditPaymentFacet} from "../../src/facets/BasketCreditPaymentFacet.sol";
 import {BasketCreditConversionFacet} from "../../src/facets/BasketCreditConversionFacet.sol";
 import {BasketConversionFacet} from "../../src/facets/BasketConversionFacet.sol";
 import {StaticsBasketConversionHook} from "../../src/liquidity/StaticsBasketConversionHook.sol";
@@ -76,13 +78,18 @@ abstract contract BasketConversionTestBase is StaticsTestBase {
         conversionRouter = new StaticsBasketConversionRouter(pm, baskets, address(conversionHook));
         BasketConversionFacet facet =
             new BasketConversionFacet(address(conversionHook), address(conversionZap), address(conversionRouter), pm);
-        IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](2);
+        IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](3);
         cut[0] =
             IDiamondCut.FacetCut(address(facet), IDiamondCut.FacetCutAction.Add, StaticsSelectors.basketConversion());
         cut[1] = IDiamondCut.FacetCut(
             address(new BasketCreditConversionFacet()),
             IDiamondCut.FacetCutAction.Add,
             StaticsSelectors.basketCreditConversion()
+        );
+        cut[2] = IDiamondCut.FacetCut(
+            address(new BasketCreditPaymentFacet()),
+            IDiamondCut.FacetCutAction.Add,
+            StaticsSelectors.basketCreditPayment()
         );
         IDiamondCut(address(diamond)).diamondCut(cut, address(0), "");
         conversion = IStaticsBasketConversion(address(diamond));
@@ -189,6 +196,16 @@ abstract contract BasketConversionTestBase is StaticsTestBase {
         r.routeLimits = _uniformRouteLimits(f.routes.length, r.limit);
         if (usePreset) r.expectedPresetHash = keccak256(abi.encode(f.routes));
         r.routes = usePreset ? new BasketConversionRoute[](0) : f.routes;
+    }
+
+    function _conversionDraw(Fixture memory f, uint256 shares) internal pure returns (IStaticsLending.Draw memory) {
+        uint256[] memory gross = new uint256[](f.routes.length);
+        for (uint256 i; i < gross.length; ++i) {
+            address[] memory currencies = f.routes[i].currencies;
+            uint256 bundle = _bundleAmount(currencies[currencies.length - 1]);
+            gross[i] = shares * bundle * 9_500 / (1 ether * 10_000);
+        }
+        return IStaticsLending.Draw(f.basketId, false, 0, LibPackedAmounts.pack(gross), type(uint256).max, "");
     }
 
     function _uniformRouteLimits(uint256 count, uint256 limit) internal pure returns (bytes memory) {

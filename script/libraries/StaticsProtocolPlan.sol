@@ -71,6 +71,8 @@ struct StaticsProtocolParts {
     address morphoAdmin;
     address morphoView;
     address basketCreditConversion;
+    address lendingRecovery;
+    address basketCreditPayment;
 }
 
 /// @notice Canonical selector-to-phase assignment for both fresh and staged deployments.
@@ -125,8 +127,10 @@ library StaticsProtocolPlan {
     function phaseTwo(StaticsProtocolParts memory parts) internal pure returns (IDiamondCut.FacetCut[] memory cut) {
         bool conversion = parts.basketConversion != address(0);
         bool creditConversion = parts.basketCreditConversion != address(0);
-        if (creditConversion && !conversion) revert CreditConversionRequiresConversion();
-        cut = new IDiamondCut.FacetCut[](22 + (conversion ? 1 : 0) + (creditConversion ? 1 : 0));
+        if (creditConversion != (parts.basketCreditPayment != address(0)) || (creditConversion && !conversion)) {
+            revert CreditConversionRequiresConversion();
+        }
+        cut = new IDiamondCut.FacetCut[](23 + (conversion ? 1 : 0) + (creditConversion ? 2 : 0));
         cut[0] = _add(parts.governance, StaticsSelectors.phaseTwoGovernance());
         cut[1] = _add(parts.custody, StaticsSelectors.phaseTwoCustody());
         cut[2] = _add(parts.basketAdmin, StaticsSelectors.phaseTwoBasketAdmin());
@@ -149,8 +153,12 @@ library StaticsProtocolPlan {
         cut[19] = _add(parts.basketSettlement, StaticsSelectors.basketSettlement());
         cut[20] = _add(parts.basketMarkets, StaticsSelectors.basketMarkets());
         cut[21] = _add(parts.basketArbitrageDeployment, StaticsSelectors.basketArbitrageDeployment());
-        if (conversion) cut[22] = _add(parts.basketConversion, StaticsSelectors.basketConversion());
-        if (creditConversion) cut[23] = _add(parts.basketCreditConversion, StaticsSelectors.basketCreditConversion());
+        cut[22] = _add(parts.lendingRecovery, StaticsSelectors.lendingRecovery());
+        if (conversion) cut[23] = _add(parts.basketConversion, StaticsSelectors.basketConversion());
+        if (creditConversion) {
+            cut[24] = _add(parts.basketCreditConversion, StaticsSelectors.basketCreditConversion());
+            cut[25] = _add(parts.basketCreditPayment, StaticsSelectors.basketCreditPayment());
+        }
     }
 
     function phaseThree(StaticsProtocolParts memory parts) internal pure returns (IDiamondCut.FacetCut[] memory cut) {

@@ -706,27 +706,34 @@ contract SelectorManifestTest is Test {
     }
 
     function testLendingSelectorManifestIsExactAndCollisionFree() public pure {
-        bytes4[] memory actual = StaticsSelectors.lending();
-        bytes4[] memory expected = new bytes4[](12);
-        expected[0] = IStaticsLending.borrow.selector;
-        expected[1] = IStaticsLending.repay.selector;
-        expected[2] = IStaticsLending.extend.selector;
-        expected[3] = IStaticsLending.recover.selector;
-        expected[4] = IStaticsLending.quoteBorrow.selector;
-        expected[5] = IStaticsLending.quoteRecovery.selector;
-        expected[6] = IStaticsLending.quoteExtension.selector;
-        expected[7] = IStaticsLending.loan.selector;
-        expected[8] = IStaticsLending.outstandingPrincipal.selector;
-        expected[9] = IStaticsLending.recoveryGracePeriod.selector;
-        expected[10] = IStaticsLending.setBasketCreditFeeAllocation.selector;
-        expected[11] = IStaticsLending.basketCreditFeeAllocation.selector;
-        assertEq(actual.length, expected.length);
-        assertEq(actual[10], bytes4(0xf234b152));
-        assertEq(actual[11], bytes4(0x9ebd0e8c));
-        for (uint256 i; i < actual.length; ++i) {
-            assertEq(actual[i], expected[i]);
-            for (uint256 j; j < i; ++j) {
-                assertNotEq(actual[i], actual[j]);
+        bytes4[] memory lending = StaticsSelectors.lending();
+        bytes4[] memory recovery = StaticsSelectors.lendingRecovery();
+        bytes4[] memory expectedLending = new bytes4[](7);
+        expectedLending[0] = IStaticsLending.borrow.selector;
+        expectedLending[1] = IStaticsLending.repay.selector;
+        expectedLending[2] = IStaticsLending.extend.selector;
+        expectedLending[3] = IStaticsLending.offset.selector;
+        expectedLending[4] = IStaticsLending.claimReleased.selector;
+        expectedLending[5] = 0xf234b152;
+        expectedLending[6] = 0x9ebd0e8c;
+
+        bytes4[] memory expectedRecovery = new bytes4[](11);
+        expectedRecovery[0] = IStaticsLending.recover.selector;
+        expectedRecovery[1] = IStaticsLending.quoteBorrow.selector;
+        expectedRecovery[2] = IStaticsLending.quoteRecovery.selector;
+        expectedRecovery[3] = IStaticsLending.quoteExtension.selector;
+        expectedRecovery[4] = IStaticsLending.loan.selector;
+        expectedRecovery[5] = IStaticsLending.outstandingPrincipal.selector;
+        expectedRecovery[6] = IStaticsLending.recoveryGracePeriod.selector;
+        expectedRecovery[7] = IStaticsLending.closeImpaired.selector;
+        expectedRecovery[8] = IStaticsLending.syncCreditLock.selector;
+        expectedRecovery[9] = IStaticsLending.walletCredit.selector;
+        expectedRecovery[10] = IStaticsLending.requiredCreditLock.selector;
+        _assertExact(lending, expectedLending);
+        _assertExact(recovery, expectedRecovery);
+        for (uint256 i; i < lending.length; ++i) {
+            for (uint256 j; j < recovery.length; ++j) {
+                assertNotEq(lending[i], recovery[j]);
             }
         }
     }

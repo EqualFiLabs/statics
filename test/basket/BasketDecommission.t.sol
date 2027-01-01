@@ -19,9 +19,7 @@ contract BasketDecommissionTest is StaticsTestBase {
         (uint256 basketId, address token) = _createDefaultBasket(0, 0);
         uint256 launchSupply = IERC20(token).totalSupply();
         _mintShares(basketId, token, alice, 10 ether);
-        vm.startPrank(alice);
-        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 4 ether, alice);
-        vm.stopPrank();
+        (uint256 loanId, uint256[] memory principals) = _openCredit(basketId, 4 ether, alice, alice);
 
         vm.expectEmit(true, true, false, true, address(diamond));
         emit IStaticsGovernance.BasketQuarantined(basketId, guardian);
@@ -39,13 +37,14 @@ contract BasketDecommissionTest is StaticsTestBase {
         );
         baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(mintQuote));
 
+        IStaticsLending.Draw memory draw = _creditDraw(basketId, 1 ether);
         vm.prank(alice);
         vm.expectRevert(
             abi.encodeWithSelector(
                 LibBasket.BasketNotActive.selector, basketId, IStaticsBasket.BasketStatus.Quarantined
             )
         );
-        lending.borrow(basketId, 1 ether, alice);
+        lending.borrow(draw, alice);
 
         vm.prank(alice);
         vm.expectRevert(
@@ -63,10 +62,9 @@ contract BasketDecommissionTest is StaticsTestBase {
         );
         receiver.execute(basketId, 1 ether, bytes(""));
 
+        _fundAndApprove(alice, principals[0], principals[1]);
         vm.startPrank(alice);
-        assetA.approve(address(diamond), principals[0]);
-        assetB.approve(address(diamond), principals[1]);
-        lending.repay(loanId);
+        lending.repay(loanId, LibPackedAmounts.pack(principals));
         vm.roll(block.number + 1);
         uint256 shares = IERC20(token).balanceOf(alice);
         uint256[] memory redemption = baskets.quoteRedeem(basketId, shares);
@@ -126,9 +124,7 @@ contract BasketDecommissionTest is StaticsTestBase {
         (uint256 basketId, address token) = _createDefaultBasket(0, 0);
         uint256 launchSupply = IERC20(token).totalSupply();
         _mintShares(basketId, token, alice, 10 ether);
-        vm.startPrank(alice);
-        (uint256 loanId,) = lending.borrow(basketId, 10 ether, alice);
-        vm.stopPrank();
+        (uint256 loanId,) = _openCredit(basketId, 10 ether, alice, alice);
         governance.decommissionBasket(basketId);
 
         uint40 maturity = lending.loan(loanId).maturity;

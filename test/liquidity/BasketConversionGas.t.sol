@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
+import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -15,6 +17,7 @@ import {BasketConversionTestBase} from "../helpers/BasketConversionTestBase.sol"
 contract BasketConversionGasTest is BasketConversionTestBase {
     uint256 private constant SHARES = 5 ether;
     PoolId private poolId;
+    uint256 private basketId;
     PoolKey private key;
     address private basketToken;
     IStaticsBasketCreditConversion private credit;
@@ -27,12 +30,13 @@ contract BasketConversionGasTest is BasketConversionTestBase {
         // Two v4 swap routes and one zero-hop quote constituent.
         Fixture memory f = _fixture(true);
         poolId = f.poolId;
+        basketId = f.basketId;
         key = f.key;
         basketToken = f.token;
         credit = IStaticsBasketCreditConversion(address(diamond));
         vm.startPrank(alice);
         conversionZap.buy(f.poolId, 100 ether, alice, _request(f, true, false));
-        (activeLoanId,) = lending.borrow(f.basketId, 10 ether, alice);
+        (activeLoanId,) = lending.borrow(_conversionDraw(f, 10 ether), alice);
         vm.stopPrank();
         startingShares = IERC20(f.token).balanceOf(alice);
         activeLoanMaturity = lending.loan(activeLoanId).maturity;
@@ -97,9 +101,10 @@ contract BasketConversionGasTest is BasketConversionTestBase {
     function testGasBorrowToQuote() public {
         Fixture memory f = _scenario();
         BasketConversionRequest memory request = _request(f, false, false);
+        IStaticsLending.Draw memory draw = _conversionDraw(f, SHARES);
         vm.prank(alice);
         uint256 beforeCall = gasleft();
-        (uint256 id, uint256 received) = credit.borrowToQuote(f.poolId, SHARES, request);
+        (uint256 id, uint256 received) = credit.borrowToQuote(f.poolId, draw, request);
         emit log_named_uint("borrow to quote", beforeCall - gasleft());
         assertGt(received, 0);
         assertEq(lending.loan(id).borrower, alice);
@@ -109,9 +114,10 @@ contract BasketConversionGasTest is BasketConversionTestBase {
         Fixture memory f = _scenario();
         BasketConversionRequest memory request = _request(f, true, false);
         uint256 id = activeLoanId;
+        bytes memory payment = LibPackedAmounts.pack(lending.loan(id).principals);
         vm.prank(alice);
         uint256 beforeCall = gasleft();
-        uint256 spent = credit.repayWithQuote(f.poolId, id, request);
+        uint256 spent = credit.repayWithQuote(f.poolId, id, payment, request);
         emit log_named_uint("repay with quote", beforeCall - gasleft());
         assertGt(spent, 0);
         assertEq(StaticsBasketToken(f.token).lockedBalanceOf(alice), 0);
@@ -131,6 +137,7 @@ contract BasketConversionGasTest is BasketConversionTestBase {
 
     function _scenario() private view returns (Fixture memory f) {
         f.poolId = poolId;
+        f.basketId = basketId;
         f.key = key;
         f.token = basketToken;
         f.routes = new BasketConversionRoute[](3);

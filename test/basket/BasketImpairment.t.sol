@@ -166,10 +166,9 @@ contract BasketImpairmentTest is BasketImpairmentTestBase {
     }
 
     function testImpairedWalletExitCannotConsumeLockedShares() public {
-        vm.prank(alice);
-        (uint256 loanId,) = lending.borrow(id, 4 ether, alice);
-        uint256 locked = lending.loan(loanId).collateralShares;
+        _openCredit(id, 4 ether, alice, alice);
         _impair();
+        uint256 locked = lending.requiredCreditLock(id, alice);
         vm.prank(alice);
         vm.expectPartialRevert(StaticsBasketToken.InsufficientSpendableBalance.selector);
         impairment.redeemImpaired(id, 7 ether, alice, LibPackedAmounts.zeros(2));

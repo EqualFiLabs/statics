@@ -2,7 +2,6 @@
 pragma solidity 0.8.33;
 
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
-import {SelectiveCreditTestFacet, SelectiveCreditTestTools} from "../helpers/SelectiveCreditTestFacet.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IStaticsBasketRewardLedger} from "../../src/interfaces/IStaticsBasketRewardLedger.sol";
@@ -97,13 +96,13 @@ contract BasketWalletLocksTest is CanonicalPoolTestBase, IUnlockCallback {
     }
 
     function testSelectiveLoanProtectsLockedSharesAcrossRealDebits() public {
-        SelectiveCreditTestFacet credit = SelectiveCreditTestTools.install(address(diamond));
+        IStaticsLending credit = lending;
         uint256[] memory gross = new uint256[](2);
         gross[0] = 13.3 ether;
         IStaticsLending.Draw memory draw =
             IStaticsLending.Draw(basketId, false, 0, LibPackedAmounts.pack(gross), 7 ether, "");
         vm.prank(alice);
-        credit.borrowSelective(draw, alice);
+        credit.borrow(draw, alice);
         assertEq(token.lockedBalanceOf(alice), 7 ether);
         assertEq(token.spendableBalanceOf(alice), 3 ether);
 

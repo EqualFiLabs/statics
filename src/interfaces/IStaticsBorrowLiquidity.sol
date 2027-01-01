@@ -7,6 +7,8 @@
 // ============================================================================
 pragma solidity 0.8.33;
 
+import {IStaticsLending} from "./IStaticsLending.sol";
+
 interface IStaticsBorrowLiquidity {
     struct LiquidityParams {
         address asset;
@@ -35,13 +37,12 @@ interface IStaticsBorrowLiquidity {
         address indexed borrower,
         uint256 indexed basketId,
         address lpRecipient,
-        uint256 sharesIn,
+        uint256 resultingLockedShares,
         uint256 basketSharesMinted,
         uint256[] v4TokenIds
     );
     function borrowAndProvideLiquidity(
-        uint256 basketId,
-        uint256 sharesIn,
+        IStaticsLending.Draw calldata draw,
         LiquidityParams[] calldata pools,
         address lpRecipient
     ) external returns (uint256 loanId, uint256[] memory v4TokenIds);

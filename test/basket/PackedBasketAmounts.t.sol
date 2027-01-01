@@ -57,12 +57,12 @@ contract PackedBasketAmountsTest is BasketImpairmentTestBase {
     }
 
     function testPackedExtensionRejectsMalformedAmountsAndChargesQuotedFees() public {
-        vm.prank(alice);
-        (uint256 loanId,) = lending.borrow(id, 5 ether, alice);
+        (uint256 loanId,) = _openCredit(id, 5 ether, alice, alice);
         IStaticsLending.LoanView memory loan = lending.loan(loanId);
         (, uint256[] memory fees) = lending.quoteExtension(loanId);
         _fundAndApprove(alice, fees[0], fees[1]);
         bytes32 before = _basketState();
+        uint256 locked = lending.requiredCreditLock(id, alice);
         uint256 balance = assetA.balanceOf(alice);
 
         vm.startPrank(alice);
@@ -76,7 +76,7 @@ contract PackedBasketAmountsTest is BasketImpairmentTestBase {
         IStaticsLending.LoanView memory extended = lending.loan(loanId);
         assertEq(extended.maturity, loan.maturity + 30 days);
         assertEq(extended.principals, loan.principals);
-        assertEq(extended.collateralShares, loan.collateralShares);
+        assertEq(lending.requiredCreditLock(id, alice), locked);
         assertEq(assetA.balanceOf(alice), balance - fees[0]);
     }
 

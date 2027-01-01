@@ -45,6 +45,7 @@ import {BasketLiquidityFacet} from "../../src/facets/BasketLiquidityFacet.sol";
 import {BasketLiquidityLifecycleFacet} from "../../src/facets/BasketLiquidityLifecycleFacet.sol";
 import {BorrowLiquidityFacet} from "../../src/facets/BorrowLiquidityFacet.sol";
 import {LendingFacet} from "../../src/facets/LendingFacet.sol";
+import {LendingRecoveryFacet} from "../../src/facets/LendingRecoveryFacet.sol";
 import {FlashLoanFacet} from "../../src/facets/FlashLoanFacet.sol";
 import {CustodyFacet} from "../../src/facets/CustodyFacet.sol";
 import {GenesisNFTFacet} from "../../src/facets/GenesisNFTFacet.sol";
@@ -176,6 +177,7 @@ abstract contract DeployStaticsProtocol {
         parts.basketHolderRewards = address(new BasketHolderRewardsFacet());
         parts.basketLiquidityLifecycle = address(new BasketLiquidityLifecycleFacet());
         parts.lending = address(new LendingFacet());
+        parts.lendingRecovery = address(new LendingRecoveryFacet());
         parts.flashLoan = address(new FlashLoanFacet());
         parts.genesisNFT = address(new GenesisNFTFacet());
         parts.borrowLiquidity = address(new BorrowLiquidityFacet());

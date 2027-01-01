@@ -22,12 +22,8 @@ library LibLending {
 
     struct Loan {
         address borrower;
-        uint256 basketId;
-        uint256 collateralShares;
-        uint256 feeShares;
-        uint256 debtShares;
-        uint256 penaltyShares;
         uint40 maturity;
+        uint256 basketId;
     }
 
     struct WalletAsset {

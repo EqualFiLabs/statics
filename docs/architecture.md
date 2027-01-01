@@ -68,12 +68,12 @@ protocol entrypoint. The later Diamond reads the permanent activation registry
 and accepts future revenue from the same fee receiver; historical launch claims
 remain in the launch distributor.
 
-The staged Phase 1 launcher installs 32 facets and 226 selectors for arbitrary
+The staged Phase 1 launcher installs 35 facets and 229 selectors for arbitrary
 Statics-hooked pairs, permissioned venues, PositionNFT accounts, and global
 STATICS staking on `StaticsDiamond`. It also installs public-pool PositionNFT
 range gauges, weekly reserve-backed protocol incentives, and the Diamond-bound
 liquidity manager used to custody their Uniswap v4 position NFTs. The
-full-stack fresh-deployment launcher installs 54 facets and 403 selectors
+full-stack fresh-deployment launcher installs 61 facets and 446 selectors
 on `StaticsDiamond`, and 11 facets and 95 selectors on
 `StaticsDollarCoreDiamond`. The programmatic manifests live in
 `script/libraries/StaticsProtocolPlan.sol` and
@@ -124,8 +124,9 @@ separately namespaced:
   24-to-25-hour eligibility rings for an unlimited set of global asset indexes;
   and
 - per-basket and per-asset holder reward indexes with wallet-level eligibility
-  and accrued claims, plus wallet-owned loan tranches, principal, and
-  proportional recovery state.
+  and accrued claims, alongside independent loan principal vectors, wallet
+  requirements by constituent, released entitlements, and separately reserved
+  recovery cash.
 
 Statics Dollar Core collateral never enters shared periphery custody. Basket
 assets never collateralize Statics Dollar, Dollar positions never collateralize
@@ -272,12 +273,12 @@ stops swaps and the gauge, then requires positions to be closed in explicit
 bounded calls before final inventory can move to Treasury. User-owned v4
 positions remain outside this protocol-principal lifecycle.
 
-`borrowAndProvideLiquidity` originates a wallet-owned basket loan and locks the
-collateral in the borrowing wallet. It burns the ordinary origination fee, uses
-retained principal for an ordinary-fee basket mint, and creates one v4 NFT per
-constituent directly for the selected recipient. Unused transaction-scoped
-principal and PositionManager refunds go to that recipient. The loan and
-its collateral retain the ordinary wallet lending lifecycle.
+`borrowAndProvideLiquidity` opens or increases an authorized wallet loan. It
+withholds origination fees in kind and uses the net retained proceeds to fund
+a basket mint and canonical liquidity. Each constituent has one LP NFT
+delivered directly to the recipient. The same recipient receives unused net
+proceeds and PositionManager refunds. The loan follows the shared wallet
+credit lifecycle.
 
 Quarantine and liquidity pause block new combined borrowing. Exit-only baskets
 can permissionlessly finalize each canonical pool only after its managed POL

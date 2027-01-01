@@ -9,7 +9,6 @@ import {IStaticsPosition} from "../../src/interfaces/IStaticsPosition.sol";
 import {BasketConversionRequest} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
-import {SelectiveCreditTestFacet, SelectiveCreditTestTools} from "../helpers/SelectiveCreditTestFacet.sol";
 import {LibBasketConversion} from "../../src/libraries/LibBasketConversion.sol";
 import {BasketConversionBounds, BasketConversionStep} from "../../src/liquidity/StaticsBasketConversionRouter.sol";
 import {BasketConversionTestBase} from "../helpers/BasketConversionTestBase.sol";
@@ -79,7 +78,7 @@ contract BasketConversionWalletTest is BasketConversionTestBase {
         uint256 priorReserve = holderRewards.basketHolderRewardReserve(f.basketId, asset);
         assertEq(priorReserve, priorEarned);
 
-        SelectiveCreditTestFacet credit = SelectiveCreditTestTools.install(address(diamond));
+        IStaticsLending credit = lending;
         uint256 loanId = _borrowSingleConstituent(credit, f.basketId);
         assertEq(ledger.effectiveEligibleShares(), 10 ether);
 
@@ -251,24 +250,24 @@ contract BasketConversionWalletTest is BasketConversionTestBase {
         }
     }
 
-    function _borrowSingleConstituent(SelectiveCreditTestFacet credit, uint256 basketId) private returns (uint256 id) {
+    function _borrowSingleConstituent(IStaticsLending credit, uint256 basketId) private returns (uint256 id) {
         uint256[] memory gross = new uint256[](2);
         gross[0] = 2e15;
         IStaticsLending.Draw memory draw =
             IStaticsLending.Draw(basketId, false, 0, LibPackedAmounts.pack(gross), 3 ether, "");
         vm.prank(alice);
-        (id,) = credit.borrowSelective(draw, alice);
-        IStaticsLending.SelectiveLoanView memory loan = credit.selectiveLoan(id);
+        (id,) = credit.borrow(draw, alice);
+        IStaticsLending.LoanView memory loan = credit.loan(id);
         assertEq(loan.borrower, alice);
         assertEq(loan.principals, gross);
     }
 
-    function _repay(SelectiveCreditTestFacet credit, uint256 loanId) private {
-        IStaticsLending.SelectiveLoanView memory loan = credit.selectiveLoan(loanId);
+    function _repay(IStaticsLending credit, uint256 loanId) private {
+        IStaticsLending.LoanView memory loan = credit.loan(loanId);
         assetA.mint(alice, 2e13);
         vm.startPrank(alice);
         assetA.approve(address(diamond), loan.principals[0]);
-        credit.repaySelective(loanId, LibPackedAmounts.pack(loan.principals));
+        credit.repay(loanId, LibPackedAmounts.pack(loan.principals));
         vm.stopPrank();
     }
 

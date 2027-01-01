@@ -7,7 +7,7 @@ import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
 import {StaticsTestBase} from "../helpers/StaticsTestBase.sol";
 
 contract BasketRewardEligibilityTest is StaticsTestBase {
-    function testLockedCollateralRemainsEligibleAndOriginationFeeDoesNot() public {
+    function testLockedCollateralRemainsEligibleAfterInKindFee() public {
         (uint256 basketId, address token) = _createDefaultBasket(0, 0);
         uint256 launchSupply = IERC20(token).totalSupply();
         uint256[] memory inputs = baskets.quoteMint(basketId, 10 ether);
@@ -17,12 +17,11 @@ contract BasketRewardEligibilityTest is StaticsTestBase {
 
         vm.warp(block.timestamp + 25 hours);
 
-        vm.prank(alice);
-        lending.borrow(basketId, 5 ether, alice);
+        _openCredit(basketId, 5 ether, alice, alice);
 
-        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 4.95 ether);
-        assertEq(_eligibleWalletShares(token), 9.95 ether);
-        assertEq(IERC20(token).totalSupply(), launchSupply + 9.95 ether);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 5 ether);
+        assertEq(_eligibleWalletShares(token), 10 ether);
+        assertEq(IERC20(token).totalSupply(), launchSupply + 10 ether);
     }
 
     function testRepaymentOnlyUnlocksAndKeepsRewardEligibility() public {
@@ -32,17 +31,13 @@ contract BasketRewardEligibilityTest is StaticsTestBase {
         vm.prank(alice);
         baskets.mint(basketId, 10 ether, alice, LibPackedAmounts.pack(inputs));
         vm.warp(block.timestamp + 25 hours);
-        vm.prank(alice);
-        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 5 ether, alice);
+        (uint256 loanId, uint256[] memory principals) = _openCredit(basketId, 5 ether, alice, alice);
 
-        vm.startPrank(alice);
-        assetA.approve(address(diamond), principals[0]);
-        assetB.approve(address(diamond), principals[1]);
-        lending.repay(loanId);
-        vm.stopPrank();
+        _fundAndApprove(alice, principals[0], principals[1]);
+        _repayCredit(loanId, alice);
 
         assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 0);
-        assertEq(_eligibleWalletShares(token), 9.95 ether);
+        assertEq(_eligibleWalletShares(token), 10 ether);
     }
 
     function testRecoveryRemovesOnlyBurnedSharesAndPreservesEarnedFees() public {
@@ -52,8 +47,7 @@ contract BasketRewardEligibilityTest is StaticsTestBase {
         vm.prank(alice);
         baskets.mint(basketId, 10 ether, alice, LibPackedAmounts.pack(inputs));
         vm.warp(block.timestamp + 25 hours);
-        vm.prank(alice);
-        (uint256 loanId,) = lending.borrow(basketId, 10 ether, alice);
+        (uint256 loanId,) = _openCredit(basketId, 10 ether, alice, alice);
 
         uint256[] memory bobInputs = baskets.quoteMint(basketId, 1 ether);
         _fundAndApprove(bob, bobInputs[0], bobInputs[1]);

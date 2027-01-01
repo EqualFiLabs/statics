@@ -4,7 +4,6 @@ pragma solidity 0.8.33;
 import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
 import {LibBasketLiquidityMath} from "../../src/libraries/LibBasketLiquidityMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
@@ -46,22 +45,11 @@ contract RefundCallbackERC20 is MockERC20 {
     }
 }
 
-contract SelectiveLiquidityHarness is BorrowLiquidityFacet {
-    function drawAndProvide(
-        IStaticsLending.Draw calldata draw,
-        IStaticsBorrowLiquidity.LiquidityParams[] calldata pools,
-        address recipient
-    ) external nonReentrant returns (uint256, uint256[] memory) {
-        return _borrowSelectiveAndProvideLiquidity(draw, pools, recipient);
-    }
-}
-
 contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
     address private carol = makeAddr("carol");
 
     function testSelectiveLiquidityRejectsOneAtomShortfallAndRefundsTheNetSurplus() public {
         _createReadyBasket(1);
-        SelectiveLiquidityHarness selective = _installSelectiveLiquidity();
         IStaticsBorrowLiquidity.LiquidityParams[] memory pools = _poolParams(5 ether);
         (uint256 basketLeg, uint256 assetLeg) = LibBasketLiquidityMath.rangeAmounts(
             uint160(1 << 96), pools[0].tickLower, pools[0].tickUpper, uint128(pools[0].liquidity)
@@ -81,7 +69,7 @@ contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
                     BorrowLiquidityFacet.InsufficientPrincipal.selector, basketAssets[0], requiredNet, requiredNet - 1
                 )
             );
-            selective.drawAndProvide(draw, pools, bob);
+            borrowLiquidity.borrowAndProvideLiquidity(draw, pools, bob);
             assertEq(IERC20(basketToken).totalSupply(), supply);
             assertEq(baskets.vaultBalance(basketId, basketAssets[0]), vault);
             assertEq(StaticsBasketToken(basketToken).lockedBalanceOf(alice), 0);
@@ -91,7 +79,7 @@ contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
         draw.gross = LibPackedAmounts.pack(gross);
         uint256 beforeRefund = IERC20(basketAssets[0]).balanceOf(bob);
         vm.prank(alice);
-        (uint256 loanId, uint256[] memory tokenIds) = selective.drawAndProvide(draw, pools, bob);
+        (uint256 loanId, uint256[] memory tokenIds) = borrowLiquidity.borrowAndProvideLiquidity(draw, pools, bob);
         assertEq(loanId, 0);
         assertEq(tokenIds.length, 1);
         assertEq(IERC721(address(positionManagerContract)).ownerOf(tokenIds[0]), bob);
@@ -103,43 +91,31 @@ contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
         _assertManagerHasNoUserResidue();
     }
 
-    function _installSelectiveLiquidity() private returns (SelectiveLiquidityHarness) {
-        bytes4[] memory selectors = new bytes4[](1);
-        selectors[0] = SelectiveLiquidityHarness.drawAndProvide.selector;
-        IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](1);
-        cut[0] =
-            IDiamondCut.FacetCut(address(new SelectiveLiquidityHarness()), IDiamondCut.FacetCutAction.Add, selectors);
-        IDiamondCut(address(diamond)).diamondCut(cut, address(0), "");
-        return SelectiveLiquidityHarness(address(diamond));
-    }
-
     function testSingleAssetBorrowMintsUserOwnedV4PositionWithoutManagerResidue() public {
         _createReadyBasket(1);
         basketAdmin.setBasketMintRedemptionStakerShareBps(basketId, 0);
         vm.warp(block.timestamp + 25 hours);
         IStaticsBorrowLiquidity.LiquidityParams[] memory params = _poolParams(5 ether);
-        IStaticsLending.BorrowQuote memory expected = lending.quoteBorrow(basketId, 20 ether);
+        IStaticsLending.BorrowQuote memory expected = lending.quoteBorrow(alice, _borrowLiquidityDraw(20 ether));
         uint256 supplyBefore = IERC20(basketToken).totalSupply();
 
         vm.prank(alice);
         (uint256 loanId, uint256[] memory tokenIds) =
-            borrowLiquidity.borrowAndProvideLiquidity(basketId, 20 ether, params, bob);
+            borrowLiquidity.borrowAndProvideLiquidity(_borrowLiquidityDraw(20 ether), params, bob);
 
         assertEq(tokenIds.length, 1);
         assertEq(IERC721(address(positionManagerContract)).ownerOf(tokenIds[0]), bob);
         assertEq(positionManagerContract.getPositionLiquidity(tokenIds[0]), params[0].liquidity);
         IStaticsLending.LoanView memory loan = lending.loan(loanId);
         assertEq(loan.borrower, alice);
-        assertEq(loan.feeShares, expected.feeShares);
-        assertEq(holderRewards.basketHolderRewardReserve(basketId, basketAssets[0]), 0.09 ether);
-        assertEq(loan.collateralShares, expected.collateralShares);
+        assertEq(holderRewards.basketHolderRewardReserve(basketId, basketAssets[0]), expected.fees[0] * 4500 / 10_000);
         assertEq(loan.principals, expected.principals);
-        assertGt(IERC20(basketToken).totalSupply(), supplyBefore - expected.feeShares);
+        assertGt(IERC20(basketToken).totalSupply(), supplyBefore);
         _assertManagerHasNoUserResidue();
 
         StaticsBasketToken token = StaticsBasketToken(basketToken);
-        assertEq(token.balanceOf(alice), 100 ether - expected.feeShares);
-        assertEq(token.lockedBalanceOf(alice), expected.collateralShares);
+        assertEq(token.balanceOf(alice), 100 ether);
+        assertEq(token.lockedBalanceOf(alice), expected.resultingLockedShares);
 
         vm.prank(bob);
         IERC721(address(positionManagerContract)).transferFrom(bob, carol, tokenIds[0]);
@@ -154,7 +130,7 @@ contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
             IERC20(basketAssets[i]).approve(address(diamond), expected.principals[i]);
         }
         vm.prank(alice);
-        lending.repay(loanId);
+        lending.repay(loanId, LibPackedAmounts.pack(expected.principals));
         assertEq(token.lockedBalanceOf(alice), 0);
         assertEq(IERC721(address(positionManagerContract)).ownerOf(tokenIds[0]), carol);
     }
@@ -168,7 +144,8 @@ contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
         }
 
         vm.prank(alice);
-        (, uint256[] memory tokenIds) = borrowLiquidity.borrowAndProvideLiquidity(basketId, 20 ether, params, bob);
+        (, uint256[] memory tokenIds) =
+            borrowLiquidity.borrowAndProvideLiquidity(_borrowLiquidityDraw(20 ether), params, bob);
 
         assertEq(tokenIds.length, 3);
         for (uint256 i; i < tokenIds.length; ++i) {
@@ -184,7 +161,7 @@ contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
         IStaticsBorrowLiquidity.LiquidityParams[] memory params = _poolParams(5 ether);
         vm.prank(alice);
         (uint256 loanId, uint256[] memory tokenIds) =
-            borrowLiquidity.borrowAndProvideLiquidity(basketId, 20 ether, params, bob);
+            borrowLiquidity.borrowAndProvideLiquidity(_borrowLiquidityDraw(20 ether), params, bob);
 
         (, uint256[] memory extensionFees) = lending.quoteExtension(loanId);
         MockERC20(basketAssets[0]).mint(alice, extensionFees[0]);
@@ -247,7 +224,7 @@ contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
         vm.expectRevert(
             abi.encodeWithSelector(IStaticsBasketImpairment.AssetNotInBasket.selector, basketId, address(0))
         );
-        borrowLiquidity.borrowAndProvideLiquidity(basketId, 20 ether, params, bob);
+        borrowLiquidity.borrowAndProvideLiquidity(_borrowLiquidityDraw(20 ether), params, bob);
     }
 
     function testBorrowMintAndLiquidityPausesEachBlockTheCombinedPath() public {
@@ -259,7 +236,7 @@ contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
             governance.pause(actions[i]);
             vm.prank(alice);
             vm.expectRevert();
-            borrowLiquidity.borrowAndProvideLiquidity(basketId, 20 ether, params, bob);
+            borrowLiquidity.borrowAndProvideLiquidity(_borrowLiquidityDraw(20 ether), params, bob);
             governance.unpause(actions[i]);
         }
     }
@@ -271,7 +248,7 @@ contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
 
         vm.prank(alice);
         vm.expectRevert(BorrowLiquidityFacet.InvalidRecipient.selector);
-        borrowLiquidity.borrowAndProvideLiquidity(basketId, 20 ether, params, address(diamond));
+        borrowLiquidity.borrowAndProvideLiquidity(_borrowLiquidityDraw(20 ether), params, address(diamond));
 
         assertEq(positionManagerContract.nextTokenId(), nextTokenId);
     }
@@ -286,11 +263,14 @@ contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
             address(diamond),
             bob,
             address(diamond),
-            abi.encodeCall(IStaticsBorrowLiquidity.borrowAndProvideLiquidity, (basketId, 20 ether, params, bob))
+            abi.encodeCall(
+                IStaticsBorrowLiquidity.borrowAndProvideLiquidity, (_borrowLiquidityDraw(20 ether), params, bob)
+            )
         );
 
         vm.prank(alice);
-        (, uint256[] memory tokenIds) = borrowLiquidity.borrowAndProvideLiquidity(basketId, 20 ether, params, bob);
+        (, uint256[] memory tokenIds) =
+            borrowLiquidity.borrowAndProvideLiquidity(_borrowLiquidityDraw(20 ether), params, bob);
 
         assertTrue(reentrant.callbackInvoked());
         assertFalse(reentrant.reentrySucceeded());
@@ -308,7 +288,7 @@ contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
     ) private {
         vm.prank(alice);
         vm.expectPartialRevert(selector);
-        borrowLiquidity.borrowAndProvideLiquidity(basketId, 20 ether, params, bob);
+        borrowLiquidity.borrowAndProvideLiquidity(_borrowLiquidityDraw(20 ether), params, bob);
         assertEq(IERC20(basketToken).totalSupply(), supplyBefore);
         assertEq(IERC20(basketToken).balanceOf(alice), balanceBefore);
         assertEq(StaticsBasketToken(basketToken).lockedBalanceOf(alice), 0);

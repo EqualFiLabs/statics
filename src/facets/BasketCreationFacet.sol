@@ -7,7 +7,6 @@
 // ============================================================================
 pragma solidity 0.8.33;
 
-import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IStaticsBasket} from "../interfaces/IStaticsBasket.sol";
 import {IStaticsBasketToken} from "../interfaces/IStaticsBasketToken.sol";
@@ -29,7 +28,6 @@ contract BasketCreationFacet is ReentrancyGuard, IStaticsBasketStaging {
     error InvalidBasketDefinition();
     error FeeExceedsCap(uint16 feeBps);
     error LtvExceedsMaximum(uint16 ltvBps);
-    error InvalidRecoveryParameters(uint16 ltvBps, uint16 recoveryPenaltyBps);
     error ActionPaused(uint256 action);
     error PermissionlessBasketCreationDisabled();
     error IncorrectCreationFee(uint256 expected, uint256 actual);
@@ -289,12 +287,6 @@ contract BasketCreationFacet is ReentrancyGuard, IStaticsBasketStaging {
         _validateFee(params.extensionFeeBps);
         _validateFee(params.recoveryPenaltyBps);
         if (params.ltvBps > LibLending.MAX_LTV_BPS) revert LtvExceedsMaximum(params.ltvBps);
-        uint256 maximumRecoverySharesBps = uint256(params.ltvBps)
-            + Math.mulDiv(params.ltvBps, params.recoveryPenaltyBps, LibBasket.BPS, Math.Rounding.Ceil);
-        if (maximumRecoverySharesBps > LibBasket.BPS) {
-            revert InvalidRecoveryParameters(params.ltvBps, params.recoveryPenaltyBps);
-        }
-
         for (uint256 i; i < length; ++i) {
             address asset = params.assets[i];
             if (asset == address(0) || params.bundleAmounts[i] == 0) revert InvalidBasketDefinition();

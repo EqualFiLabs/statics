@@ -2,6 +2,7 @@
 pragma solidity 0.8.33;
 import {IStaticsBasketCreditConversion} from "../../src/interfaces/IStaticsBasketCreditConversion.sol";
 import {BasketCreditConversionFacet} from "../../src/facets/BasketCreditConversionFacet.sol";
+import {BasketCreditPaymentFacet} from "../../src/facets/BasketCreditPaymentFacet.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {PublicHookUpgradeForkBase, PublicHookCandidateDeployer} from "../helpers/PublicHookUpgradeForkBase.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -95,12 +96,12 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
         _prepareBasketAndMarkets();
         _convert();
         IDiamondLoupe.Facet[] memory installed = IDiamondLoupe(address(diamond)).facets();
-        assertEq(installed.length, 52);
+        assertEq(installed.length, 54);
         uint256 count;
         for (uint256 i; i < installed.length; ++i) {
             count += installed[i].functionSelectors.length;
         }
-        assertEq(count, 365);
+        assertEq(count, 371);
         _export();
     }
 
@@ -140,7 +141,7 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
         assertGt(received, 0);
         assertEq(IERC20(token).totalSupply(), 0);
         assertEq(IERC20(USDG).balanceOf(buyer), 1000e6 - paid + received);
-        assertEq(IDiamondLoupe(DIAMOND).facets().length, 52);
+        assertEq(IDiamondLoupe(DIAMOND).facets().length, 54);
     }
 
     function _exportCombined(PoolId id, address buyer) private {
@@ -194,6 +195,7 @@ contract BasketConversionUpgradeForkTest is PublicHookUpgradeForkBase, ForkSafe 
         PrepareStaticsBasketConversionUpgrade builder = new PrepareStaticsBasketConversionUpgrade();
         address init = address(new StaticsInterfaceInit());
         parts.basketCreditConversion = address(new BasketCreditConversionFacet());
+        parts.basketCreditPayment = address(new BasketCreditPaymentFacet());
         // The initializer must also be present in the pre-cut Anvil export.
         (address[] memory targets, uint256[] memory values, bytes[] memory payloads) =
             builder.buildBatch(DIAMOND, facet, init, parts);

@@ -74,8 +74,8 @@ contract BasketConversionForkTest is BasketConversionForkBase {
             );
         }
         vm.prank(alice);
-        (s.loanId, s.nfts) =
-            IStaticsBorrowLiquidity(address(diamond)).borrowAndProvideLiquidity(s.f.basketId, 20 ether, p, alice);
+        (s.loanId, s.nfts) = IStaticsBorrowLiquidity(address(diamond))
+            .borrowAndProvideLiquidity(_conversionDraw(s.f, 20 ether), p, alice);
         for (uint256 i; i < 2; ++i) {
             vm.startPrank(alice);
             IERC721(posm).approve(manager, s.nfts[i]);
@@ -165,7 +165,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         for (uint256 i; i < loan.assets.length; ++i) {
             IERC20(loan.assets[i]).approve(address(diamond), loan.principals[i]);
         }
-        lending.repay(s.loanId);
+        lending.repay(s.loanId, LibPackedAmounts.pack(loan.principals));
         vm.stopPrank();
         _creditBooks(s.f);
     }
@@ -398,8 +398,8 @@ contract BasketConversionForkTest is BasketConversionForkBase {
             conversionZap.buy(s.f.poolId, 20 ether - spendable, alice, _request(s.f, true, false));
         }
         vm.prank(alice);
-        (, uint256[] memory nfts) =
-            IStaticsBorrowLiquidity(address(diamond)).borrowAndProvideLiquidity(s.f.basketId, 20 ether, p, alice);
+        (, uint256[] memory nfts) = IStaticsBorrowLiquidity(address(diamond))
+            .borrowAndProvideLiquidity(_conversionDraw(s.f, 20 ether), p, alice);
         vm.prank(alice);
         IERC721(posm).transferFrom(alice, bob, nfts[0]);
         vm.prank(alice);

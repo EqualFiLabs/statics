@@ -189,7 +189,7 @@ installation order at block 91,275,907. It is outside release qualification.
 
 A single gate requires bytecode reproduction, combined wallet and pool
 lifecycles, conversion strategies and receipt evidence. The combined upgrade
-installs 52 facets and 365 selectors. The conversion facet includes
+installs 54 facets and 371 selectors. The conversion facet includes
 `basketExecutionState(basketId)`, which supplies current lifecycle status and
 ordered constituents to execution and delivery. Each route begins with the
 registered quote. Validation checks the shared quote once across active routes
@@ -203,9 +203,10 @@ creation/runtime bytecode. Evidence is candidate-specific; prototype results do
 not satisfy this gate.
 
 Use `DeployStaticsBasketConversion` to deploy the shared hook, zap, router,
-constructor-bound conversion facet and credit conversion facet. The mint and
-redeem fixtures bind the first four contracts. The combined inventory freezes
-all five and the credit lifecycle has dedicated cases.
+constructor-bound conversion facet, credit draw facet, and credit payment
+facet. The mint and redeem fixtures bind the first four contracts. The
+combined inventory freezes all six and the selective credit lifecycle has
+dedicated cases.
 Use `PrepareStaticsPublicHookUpgrade.buildCombined` for deployment from Phase 1.
 `PrepareStaticsBasketConversionUpgrade.buildSafeJson` remains a migration helper
 for an earlier basket-only state. It adds conversion selectors and replaces any

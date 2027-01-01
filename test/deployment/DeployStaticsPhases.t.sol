@@ -112,10 +112,10 @@ contract StagedQuoterMock {
 
 contract DeployStaticsPhasesTest is Test {
     uint256 private constant PHASE_ONE_SELECTORS = 229;
-    uint256 private constant PHASE_TWO_SELECTORS = 355;
-    uint256 private constant PHASE_TWO_WITH_CONVERSION_SELECTORS = 365;
-    uint256 private constant PHASE_THREE_SELECTORS = 413;
-    uint256 private constant PHASE_FOUR_SELECTORS = 440;
+    uint256 private constant PHASE_TWO_SELECTORS = 361;
+    uint256 private constant PHASE_TWO_WITH_CONVERSION_SELECTORS = 371;
+    uint256 private constant PHASE_THREE_SELECTORS = 419;
+    uint256 private constant PHASE_FOUR_SELECTORS = 446;
     bytes32 private constant PHASE_STORAGE_POSITION = keccak256("statics.storage.deployment.phases.v1");
 
     struct Fixture {
@@ -175,7 +175,7 @@ contract DeployStaticsPhasesTest is Test {
         assertEq(targets.length, 1);
         _executeThroughTimelock(fixture.timelock, targets, values, payloads, keccak256("combined phase two"));
 
-        _assertManifest(diamond, 52, PHASE_TWO_WITH_CONVERSION_SELECTORS);
+        _assertManifest(diamond, 54, PHASE_TWO_WITH_CONVERSION_SELECTORS);
         _assertBasketMovementSelectorRouting(IDiamondLoupe(diamond), phaseTwo.parts);
         _assertPackedBasketAbi(IDiamondLoupe(diamond), phaseTwo.parts);
         _assertGlobalRewardSelection(diamond, stakedPosition, address(fixture.weth));
@@ -233,15 +233,11 @@ contract DeployStaticsPhasesTest is Test {
         assertEq(
             loupe.facetAddress(IStaticsBasketCreditConversion.borrowToQuote.selector), parts.basketCreditConversion
         );
-        assertEq(
-            loupe.facetAddress(IStaticsBasketCreditConversion.repayWithQuote.selector), parts.basketCreditConversion
-        );
-        assertEq(
-            loupe.facetAddress(IStaticsBasketCreditConversion.extendWithQuote.selector), parts.basketCreditConversion
-        );
+        assertEq(loupe.facetAddress(IStaticsBasketCreditConversion.repayWithQuote.selector), parts.basketCreditPayment);
+        assertEq(loupe.facetAddress(IStaticsBasketCreditConversion.extendWithQuote.selector), parts.basketCreditPayment);
         assertEq(loupe.facetAddress(IStaticsBasket.redeem.selector), parts.basketRedemption);
         assertEq(loupe.facetAddress(IStaticsBasketImpairment.redeemImpaired.selector), parts.basketRedemption);
-        assertEq(loupe.facetAddress(IStaticsLending.recover.selector), parts.lending);
+        assertEq(loupe.facetAddress(IStaticsLending.recover.selector), parts.lendingRecovery);
         assertEq(loupe.facetAddress(IStaticsLending.basketCreditFeeAllocation.selector), parts.lending);
         assertEq(loupe.facetAddress(IStaticsLending.setBasketCreditFeeAllocation.selector), parts.lending);
         assertEq(loupe.facetAddress(IStaticsBorrowLiquidity.borrowAndProvideLiquidity.selector), parts.borrowLiquidity);
@@ -268,7 +264,15 @@ contract DeployStaticsPhasesTest is Test {
         assertEq(loupe.facetAddress(0x73e11373), parts.basketRedemption);
         assertEq(loupe.facetAddress(0x406c62bc), parts.lending);
 
-        bytes4[4] memory formerSelectors = [bytes4(0x6daf3848), 0x8f334802, 0x588c1bc1, 0x6c32bf69];
+        bytes4[7] memory formerSelectors = [
+            bytes4(0x6daf3848),
+            0x8f334802,
+            0x588c1bc1,
+            0x6c32bf69,
+            bytes4(keccak256("borrow(uint256,uint256,address)")),
+            bytes4(keccak256("quoteBorrow(uint256,uint256)")),
+            bytes4(keccak256("repay(uint256)"))
+        ];
         for (uint256 i; i < formerSelectors.length; ++i) {
             assertEq(loupe.facetAddress(formerSelectors[i]), address(0));
             (bool success, bytes memory result) = address(loupe).staticcall(abi.encodePacked(formerSelectors[i]));
@@ -279,10 +283,11 @@ contract DeployStaticsPhasesTest is Test {
         IERC165 erc165 = IERC165(address(loupe));
         assertEq(type(IStaticsBasket).interfaceId, bytes4(0x5cf6b5a8));
         assertEq(type(IStaticsBasketImpairment).interfaceId, bytes4(0xd993a8f8));
-        assertEq(type(IStaticsLending).interfaceId, bytes4(0xe5914112));
+        assertEq(type(IStaticsLending).interfaceId, bytes4(0x3ce5168a));
         assertTrue(erc165.supportsInterface(type(IStaticsBasket).interfaceId));
         assertTrue(erc165.supportsInterface(type(IStaticsBasketImpairment).interfaceId));
         assertTrue(erc165.supportsInterface(type(IStaticsLending).interfaceId));
+        assertFalse(erc165.supportsInterface(0xe5914112));
         assertFalse(erc165.supportsInterface(0xd07362bc));
         assertFalse(erc165.supportsInterface(0xf2fea04a));
         assertFalse(erc165.supportsInterface(0xa5462319));
@@ -336,7 +341,7 @@ contract DeployStaticsPhasesTest is Test {
             fixture.phases.buildPhaseTwoBatch(diamond, phaseTwo, phaseTwoConfig);
         _executeThroughTimelock(fixture.timelock, targets, values, payloads, keccak256("phase two"));
 
-        _assertManifest(diamond, 50, PHASE_TWO_SELECTORS);
+        _assertManifest(diamond, 51, PHASE_TWO_SELECTORS);
         assertEq(_activePhase(diamond), 2);
         assertEq(IStaticsBasketAdmin(diamond).creationFee(), 0.01 ether);
         assertFalse(IStaticsBasketAdmin(diamond).isBasketDistributor(0, address(fixture.timelock)));
@@ -376,7 +381,7 @@ contract DeployStaticsPhasesTest is Test {
         (targets, values, payloads) = fixture.phases.buildPhaseThreeBatch(diamond, phaseThree);
         _executeThroughTimelock(fixture.timelock, targets, values, payloads, keccak256("phase three"));
 
-        _assertManifest(diamond, 55, PHASE_THREE_SELECTORS);
+        _assertManifest(diamond, 56, PHASE_THREE_SELECTORS);
         assertEq(_activePhase(diamond), 3);
         assertTrue(IERC165(diamond).supportsInterface(type(IStaticsCustody).interfaceId));
         assertTrue(IERC165(diamond).supportsInterface(type(IStaticsDollarGateway).interfaceId));
@@ -390,7 +395,7 @@ contract DeployStaticsPhasesTest is Test {
         (targets, values, payloads) = fixture.phases.buildPhaseFourBatch(diamond, phaseFour);
         _executeThroughTimelock(fixture.timelock, targets, values, payloads, keccak256("phase four"));
 
-        _assertManifest(diamond, 60, PHASE_FOUR_SELECTORS);
+        _assertManifest(diamond, 61, PHASE_FOUR_SELECTORS);
         assertEq(_activePhase(diamond), 4);
         assertTrue(IERC165(diamond).supportsInterface(type(IStaticsPositionPortfolio).interfaceId));
         assertTrue(IERC165(diamond).supportsInterface(type(IStaticsMorpho).interfaceId));

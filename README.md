@@ -47,7 +47,7 @@ for the canonical machine-readable integration-beta state.
 | **Statics Dollar** | `StaticsDollarCoreDiamond` manages volatile and pegged collateral profiles, senior issuance, Risk Shares, solvency, transitions, insurance, and recovery. |
 | **Shared PositionNFT** | One transferable ERC-721 position can own Dollar legs, staked STATICS, selected global rewards, and Morpho positions. |
 | **Global rewards** | Positions stake the configured Statics token and select up to 64 reward assets; new selections cannot capture historical fees. |
-| **Self-backed lending** | Wallet-held shares can be locked to borrow their proportional constituent vector at a basket-defined LTV. Each loan supports independent extension, repayment, and permissionless recovery after expiry. |
+| **Self-backed lending** | Select constituent amounts and open or increase a loan against shared wallet collateral. Each loan has its own principal, maturity, and settlement. |
 | **Flash composition** | Basket vectors or individual Diamond-held assets can be borrowed through dedicated typed callbacks while nested flash loans remain blocked. |
 | **Canonical v4 liquidity** | Basket creators choose each constituent pool's static native LP fee, tick spacing, price, optional paid POL activation and optional seed while the mandatory Statics hook charges governed bilateral input/output fees. |
 | **Permissionless general pools** | Anyone can create a Statics-hook pool between two compatible ERC-20s or native ETH and an ERC-20, gated by an independent creation fee, EIP-712 creator authorization, selecting the native LP fee, tick spacing, and initial price, with a fixed 500-bps perpetual creator share and no mandatory liquidity seed. |
@@ -443,7 +443,7 @@ and permissionless execute calldata.
 
 All staged and fresh cuts are derived from
 `script/libraries/StaticsProtocolPlan.sol`. The staged regression advances one
-Diamond through every timelocked batch, then compares all 440 selector routes
+Diamond through every timelocked batch, then compares all 446 selector routes
 and implementation runtime hashes, plus all 95 Dollar Core selector routes and
 runtimes, with a fresh full deployment.
 
@@ -451,16 +451,16 @@ The launcher validates governance addresses, Dollar risk parameters, oracle boun
 
 ```text
 Phase 1 StaticsDiamond:   35 facets, 229 selectors
-Phase 2 StaticsDiamond:   50 facets, 355 selectors cumulative
-Phase 3 StaticsDiamond:   55 facets, 413 selectors cumulative
-Phase 4 StaticsDiamond:   60 facets, 440 selectors cumulative
-Full StaticsDiamond:      60 facets, 440 selectors
+Phase 2 StaticsDiamond:   51 facets, 361 selectors cumulative
+Phase 3 StaticsDiamond:   56 facets, 419 selectors cumulative
+Phase 4 StaticsDiamond:   61 facets, 446 selectors cumulative
+Full StaticsDiamond:      61 facets, 446 selectors
 StaticsDollarCoreDiamond: 11 facets, 95 selectors (Phase 3 onward)
 Core.periphery == Core.positionNFT == StaticsDiamond
 Core owner == Diamond owner == StaticsTimelock
 ```
 
-The combined Phase 2 conversion cut has 52 facets and 365 selectors.
+The combined Phase 2 conversion cut has 54 facets and 371 selectors.
 
 For the Phase 1 launcher, `Core.*` does not exist and the Diamond alone is owned
 by `StaticsTimelock`.
@@ -902,20 +902,27 @@ the reserve instead of becoming a perpetual pool entitlement.
 
 ### Lending and recovery
 
-Basket lending burns the origination fee in BasketTokens and locks the remaining
-collateral in the borrower's wallet. The loan releases the proportional
-constituent vector at the basket's configured LTV, capped at 95%. The lock
-preserves existing holder-reward eligibility and reduces spendable shares. Each
-loan has its own maturity and principal vector. Repayment unlocks its collateral,
-extension charges fees on outstanding principal, and permissionless recovery
-after maturity and grace burns debt shares plus the configured penalty and
-unlocks any surplus.
+Wallet-held BasketTokens secure selected constituent amounts. A draw opens a
+loan with its own maturity or adds principal to an existing loan before
+maturity. The wallet shares collateral across loans. It adds backing
+requirements within each constituent and locks shares against the largest
+remaining requirement across constituents. The lock preserves holder-reward
+eligibility.
+
+Each draw authorizes a maximum total wallet lock and a separate maximum
+amount of free released backing it may commit per asset. Anyone can repay
+selected healthy principal. The borrower can extend the loan, offset debt
+with matching released backing, or claim free backing. After maturity and a
+one-hour grace period, anyone can recover a loan. Recovery applies matching
+released backing, burns the additional credit increments needed for that loan,
+and preserves other loans. Unused healthy backing remains with the borrower
+as a released entitlement.
 
 The default basket credit fee allocation is 45% to eligible BasketToken
 holders, 45% to eligible STATICS stakers, and 10% to treasury. It applies per
-constituent to the backing released by the origination burn, the measured
-extension receipt, and the protocol portion of recovery after the caller's
-20% penalty share. Unavailable reward shares and rounding remainders accrue
+constituent to the origination fee withheld from each gross draw, the paid
+extension fee, and the protocol portion of recovery after the caller's 20%
+penalty share. Unavailable reward shares and rounding remainders accrue
 to treasury. Governance sets the two reward shares with
 `setBasketCreditFeeAllocation`. The configured split is available through
 `basketCreditFeeAllocation`.
@@ -1009,20 +1016,30 @@ uint256 firstConstituentPaid = paid[1];
 
 **Lock wallet shares and borrow constituents**
 
-Read `spendableBalanceOf(wallet)` on the BasketToken and `quoteBorrow(basketId,
-sharesIn)` on the Diamond before originating a loan. The quote gives the fee,
-collateral and debt shares, and principal amounts. The borrowing wallet calls:
+Use the immutable basket order to pack selected amounts. Zero skips a
+constituent. Preview the total resulting lock, net proceeds, and released
+backing use before submitting the borrower's call.
 
 ```solidity
-(uint256 loanId,) = lending.borrow(basketId, sharesIn, msg.sender);
+IStaticsLending.Draw memory draw = IStaticsLending.Draw({
+    basketId: basketId,
+    increase: false,
+    loanId: 0,
+    gross: packedSelectedAmounts,
+    maxLockedShares: 0,
+    maxReleasedBackingUsed: ""
+});
+IStaticsLending.BorrowQuote memory preview = lending.quoteBorrow(msg.sender, draw);
 
-// Before repayment of a healthy basket loan, approve each stored principal.
-IStaticsLending.LoanView memory outstanding = lending.loan(loanId);
-for (uint256 i; i < outstanding.assets.length; ++i) {
-    IERC20(outstanding.assets[i]).approve(staticsDiamond, outstanding.principals[i]);
-}
-lending.repay(loanId);
+// Use the limits approved after reviewing the preview.
+draw.maxLockedShares = approvedTotalLock;
+draw.maxReleasedBackingUsed = packedApprovedBackingCaps;
+(uint256 loanId,) = lending.borrow(draw, msg.sender);
 ```
+
+A payer approves each selected healthy constituent and calls
+`repay(loanId, packedAmounts)`. Use the live healthy principal vector from
+`loan(loanId)` for a full repayment.
 
 **Mint Statics Dollar from native ETH**
 

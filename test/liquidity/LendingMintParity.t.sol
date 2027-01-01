@@ -32,39 +32,31 @@ contract LendingMintParityTest is StaticsTestBase {
         uint256[] memory actualInputs = baskets.mint(basketId, mintShares, alice, LibPackedAmounts.pack(mintQuote));
         assertEq(actualInputs, mintQuote);
 
-        IStaticsLending.BorrowQuote memory quoted = lending.quoteBorrow(basketId, borrowShares);
+        IStaticsLending.BorrowQuote memory quoted = lending.quoteBorrow(alice, _creditDraw(basketId, borrowShares));
         uint256[] memory balancesBefore = _balances(quoted.assets, bob);
-        vm.prank(alice);
-        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, borrowShares, bob);
+        (uint256 loanId, uint256[] memory principals) = _openCredit(basketId, borrowShares, alice, bob);
 
         assertEq(principals, quoted.principals);
         IStaticsLending.LoanView memory loan = lending.loan(loanId);
-        assertEq(loan.feeShares, quoted.feeShares);
-        assertEq(loan.collateralShares, quoted.collateralShares);
-        assertEq(loan.debtShares, quoted.debtShares);
-        assertEq(loan.penaltyShares, quoted.penaltyShares);
+        assertEq(lending.requiredCreditLock(basketId, alice), quoted.resultingLockedShares);
         assertEq(loan.principals, quoted.principals);
         for (uint256 i; i < quoted.assets.length; ++i) {
-            assertEq(IERC20(quoted.assets[i]).balanceOf(bob) - balancesBefore[i], quoted.principals[i]);
+            assertEq(IERC20(quoted.assets[i]).balanceOf(bob) - balancesBefore[i], quoted.net[i]);
         }
     }
 
     function _assertMintAndBorrowParity(uint256 count) private {
         (uint256 basketId, address[] memory assets) = _launchAndMintParityBasket(count);
 
-        IStaticsLending.BorrowQuote memory quoted = lending.quoteBorrow(basketId, 10 ether);
+        IStaticsLending.BorrowQuote memory quoted = lending.quoteBorrow(alice, _creditDraw(basketId, 10 ether));
         uint256[] memory balancesBefore = _balances(assets, bob);
-        vm.prank(alice);
-        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 10 ether, bob);
+        (uint256 loanId, uint256[] memory principals) = _openCredit(basketId, 10 ether, alice, bob);
         IStaticsLending.LoanView memory loan = lending.loan(loanId);
 
         assertEq(principals, quoted.principals);
-        assertEq(loan.feeShares, quoted.feeShares);
-        assertEq(loan.collateralShares, quoted.collateralShares);
-        assertEq(loan.debtShares, quoted.debtShares);
-        assertEq(loan.penaltyShares, quoted.penaltyShares);
+        assertEq(lending.requiredCreditLock(basketId, alice), quoted.resultingLockedShares);
         assertEq(loan.principals, quoted.principals);
-        _assertParityPrincipalFlows(basketId, assets, bob, balancesBefore, quoted.principals);
+        _assertParityPrincipalFlows(basketId, assets, bob, balancesBefore, quoted);
     }
 
     function _launchAndMintParityBasket(uint256 count) private returns (uint256 basketId, address[] memory assets) {
@@ -106,11 +98,11 @@ contract LendingMintParityTest is StaticsTestBase {
         address[] memory assets,
         address recipient,
         uint256[] memory balancesBefore,
-        uint256[] memory principals
+        IStaticsLending.BorrowQuote memory quoted
     ) private view {
         for (uint256 i; i < assets.length; ++i) {
-            assertEq(IERC20(assets[i]).balanceOf(recipient) - balancesBefore[i], principals[i]);
-            assertEq(lending.outstandingPrincipal(basketId, assets[i]), principals[i]);
+            assertEq(IERC20(assets[i]).balanceOf(recipient) - balancesBefore[i], quoted.net[i]);
+            assertEq(lending.outstandingPrincipal(basketId, assets[i]), quoted.principals[i]);
         }
     }
 

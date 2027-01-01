@@ -12,12 +12,11 @@ import {LibBasket} from "../../src/libraries/LibBasket.sol";
 import {LibCustody} from "../../src/libraries/LibCustody.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
-import {SelectiveCreditTestFacet, SelectiveCreditTestTools} from "../helpers/SelectiveCreditTestFacet.sol";
 import {StaticsTestBase} from "../helpers/StaticsTestBase.sol";
 import {MockERC20, MockRevertingERC20} from "../mocks/MockERC20.sol";
 
 contract SelectiveCreditRecoveryTest is StaticsTestBase {
-    SelectiveCreditTestFacet private credit;
+    IStaticsLending private credit;
     StaticsBasketToken private token;
     uint256 private basketId;
     uint256 private ethLoan;
@@ -46,7 +45,7 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
         address tokenAddress;
         (basketId, tokenAddress) = baskets.createBasket{value: fee}(params, pools, new uint256[](3), block.timestamp);
         token = StaticsBasketToken(tokenAddress);
-        credit = SelectiveCreditTestTools.install(address(diamond));
+        credit = lending;
 
         uint256[] memory inputs = baskets.quoteMint(basketId, 100 ether);
         for (uint256 i; i < inputs.length; ++i) {
@@ -62,7 +61,7 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
         usdgLoan = _borrow(0, 40_000e6);
         assertEq(token.lockedBalanceOf(alice), 80 ether);
         _assertBooks();
-        vm.warp(credit.quoteSelectiveRecovery(ethLoan).recoverableAt + 1);
+        vm.warp(credit.quoteRecovery(ethLoan).recoverableAt + 1);
     }
 
     function testEthThenUsdgBurnsEightyThenZeroAndPreservesResiduals() public {
@@ -86,7 +85,7 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
         vm.prank(alice);
         assetB.approve(address(diamond), 40_000e6);
         vm.prank(alice);
-        credit.repaySelective(usdgLoan, LibPackedAmounts.pack(_amounts(0, 40_000e6, 0)));
+        credit.repay(usdgLoan, LibPackedAmounts.pack(_amounts(0, 40_000e6, 0)));
         _assertBooks();
         assertEq(credit.walletCredit(basketId, alice).freeBacking[1], 50_000e6);
         _claim(address(assetB), 50_000e6);
@@ -96,8 +95,11 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
     function testOffsetAfterEthRecoveryFreesOnlyUnusedUsdgCash() public {
         _recoverEthAndClaimFree();
         uint256 beforeBalance = assetB.balanceOf(alice);
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.UnauthorizedBorrower.selector, usdgLoan, bob));
+        credit.offset(usdgLoan, LibPackedAmounts.pack(_amounts(0, 40_000e6, 0)));
         vm.prank(alice);
-        credit.offsetSelective(usdgLoan, LibPackedAmounts.pack(_amounts(0, 40_000e6, 0)));
+        credit.offset(usdgLoan, LibPackedAmounts.pack(_amounts(0, 40_000e6, 0)));
         assertEq(assetB.balanceOf(alice), beforeBalance);
         _assertBooks();
         assertEq(credit.walletCredit(basketId, alice).freeBacking[1], 10_000e6);
@@ -125,8 +127,8 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
         assertEq(wallet.frozenBacking[1], 40_000e6);
         assertEq(wallet.freeBacking[1], 0);
         assertEq(wallet.principals[1], 0);
-        assertEq(credit.activeOutstandingPrincipal(basketId, address(assetB)), 0);
-        assertEq(credit.selectiveLoan(usdgLoan).impairedPrincipals[1], 40_000e6);
+        assertEq(credit.outstandingPrincipal(basketId, address(assetB)), 0);
+        assertEq(credit.loan(usdgLoan).impairedPrincipals[1], 40_000e6);
         vm.prank(bob);
         credit.closeImpaired(usdgLoan);
         assertEq(token.totalSupply(), supply);
@@ -141,13 +143,13 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
     }
 
     function testHealthyRepaymentClearsMixedLoanInExitOnlyMode() public {
-        uint40 maturity = credit.selectiveLoan(usdgLoan).maturity;
+        uint40 maturity = credit.loan(usdgLoan).maturity;
         vm.warp(maturity - 1);
         IStaticsLending.Draw memory draw = IStaticsLending.Draw(
             basketId, true, usdgLoan, LibPackedAmounts.pack(_amounts(4 ether, 0, 0)), 100 ether, ""
         );
         vm.prank(alice);
-        credit.borrowSelective(draw, alice);
+        credit.borrow(draw, alice);
         MockRevertingERC20(address(assetB)).setTransfersRevert(true);
         IStaticsBasketImpairment(address(diamond)).markBasketAssetImpaired(basketId, address(assetB));
 
@@ -155,10 +157,10 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
         credit.closeImpaired(usdgLoan);
         vm.prank(alice);
         vm.expectPartialRevert(LibBasket.BasketNotActive.selector);
-        credit.borrowSelective(draw, alice);
+        credit.borrow(draw, alice);
         vm.prank(alice);
         vm.expectPartialRevert(LibBasket.BasketNotActive.selector);
-        credit.extendSelective(usdgLoan, LibPackedAmounts.zeros(3));
+        credit.extend(usdgLoan, LibPackedAmounts.zeros(3));
         vm.prank(alice);
         vm.expectPartialRevert(LibBasket.BasketNotActive.selector);
         baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.zeros(3));
@@ -166,23 +168,23 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
         vm.prank(alice);
         assetA.approve(address(diamond), 4 ether);
         vm.prank(alice);
-        credit.repaySelective(usdgLoan, LibPackedAmounts.pack(_amounts(4 ether, 0, 0)));
+        credit.repay(usdgLoan, LibPackedAmounts.pack(_amounts(4 ether, 0, 0)));
         vm.expectRevert(abi.encodeWithSelector(LibLending.LoanNotFound.selector, usdgLoan));
-        credit.selectiveLoan(usdgLoan);
+        credit.loan(usdgLoan);
         assertEq(lending.outstandingPrincipal(basketId, address(assetB)), 0);
-        assertEq(credit.selectiveLoan(ethLoan).principals[0], 64 ether);
-        assertEq(credit.selectiveLoan(ethLoan).maturity, maturity);
+        assertEq(credit.loan(ethLoan).principals[0], 64 ether);
+        assertEq(credit.loan(ethLoan).maturity, maturity);
         assertEq(token.lockedBalanceOf(alice), 80 ether);
     }
 
     function testFullyImpairedLoanMayCloseBeforeMaturityWithoutPenaltyOrBurn() public {
-        vm.warp(credit.selectiveLoan(ethLoan).maturity - 1);
+        vm.warp(credit.loan(ethLoan).maturity - 1);
         IStaticsBasketImpairment(address(diamond)).markBasketAssetImpaired(basketId, address(assetA));
         vm.prank(bob);
         credit.closeImpaired(ethLoan);
         assertEq(token.totalSupply(), 100 ether);
         assertEq(token.lockedBalanceOf(alice), 50 ether);
-        assertEq(credit.selectiveLoan(usdgLoan).principals[1], 40_000e6);
+        assertEq(credit.loan(usdgLoan).principals[1], 40_000e6);
         assertEq(assetA.balanceOf(bob), 0);
     }
 
@@ -224,13 +226,13 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
         assertEq(received, _amounts(0, 50_000e6, 500 ether));
         assertEq(token.lockedBalanceOf(alice), 50 ether);
         assertEq(token.balanceOf(alice), 50 ether);
-        assertEq(credit.selectiveLoan(usdgLoan).principals[1], 40_000e6);
+        assertEq(credit.loan(usdgLoan).principals[1], 40_000e6);
     }
 
     function testLaterHealthyRecoveryCannotAddToFrozenCash() public {
-        vm.warp(credit.selectiveLoan(ethLoan).maturity - 1);
+        vm.warp(credit.loan(ethLoan).maturity - 1);
         uint256 laterEth = _borrow(8 ether, 0);
-        vm.warp(credit.quoteSelectiveRecovery(ethLoan).recoverableAt + 1);
+        vm.warp(credit.quoteRecovery(ethLoan).recoverableAt + 1);
         _recover(ethLoan, 80 ether);
         assertEq(token.lockedBalanceOf(alice), 10 ether);
         IStaticsBasketImpairment(address(diamond)).markBasketAssetImpaired(basketId, address(assetB));
@@ -238,14 +240,42 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
         vm.mockCallRevert(address(assetB), abi.encodeWithSelector(IERC20.balanceOf.selector), hex"aa");
         credit.closeImpaired(usdgLoan);
         assertEq(credit.walletCredit(basketId, alice).frozenBacking[1], 40_000e6);
-        vm.warp(credit.quoteSelectiveRecovery(laterEth).recoverableAt + 1);
-        credit.recoverSelective(laterEth);
+        vm.warp(credit.quoteRecovery(laterEth).recoverableAt + 1);
+        credit.recover(laterEth);
         IStaticsLending.WalletCredit memory wallet = credit.walletCredit(basketId, alice);
         assertEq(wallet.entitlement[1], 80_000e6);
         assertEq(wallet.frozenBacking[1], 40_000e6);
         assertEq(wallet.freeBacking[1], 0);
         assertEq(custody.reservedByAccount(LibCustody.basketRecoveryAccount(basketId), address(assetB)), 40_000e6);
         assertEq(token.totalSupply(), 10 ether);
+    }
+
+    function testBlockedClaimLeavesHealthyClaimAvailableAndPreservesTheFailedEntitlement() public {
+        _recover(ethLoan, 80 ether);
+        vm.prank(bob);
+        vm.expectRevert(
+            abi.encodeWithSelector(LibLoanSettlement.InsufficientReleasedBacking.selector, address(assetB), 1, 0)
+        );
+        credit.claimReleased(basketId, address(assetB), 1);
+        MockRevertingERC20(address(assetB)).setTransfersRevert(true);
+        vm.prank(alice);
+        vm.expectRevert(MockRevertingERC20.TransferBlocked.selector);
+        credit.claimReleased(basketId, address(assetB), 30_000e6);
+        assertEq(credit.walletCredit(basketId, alice).freeBacking[1], 30_000e6);
+        _claim(address(link), 800 ether);
+        assertEq(credit.walletCredit(basketId, alice).freeBacking[1], 30_000e6);
+    }
+
+    function testActualFullRedemptionLeavesRecoveryClaimsAvailableAtZeroSupply() public {
+        _recover(ethLoan, 80 ether);
+        _recover(usdgLoan, 0);
+        vm.prank(alice);
+        baskets.redeem(basketId, 20 ether, alice, LibPackedAmounts.zeros(3));
+        assertEq(token.totalSupply(), 0);
+        _assertBooks();
+        _claim(address(assetB), 30_000e6);
+        _claim(address(link), 800 ether);
+        _assertBooks();
     }
 
     function _recoverEthAndClaimFree() private {
@@ -264,7 +294,7 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
         assertEq(wallet.entitlement, _amounts(0, 80_000e6, 800 ether));
         assertEq(wallet.requiredLockedShares, 0);
         assertEq(custody.reservedByAccount(LibCustody.basketRecoveryAccount(basketId), address(assetB)), 40_000e6);
-        assertEq(credit.selectiveLoan(usdgLoan).principals[1], 40_000e6);
+        assertEq(credit.loan(usdgLoan).principals[1], 40_000e6);
     }
 
     function _assertFinalDefaults() private view {
@@ -305,9 +335,9 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
 
     function _recover(uint256 loanId, uint256 burn) private {
         uint256 supply = token.totalSupply();
-        assertEq(credit.quoteSelectiveRecovery(loanId).burnShares, burn);
+        assertEq(credit.quoteRecovery(loanId).burnShares, burn);
         vm.prank(bob);
-        credit.recoverSelective(loanId);
+        credit.recover(loanId);
         assertEq(token.totalSupply(), supply - burn);
         _assertBooks();
     }
@@ -316,7 +346,7 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
         IStaticsLending.Draw memory draw =
             IStaticsLending.Draw(basketId, false, 0, LibPackedAmounts.pack(_amounts(eth, usdg, 0)), 100 ether, "");
         vm.prank(alice);
-        (id,) = credit.borrowSelective(draw, alice);
+        (id,) = credit.borrow(draw, alice);
     }
 
     function _amounts(uint256 eth, uint256 usdg, uint256 third) private pure returns (uint256[] memory amounts) {
