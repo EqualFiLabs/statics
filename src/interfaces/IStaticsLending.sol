@@ -44,6 +44,68 @@ interface IStaticsLending {
         uint256[] principals;
     }
 
+    /// @notice Select constituents using one packed vector in immutable basket order.
+    struct Draw {
+        uint256 basketId;
+        bool increase;
+        uint256 loanId;
+        bytes gross;
+        uint256 maxLockedShares;
+        bytes maxReleasedBackingUsed;
+    }
+
+    struct SelectiveBorrowQuote {
+        address[] assets;
+        uint256[] gross;
+        uint256[] fees;
+        uint256[] net;
+        uint256[] principals;
+        uint40 maturity;
+        uint256 creditIncrement;
+        uint256 currentLockedShares;
+        uint256 resultingLockedShares;
+        uint256[] releasedBackingUsed;
+        uint256 recoveryBurnShares;
+        uint256 maxRecoveryBurnShares;
+    }
+
+    struct SelectiveRecoveryQuote {
+        uint256 recoverableAt;
+        uint256 impairmentMask;
+        uint256 burnShares;
+        uint256 resultingLockedShares;
+        uint256 unlockedShares;
+        address[] assets;
+        uint256[] callerAmounts;
+        uint256[] protocolAmounts;
+        uint256[] freeBacking;
+    }
+
+    struct SelectiveLoanView {
+        uint256 loanId;
+        address borrower;
+        uint256 basketId;
+        uint40 maturity;
+        address[] assets;
+        uint256[] principals;
+        uint256[] impairedPrincipals;
+        uint256 recoverableAt;
+    }
+
+    struct WalletCredit {
+        uint256 recordedLockedShares;
+        uint256 requiredLockedShares;
+        uint256 spendableShares;
+        uint256 creditIncrement;
+        address[] assets;
+        uint256[] principals;
+        uint256[] requiredBacking;
+        uint256[] entitlement;
+        uint256[] committedBacking;
+        uint256[] freeBacking;
+        uint256[] frozenBacking;
+    }
+
     event LoanOriginated(
         uint256 indexed loanId,
         address indexed borrower,
