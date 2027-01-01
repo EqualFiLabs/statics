@@ -92,6 +92,45 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
         _assertBooks();
     }
 
+    function testDrawAgainstReleasedBackingAndRepaymentReconcileTheSameReserve() public {
+        _recover(ethLoan, 80 ether);
+        IStaticsLending.Draw memory draw = IStaticsLending.Draw(
+            basketId,
+            false,
+            0,
+            LibPackedAmounts.pack(_amounts(0, 8_000e6, 0)),
+            0,
+            LibPackedAmounts.pack(_amounts(0, 10_000e6, 0))
+        );
+
+        vm.expectEmit(true, true, true, true, address(diamond));
+        emit IStaticsLending.LoanPrincipalChanged(2, alice, basketId, address(assetB), 0, 8_000e6);
+        vm.expectEmit(true, true, true, true, address(diamond));
+        emit IStaticsLending.ReleasedBackingChanged(
+            basketId, alice, address(assetB), 80_000e6, 80_000e6, 40_000e6, 32_000e6
+        );
+        vm.prank(alice);
+        (uint256 loanId,) = credit.borrow(draw, alice);
+        _assertBooks();
+        IStaticsLending.WalletCredit memory wallet = credit.walletCredit(basketId, alice);
+        assertEq(wallet.freeBacking[1], 20_000e6);
+        assertEq(wallet.requiredLockedShares, credit.requiredCreditLock(basketId, alice));
+        assertEq(wallet.spendableShares + wallet.requiredLockedShares, token.balanceOf(alice));
+
+        vm.prank(alice);
+        assetB.approve(address(diamond), 8_000e6);
+        vm.expectEmit(true, true, true, true, address(diamond));
+        emit IStaticsLending.LoanPrincipalChanged(loanId, alice, basketId, address(assetB), 8_000e6, 0);
+        vm.expectEmit(true, true, true, true, address(diamond));
+        emit IStaticsLending.ReleasedBackingChanged(
+            basketId, alice, address(assetB), 80_000e6, 80_000e6, 32_000e6, 40_000e6
+        );
+        vm.prank(alice);
+        credit.repay(loanId, draw.gross);
+        _assertBooks();
+        _assertAfterEthRecovery();
+    }
+
     function testOffsetAfterEthRecoveryFreesOnlyUnusedUsdgCash() public {
         _recoverEthAndClaimFree();
         uint256 beforeBalance = assetB.balanceOf(alice);

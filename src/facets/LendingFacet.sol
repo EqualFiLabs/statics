@@ -9,13 +9,10 @@ pragma solidity 0.8.33;
 
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
-import {LibBasket} from "../libraries/LibBasket.sol";
 import {LibBasketCreditRevenue} from "../libraries/LibBasketCreditRevenue.sol";
 import {LibDiamond} from "../libraries/LibDiamond.sol";
-import {LibLending} from "../libraries/LibLending.sol";
 import {LibLoanOrigination} from "../libraries/LibLoanOrigination.sol";
 import {LibLoanSettlement} from "../libraries/LibLoanSettlement.sol";
-import {LibPackedAmounts} from "../libraries/LibPackedAmounts.sol";
 
 contract LendingFacet is ReentrancyGuard {
     function setBasketCreditFeeAllocation(uint16 basketHolderShareBps, uint16 staticsStakerShareBps) external {
@@ -40,9 +37,7 @@ contract LendingFacet is ReentrancyGuard {
     }
 
     function repay(uint256 loanId, bytes calldata amounts) external nonReentrant {
-        LibLending.Loan storage current = LibLending.requireLoan(loanId);
-        uint256 length = LibBasket.requireBasket(current.basketId).assets.length;
-        LibLoanSettlement.repay(loanId, msg.sender, LibPackedAmounts.decode(amounts, length), false);
+        LibLoanSettlement.repay(loanId, msg.sender, amounts);
     }
 
     function offset(uint256 loanId, bytes calldata amounts) external nonReentrant {
@@ -54,9 +49,7 @@ contract LendingFacet is ReentrancyGuard {
         nonReentrant
         returns (uint256[] memory received)
     {
-        LibLending.Loan storage current = LibLending.requireLoan(loanId);
-        uint256 length = LibBasket.requireBasket(current.basketId).assets.length;
-        return LibLoanSettlement.extend(loanId, msg.sender, LibPackedAmounts.decode(grossFees, length), false);
+        return LibLoanSettlement.extend(loanId, msg.sender, grossFees);
     }
 
     function claimReleased(uint256 basketId, address asset, uint256 amount) external nonReentrant {

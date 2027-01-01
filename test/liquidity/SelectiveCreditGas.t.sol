@@ -48,6 +48,7 @@ contract SelectiveCreditGasTest is StaticsTestBase {
 
     function _matrix(uint256 count) private {
         _launch(count);
+        uint256 noLoans = 0;
         for (uint256 stage; stage < 3; ++stage) {
             uint256 target = stage == 0 ? 0 : (stage == 1 ? 4 : 16);
             while (unrelatedLoans < target) {
@@ -55,10 +56,15 @@ contract SelectiveCreditGasTest is StaticsTestBase {
                 ++unrelatedLoans;
             }
             uint256 checkpoint = vm.snapshotState();
+            if (stage == 0) noLoans = checkpoint;
             _benchmarkCommon();
             _benchmarkSelective();
             assertTrue(vm.revertToState(checkpoint));
         }
+        assertTrue(vm.revertToState(noLoans));
+        uint256 recoveryId = _open(_draw(_amounts(2 ether, false), false, 0));
+        IStaticsBasketImpairment(address(diamond)).markBasketAssetImpaired(basketId, assets[0]);
+        _measureRecovery(recoveryId, "recover-after-impairment");
     }
 
     function _launch(uint256 count) private {

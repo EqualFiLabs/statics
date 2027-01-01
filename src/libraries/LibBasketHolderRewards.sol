@@ -60,15 +60,16 @@ library LibBasketHolderRewards {
         uint256 holderAmount = LibBasketRewardTerms.eligibleFeeShare(
             grossFee, LibBasket.mintRedemptionStakerShareBps(settlement.basketId)
         );
-        if (!_tryAllocatePrimaryFee(settlement, asset, assetIndex, holderAmount)) holderAmount = 0;
+        if (!tryAllocateConstituent(settlement, asset, assetIndex, holderAmount)) holderAmount = 0;
 
         uint256 treasuryAmount = grossFee - holderAmount;
         LibCustody.moveReservation(settlement.sourceAccount, LibCustody.feeAccount(), asset, treasuryAmount);
         LibGlobalRewards.accrueReservedTreasuryFee(asset, treasuryAmount);
     }
 
-    function _tryAllocatePrimaryFee(FeeSettlement memory settlement, address asset, uint256 assetIndex, uint256 amount)
-        private
+    /// @dev The caller supplies the index of asset in the settlement basket.
+    function tryAllocateConstituent(FeeSettlement memory settlement, address asset, uint256 assetIndex, uint256 amount)
+        internal
         returns (bool)
     {
         if (amount == 0) return false;
@@ -81,11 +82,6 @@ library LibBasketHolderRewards {
 
         _accrueReserved(settlement.basketId, settlement.sourceAccount, asset, amount, ledger);
         return true;
-    }
-
-    function tryAllocate(FeeSettlement memory settlement, address asset, uint256 amount) internal returns (bool) {
-        if (amount == 0) return false;
-        return _tryAllocate(_settlementLedger(settlement), settlement.basketId, settlement.sourceAccount, asset, amount);
     }
 
     function tryAllocate(uint256 basketId, bytes32 sourceAccount, address asset, uint256 amount)
