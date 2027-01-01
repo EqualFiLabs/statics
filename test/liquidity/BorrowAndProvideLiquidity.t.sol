@@ -3,6 +3,9 @@ pragma solidity 0.8.33;
 
 import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
+import {LibBasketLiquidityMath} from "../../src/libraries/LibBasketLiquidityMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
@@ -43,8 +46,72 @@ contract RefundCallbackERC20 is MockERC20 {
     }
 }
 
+contract SelectiveLiquidityHarness is BorrowLiquidityFacet {
+    function drawAndProvide(
+        IStaticsLending.Draw calldata draw,
+        IStaticsBorrowLiquidity.LiquidityParams[] calldata pools,
+        address recipient
+    ) external nonReentrant returns (uint256, uint256[] memory) {
+        return _borrowSelectiveAndProvideLiquidity(draw, pools, recipient);
+    }
+}
+
 contract BorrowAndProvideLiquidityTest is BorrowLiquidityTestBase {
     address private carol = makeAddr("carol");
+
+    function testSelectiveLiquidityRejectsOneAtomShortfallAndRefundsTheNetSurplus() public {
+        _createReadyBasket(1);
+        SelectiveLiquidityHarness selective = _installSelectiveLiquidity();
+        IStaticsBorrowLiquidity.LiquidityParams[] memory pools = _poolParams(5 ether);
+        (uint256 basketLeg, uint256 assetLeg) = LibBasketLiquidityMath.rangeAmounts(
+            uint160(1 << 96), pools[0].tickLower, pools[0].tickUpper, uint128(pools[0].liquidity)
+        );
+        uint256 requiredNet = baskets.quoteMint(basketId, basketLeg)[0] + assetLeg;
+        uint256 threshold = Math.mulDiv(requiredNet, 10_000, 9_900, Math.Rounding.Ceil);
+        uint256[] memory gross = new uint256[](1);
+        gross[0] = threshold - 1;
+        IStaticsLending.Draw memory draw =
+            IStaticsLending.Draw(basketId, false, 0, LibPackedAmounts.pack(gross), 30 ether, "");
+        {
+            uint256 supply = IERC20(basketToken).totalSupply();
+            uint256 vault = baskets.vaultBalance(basketId, basketAssets[0]);
+            vm.prank(alice);
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    BorrowLiquidityFacet.InsufficientPrincipal.selector, basketAssets[0], requiredNet, requiredNet - 1
+                )
+            );
+            selective.drawAndProvide(draw, pools, bob);
+            assertEq(IERC20(basketToken).totalSupply(), supply);
+            assertEq(baskets.vaultBalance(basketId, basketAssets[0]), vault);
+            assertEq(StaticsBasketToken(basketToken).lockedBalanceOf(alice), 0);
+        }
+
+        gross[0] = threshold + 1 ether;
+        draw.gross = LibPackedAmounts.pack(gross);
+        uint256 beforeRefund = IERC20(basketAssets[0]).balanceOf(bob);
+        vm.prank(alice);
+        (uint256 loanId, uint256[] memory tokenIds) = selective.drawAndProvide(draw, pools, bob);
+        assertEq(loanId, 0);
+        assertEq(tokenIds.length, 1);
+        assertEq(IERC721(address(positionManagerContract)).ownerOf(tokenIds[0]), bob);
+        assertGe(
+            IERC20(basketAssets[0]).balanceOf(bob) - beforeRefund, Math.mulDiv(gross[0], 9_900, 10_000) - requiredNet
+        );
+        assertEq(lending.outstandingPrincipal(basketId, basketAssets[0]), gross[0]);
+        assertEq(IERC20(basketToken).balanceOf(alice), 100 ether);
+        _assertManagerHasNoUserResidue();
+    }
+
+    function _installSelectiveLiquidity() private returns (SelectiveLiquidityHarness) {
+        bytes4[] memory selectors = new bytes4[](1);
+        selectors[0] = SelectiveLiquidityHarness.drawAndProvide.selector;
+        IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](1);
+        cut[0] =
+            IDiamondCut.FacetCut(address(new SelectiveLiquidityHarness()), IDiamondCut.FacetCutAction.Add, selectors);
+        IDiamondCut(address(diamond)).diamondCut(cut, address(0), "");
+        return SelectiveLiquidityHarness(address(diamond));
+    }
 
     function testSingleAssetBorrowMintsUserOwnedV4PositionWithoutManagerResidue() public {
         _createReadyBasket(1);
