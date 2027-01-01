@@ -198,7 +198,7 @@ library LibLoanSettlement {
         _checkAmounts(assets.length, amounts.length);
         mask = LibBasket.basketStorage().impairedAssets[basketId];
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
-        bool selected;
+        bool selected = false;
         for (uint256 i; i < amounts.length; ++i) {
             uint256 amount = amounts[i];
             if (amount == 0) continue;
