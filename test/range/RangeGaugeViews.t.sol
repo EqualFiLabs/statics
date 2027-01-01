@@ -2,6 +2,8 @@
 pragma solidity 0.8.33;
 
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {IDiamondLoupe} from "../../src/interfaces/IDiamondLoupe.sol";
+import {IStaticsBasketLiquidity} from "../../src/interfaces/IStaticsBasketLiquidity.sol";
 import {IStaticsRangeGauge} from "../../src/interfaces/IStaticsRangeGauge.sol";
 import {LibRangeGauge} from "../../src/libraries/LibRangeGauge.sol";
 import {RangeGaugeFeatureTestBase} from "../helpers/RangeGaugeFeatureTestBase.sol";
@@ -10,6 +12,21 @@ contract RangeGaugeViewsTest is RangeGaugeFeatureTestBase {
     uint256 private constant START = 1_000_000;
     uint256 private constant POSITION_ID = 11;
     uint256 private constant POSM_TOKEN_ID = 77;
+
+    function testLiquidityManagerSelectorUsesBasketLiquidityFacet() public view {
+        IDiamondLoupe loupe = IDiamondLoupe(address(diamond));
+        bytes4 selector = IStaticsRangeGauge.liquidityManager.selector;
+        address basketLiquidityFacet = loupe.facetAddress(IStaticsBasketLiquidity.liquidityIntegration.selector);
+        address rangeGaugeViewFacet = loupe.facetAddress(IStaticsRangeGauge.recordedLiquidityManager.selector);
+
+        assertEq(selector, IStaticsBasketLiquidity.liquidityManager.selector);
+        assertEq(loupe.facetAddress(selector), basketLiquidityFacet);
+        assertNotEq(basketLiquidityFacet, rangeGaugeViewFacet);
+
+        (address manager, bool installed) = rangeGauge.liquidityManager();
+        assertEq(manager, address(rangeLiquidityManager));
+        assertTrue(installed);
+    }
 
     function testViewsExposePoolStreamBoundaryLegManagerAndPaginationState() public {
         PoolId poolId = _createRangeGaugePool(alice);

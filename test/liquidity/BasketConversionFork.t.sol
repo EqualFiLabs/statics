@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.33;
 
+import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {FlashConversionProbe} from "./FlashConversionProbe.sol";
 import {BasketConversionForkBase} from "../helpers/BasketConversionForkBase.sol";
@@ -23,7 +24,6 @@ import {IStaticsPosition} from "../../src/interfaces/IStaticsPosition.sol";
 import {StaticsLiquidityManager} from "../../src/liquidity/StaticsLiquidityManager.sol";
 import {StaticsBasketConversionHook} from "../../src/liquidity/StaticsBasketConversionHook.sol";
 import {StaticsFlashArbitrageReceiver} from "../../src/periphery/StaticsFlashArbitrageReceiver.sol";
-import {LendingFacet} from "../../src/facets/LendingFacet.sol";
 import {BasketConversionRequest} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
 import {LibBasketConversion} from "../../src/libraries/LibBasketConversion.sol";
 import {BasketConversionStep, BasketConversionBounds} from "../../src/liquidity/StaticsBasketConversionRouter.sol";
@@ -203,7 +203,7 @@ contract BasketConversionForkTest is BasketConversionForkBase {
         vm.prank(alice);
         IERC721(address(diamond)).transferFrom(alice, bob, s.position);
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.UnauthorizedBorrower.selector, s.loanId, bob));
+        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.UnauthorizedBorrower.selector, s.loanId, bob));
         lending.extend(s.loanId, LibPackedAmounts.zeros(2));
         vm.prank(alice);
         baskets.redeem(s.f.basketId, 1 ether, alice, LibPackedAmounts.zeros(2));

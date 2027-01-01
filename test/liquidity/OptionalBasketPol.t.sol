@@ -79,7 +79,7 @@ contract OptionalBasketPolTest is CanonicalPoolTestBase {
         _create(f, 1 ether);
         PoolId id = basketLiquidity.canonicalPool(f.id, address(assetA)).poolId;
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(ProtocolPolFacet.OnlyPoolCreator.selector, bob, alice));
+        vm.expectRevert(abi.encodeWithSelector(LibProtocolPol.OnlyPoolCreator.selector, bob, alice));
         protocol.activateProtocolPoolPol{value: ACTIVATION_FEE}(id);
         vm.prank(alice);
         vm.expectRevert(
@@ -96,7 +96,7 @@ contract OptionalBasketPolTest is CanonicalPoolTestBase {
         assertEq(protocol.protocolPool(id).activePolPositions, 0);
         assertFalse(protocol.protocolPool(basketLiquidity.canonicalPool(f.id, address(assetB)).poolId).polActivated);
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(ProtocolPolFacet.ProtocolPolAlreadyActivated.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(LibProtocolPol.ProtocolPolAlreadyActivated.selector, id));
         protocol.activateProtocolPoolPol{value: ACTIVATION_FEE}(id);
     }
 
@@ -349,7 +349,7 @@ contract OptionalBasketPolTest is CanonicalPoolTestBase {
         assertFalse(protocol.protocolPool(id).polActivated);
         assertEq(protocol.protocolPoolCreator(id), bob);
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(ProtocolPolFacet.OnlyPoolCreator.selector, alice, bob));
+        vm.expectRevert(abi.encodeWithSelector(LibProtocolPol.OnlyPoolCreator.selector, alice, bob));
         protocol.activateProtocolPoolPol{value: ACTIVATION_FEE}(id);
         vm.prank(bob);
         protocol.activateProtocolPoolPol{value: ACTIVATION_FEE}(id);

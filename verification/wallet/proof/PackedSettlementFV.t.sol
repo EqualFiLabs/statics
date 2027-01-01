@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {IStaticsBasketErrors} from "../../src/interfaces/IStaticsBasketErrors.sol";
 import {Test} from "forge-std/Test.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {BasketMintFacet} from "../../src/facets/BasketMintFacet.sol";
@@ -162,7 +163,7 @@ contract PackedSettlementFV is Test {
         bytes32 before = _snapshot();
         uint256 first = overpay ? 256 : 30;
         (bool ok, bytes memory failure) = address(host).call(abi.encodeCall(credit.extend, (loanId, _fees(first, 49))));
-        _assertRollback(ok, failure, LendingFacet.InsufficientTransferReceived.selector, 50, 49, before);
+        _assertRollback(ok, failure, IStaticsBasketErrors.InsufficientTransferReceived.selector, 50, 49, before);
         _loan(credit, loanId, maturity);
 
         uint256[] memory actual = credit.extend(loanId, _fees(first, 50));

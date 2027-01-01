@@ -12,36 +12,22 @@ import {IStaticsPositionPortfolio} from "../interfaces/IStaticsPositionPortfolio
 import {LibPeriphery} from "../dollar/periphery/libraries/LibPeriphery.sol";
 import {LibPositionPortfolio} from "../libraries/LibPositionPortfolio.sol";
 
-contract PositionPortfolioFacet is IStaticsPositionPortfolio {
+/// @dev PositionMarketFacet implements the global reward asset page in IStaticsPositionPortfolio.
+contract PositionPortfolioFacet {
     uint256 internal constant MAX_PORTFOLIO_PAGE_SIZE = 100;
 
-    function positionPortfolioCounts(uint256 positionId) external view returns (PositionPortfolioCounts memory counts) {
+    function positionPortfolioCounts(uint256 positionId)
+        external
+        view
+        returns (IStaticsPositionPortfolio.PositionPortfolioCounts memory counts)
+    {
         _requirePosition(positionId);
         LibPositionPortfolio.PortfolioStorage storage ps = LibPositionPortfolio.portfolioStorage();
-        counts = PositionPortfolioCounts({
+        counts = IStaticsPositionPortfolio.PositionPortfolioCounts({
             globalRewardAssetCount: ps.globalRewardAssets[positionId].values.length,
             riskSeriesCount: LibPeriphery.s().positionSeries[positionId].length,
             morphoMarketCount: ps.morphoMarkets[positionId].values.length
         });
-    }
-
-    function globalRewardAssetsOfPosition(uint256 positionId, uint256 cursor, uint256 limit)
-        external
-        view
-        returns (address[] memory assets, uint256 nextCursor)
-    {
-        _requirePosition(positionId);
-        _validateLimit(limit);
-        address[] storage values = LibPositionPortfolio.portfolioStorage().globalRewardAssets[positionId].values;
-        uint256 length = values.length;
-        if (cursor >= length) return (new address[](0), length);
-        uint256 pageLength = length - cursor;
-        if (pageLength > limit) pageLength = limit;
-        assets = new address[](pageLength);
-        for (uint256 i; i < pageLength; ++i) {
-            assets[i] = values[cursor + i];
-        }
-        nextCursor = cursor + pageLength;
     }
 
     function riskSeriesIdsOfPosition(uint256 positionId, uint256 cursor, uint256 limit)
@@ -87,7 +73,7 @@ contract PositionPortfolioFacet is IStaticsPositionPortfolio {
 
     function _validateLimit(uint256 limit) private pure {
         if (limit == 0 || limit > MAX_PORTFOLIO_PAGE_SIZE) {
-            revert InvalidPortfolioPageSize(limit, MAX_PORTFOLIO_PAGE_SIZE);
+            revert IStaticsPositionPortfolio.InvalidPortfolioPageSize(limit, MAX_PORTFOLIO_PAGE_SIZE);
         }
     }
 

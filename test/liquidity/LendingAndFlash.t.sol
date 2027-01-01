@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {IStaticsBasketErrors} from "../../src/interfaces/IStaticsBasketErrors.sol";
+import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -80,7 +82,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         assertEq(IERC20(token).balanceOf(alice), 9.95 ether);
         assertEq(lending.outstandingPrincipal(basketId, address(assetA)), 0);
         assertEq(baskets.vaultBalance(basketId, address(assetA)), launchVault + 19.9 ether);
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.LoanNotFound.selector, loanId));
+        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.LoanNotFound.selector, loanId));
         lending.repay(loanId);
     }
 
@@ -230,14 +232,14 @@ contract LendingAndFlashTest is StaticsTestBase {
         vm.prank(guardian);
         governance.pause(1 << 2);
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.ActionPaused.selector, 1 << 2));
+        vm.expectRevert(abi.encodeWithSelector(IStaticsBasketErrors.ActionPaused.selector, 1 << 2));
         lending.extend(loanId, LibPackedAmounts.pack(fees));
 
         governance.unpause(1 << 2);
         IStaticsLending.LoanView memory opened = lending.loan(loanId);
         vm.warp(uint256(opened.maturity) + 1);
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.LoanExpired.selector, loanId, opened.maturity));
+        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.LoanExpired.selector, loanId, opened.maturity));
         lending.extend(loanId, LibPackedAmounts.pack(fees));
     }
 
@@ -335,7 +337,7 @@ contract LendingAndFlashTest is StaticsTestBase {
     }
 
     function _assertLowLtvRecoveryOutcome(LowLtvRecovery memory scenario) private {
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.LoanNotFound.selector, scenario.loanId));
+        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.LoanNotFound.selector, scenario.loanId));
         lending.recover(scenario.loanId);
         assertEq(StaticsBasketToken(scenario.token).lockedBalanceOf(alice), 0);
         assertEq(IERC20(scenario.token).totalSupply(), scenario.launchSupply + 79 ether);
@@ -454,7 +456,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         (uint256 loanId,) = lending.borrow(basketId, 5 ether, bob);
         uint40 maturity = lending.loan(loanId).maturity;
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.UnauthorizedBorrower.selector, loanId, bob));
+        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.UnauthorizedBorrower.selector, loanId, bob));
         lending.extend(loanId, LibPackedAmounts.zeros(2));
         assertEq(lending.loan(loanId).maturity, maturity);
 
@@ -1024,7 +1026,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         vm.prank(guardian);
         governance.pause(1 << 1);
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.ActionPaused.selector, 1 << 1));
+        vm.expectRevert(abi.encodeWithSelector(IStaticsBasketErrors.ActionPaused.selector, 1 << 1));
         lending.borrow(basketId, 1 ether, alice);
     }
 
@@ -1040,7 +1042,7 @@ contract LendingAndFlashTest is StaticsTestBase {
         lending.repay(loanId);
         vm.stopPrank();
 
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.LoanNotFound.selector, loanId));
+        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.LoanNotFound.selector, loanId));
         lending.loan(loanId);
         assertEq(lending.outstandingPrincipal(basketId, address(assetA)), 0);
         assertEq(lending.outstandingPrincipal(basketId, address(assetB)), 0);

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {IStaticsBasketErrors} from "../../src/interfaces/IStaticsBasketErrors.sol";
+import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {BasketCreditConversionFacet} from "../../src/facets/BasketCreditConversionFacet.sol";
-import {LendingFacet} from "../../src/facets/LendingFacet.sol";
 import {IStaticsBasketCreditConversion} from "../../src/interfaces/IStaticsBasketCreditConversion.sol";
 import {IStaticsBasketCreditZap} from "../../src/interfaces/IStaticsBasketCreditZap.sol";
 import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
@@ -285,7 +286,7 @@ contract BasketCreditConversionTest is BasketConversionTestBase {
         vm.warp(uint256(maturity) + 1);
         BasketConversionRequest memory buy = _request(f, true, false);
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.LoanExpired.selector, loanId, maturity));
+        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.LoanExpired.selector, loanId, maturity));
         credit.extendWithQuote(f.poolId, loanId, buy);
         vm.prank(payer);
         credit.repayWithQuote(f.poolId, loanId, buy);
@@ -299,7 +300,7 @@ contract BasketCreditConversionTest is BasketConversionTestBase {
         (uint256 loanId,) = lending.borrow(f.basketId, 5 ether, alice);
         BasketConversionRequest memory buy = _request(f, true, false);
         vm.prank(payer);
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.UnauthorizedBorrower.selector, loanId, payer));
+        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.UnauthorizedBorrower.selector, loanId, payer));
         credit.extendWithQuote(f.poolId, loanId, buy);
 
         vm.warp(block.timestamp + 1);
@@ -309,7 +310,7 @@ contract BasketCreditConversionTest is BasketConversionTestBase {
         buy.deadline = block.timestamp;
         governance.pause(LibGovernance.PAUSE_EXTEND);
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.ActionPaused.selector, LibGovernance.PAUSE_EXTEND));
+        vm.expectRevert(abi.encodeWithSelector(IStaticsBasketErrors.ActionPaused.selector, LibGovernance.PAUSE_EXTEND));
         credit.extendWithQuote(f.poolId, loanId, buy);
     }
 
@@ -537,7 +538,7 @@ contract BasketCreditConversionTest is BasketConversionTestBase {
     }
 
     function _assertLoanClosed(uint256 loanId) private {
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.LoanNotFound.selector, loanId));
+        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.LoanNotFound.selector, loanId));
         lending.loan(loanId);
     }
 

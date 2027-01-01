@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {IStaticsBasketErrors} from "../../src/interfaces/IStaticsBasketErrors.sol";
+import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
@@ -178,7 +180,7 @@ contract CreditBackingFlowFV is BasketImpairmentTestBase {
         bytes32 before = _state();
         vm.expectRevert(
             abi.encodeWithSelector(
-                LendingFacet.InsufficientTransferReceived.selector, address(bad), fees[1] + 1, fees[1]
+                IStaticsBasketErrors.InsufficientTransferReceived.selector, address(bad), fees[1] + 1, fees[1]
             )
         );
         vm.prank(alice);
@@ -327,7 +329,7 @@ contract CreditBackingFlowFV is BasketImpairmentTestBase {
     }
 
     function _assertTerminal(uint256 loanId) private {
-        bytes memory errorData = abi.encodeWithSelector(LendingFacet.LoanNotFound.selector, loanId);
+        bytes memory errorData = abi.encodeWithSelector(LibLoanSettlement.LoanNotFound.selector, loanId);
         vm.expectRevert(errorData);
         lending.repay(loanId);
         vm.expectRevert(errorData);

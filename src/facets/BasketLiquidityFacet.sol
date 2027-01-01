@@ -44,7 +44,6 @@ contract BasketLiquidityFacet {
     error LiquidityIntegrationNotInstalled();
     error LiquidityManagerAlreadyInstalled();
     error PermissionedLiquidityIntegrationAlreadyInstalled();
-    error LiquidityManagerNotInstalled();
     error InvalidIntegrationContract(address target);
     error InvalidIntegrationBinding(address target, address expected, address actual);
     error CanonicalPoolNotConfigured(uint256 basketId, address asset);
@@ -160,7 +159,7 @@ contract BasketLiquidityFacet {
         if (msg.sender != address(this)) revert OnlyDiamondSelf(msg.sender);
         LibBasketLiquidity.LiquidityStorage storage ls = LibBasketLiquidity.liquidityStorage();
         if (!ls.integrationInstalled) revert LiquidityIntegrationNotInstalled();
-        if (!ls.managerInstalled) revert LiquidityManagerNotInstalled();
+        if (!ls.managerInstalled) revert LibProtocolPol.LiquidityManagerNotInstalled();
         LibBasket.Basket storage configured = LibBasket.requireBasket(batch.basketId);
         uint256 length = configured.assets.length;
         if (

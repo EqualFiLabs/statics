@@ -15,7 +15,6 @@ import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {IStaticsLiquidityManager} from "../interfaces/IStaticsLiquidityManager.sol";
 import {IStaticsRangeGauge} from "../interfaces/IStaticsRangeGauge.sol";
-import {LibBasketLiquidity} from "../libraries/LibBasketLiquidity.sol";
 import {LibIndexMath} from "../libraries/LibIndexMath.sol";
 import {LibRangeGauge} from "../libraries/LibRangeGauge.sol";
 
@@ -134,11 +133,6 @@ contract RangeGaugeViewFacet {
 
     function posmBinding(uint256 posmTokenId) external view returns (bytes32 binding) {
         binding = LibRangeGauge.rangeGaugeStorage().posmBinding[posmTokenId];
-    }
-
-    function liquidityManager() external view returns (address manager, bool installed) {
-        LibBasketLiquidity.LiquidityStorage storage ls = LibBasketLiquidity.liquidityStorage();
-        return (ls.manager, ls.managerInstalled);
     }
 
     function recordedLiquidityManager(uint256 positionId, PoolId poolId) external view returns (address manager) {

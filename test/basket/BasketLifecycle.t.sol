@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {IStaticsBasketErrors} from "../../src/interfaces/IStaticsBasketErrors.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Permit.sol";
@@ -244,7 +245,7 @@ contract BasketLifecycleTest is StaticsTestBase {
         vm.prank(guardian);
         governance.pause(1 << 0);
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(LibBasketMint.ActionPaused.selector, 1 << 0));
+        vm.expectRevert(abi.encodeWithSelector(IStaticsBasketErrors.ActionPaused.selector, 1 << 0));
         baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.pack(quote));
 
         uint256[] memory minimums = baskets.quoteRedeem(basketId, 1 ether);

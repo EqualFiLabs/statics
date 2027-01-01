@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {BasketRedemptionFacet} from "../../src/facets/BasketRedemptionFacet.sol";
@@ -302,7 +303,7 @@ contract IsolationFlowFV is StaticsTestBase {
 
     function _expectClosed(Basket storage b) private {
         b.live = false;
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.LoanNotFound.selector, b.loanId));
+        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.LoanNotFound.selector, b.loanId));
         lending.loan(b.loanId);
     }
 

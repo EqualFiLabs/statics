@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibProtocolPol} from "../../src/libraries/LibProtocolPol.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Vm} from "forge-std/Vm.sol";
@@ -21,7 +22,6 @@ import {IStaticsProtocolRevenue} from "../../src/interfaces/IStaticsProtocolReve
 import {IStaticsSwapFeeHook} from "../../src/interfaces/IStaticsSwapFeeHook.sol";
 import {ProtocolRevenueFacet} from "../../src/facets/ProtocolRevenueFacet.sol";
 import {StaticsBasketHook} from "../../src/liquidity/StaticsBasketHook.sol";
-import {ProtocolPolFacet} from "../../src/facets/ProtocolPolFacet.sol";
 import {CanonicalPoolTestBase} from "../helpers/CanonicalPoolTestBase.sol";
 
 /// @dev Full Diamond launches, real V4 swaps and funded claims; no synthetic reward balances.
@@ -174,7 +174,7 @@ contract BasketMarketRevenueTest is CanonicalPoolTestBase {
         for (uint256 i; i < 2; ++i) {
             address caller = i == 0 ? alice : bob;
             vm.prank(caller);
-            vm.expectRevert(abi.encodeWithSelector(ProtocolPolFacet.OnlyPoolCreator.selector, caller, creator));
+            vm.expectRevert(abi.encodeWithSelector(LibProtocolPol.OnlyPoolCreator.selector, caller, creator));
             pools.activateProtocolPoolPol{value: ACTIVATION_FEE}(poolId);
         }
         uint256 beforeBalance = treasury.balance;
