@@ -115,7 +115,7 @@ library LibBasketConversion {
     ) internal view returns (BasketConversionRoute[] memory paths, uint256[] memory limits) {
         (paths, limits) = _resolve(c, request, buying);
         if (paths.length != c.assets.length) revert InvalidConversionRoute();
-        uint256 skippedMask;
+        uint256 skippedMask = 0;
         bool inlineRoutes = request.expectedPresetHash == bytes32(0);
         for (uint256 i; i < limits.length; ++i) {
             uint256 bit = uint256(1) << i;

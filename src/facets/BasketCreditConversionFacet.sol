@@ -105,11 +105,13 @@ contract BasketCreditConversionFacet is IStaticsBasketCreditConversion, Reentran
         LibBasketConversion.validateLimits(request, assetCount);
         uint256 impairedMask = LibBasket.basketStorage().impairedAssets[draw.basketId];
 
-        IStaticsBasketCreditZap.Sale memory sale;
-        sale.poolId = poolId;
-        sale.basketId = draw.basketId;
-        sale.receiver = msg.sender;
-        sale.startingBalances = new uint256[](assetCount);
+        IStaticsBasketCreditZap.Sale memory sale = IStaticsBasketCreditZap.Sale({
+            poolId: poolId,
+            basketId: draw.basketId,
+            receiver: msg.sender,
+            amounts: new uint256[](0),
+            startingBalances: new uint256[](assetCount)
+        });
         {
             uint256[] memory selected = LibPackedAmounts.decode(draw.gross, assetCount);
             for (uint256 i; i < assetCount; ++i) {
