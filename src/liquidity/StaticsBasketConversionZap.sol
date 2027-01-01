@@ -160,7 +160,8 @@ contract StaticsBasketConversionZap is IStaticsBasketConversionDelivery, IStatic
                 || sale.startingBalances.length != c.assets.length
         ) revert LibBasketConversion.InvalidConversionRoute();
 
-        (BasketConversionRoute[] memory paths, uint256[] memory limits) = LibBasketConversion.resolve(c, r, false);
+        (BasketConversionRoute[] memory paths, uint256[] memory limits) =
+            LibBasketConversion.resolveCredit(c, r, false, 0, sale.amounts);
         IERC20 quote = IERC20(c.market.quote);
         uint256 receiverBefore = quote.balanceOf(sale.receiver);
         uint256 retainedQuote;
@@ -173,7 +174,7 @@ contract StaticsBasketConversionZap is IStaticsBasketConversionDelivery, IStatic
             revert LibBasketConversion.InexactConversionTransfer();
         }
         for (uint256 i; i < c.assets.length; ++i) {
-            if (IERC20(c.assets[i]).balanceOf(address(this)) != sale.startingBalances[i]) {
+            if (sale.amounts[i] != 0 && IERC20(c.assets[i]).balanceOf(address(this)) != sale.startingBalances[i]) {
                 revert LibBasketConversion.InexactConversionTransfer();
             }
         }
@@ -189,7 +190,7 @@ contract StaticsBasketConversionZap is IStaticsBasketConversionDelivery, IStatic
         }
 
         (BasketConversionRoute[] memory paths, uint256[] memory limits) =
-            LibBasketConversion.resolveCredit(c, r, true, purchase.impairedMask);
+            LibBasketConversion.resolveCredit(c, r, true, purchase.impairedMask, purchase.amounts);
         IERC20 quote = IERC20(c.market.quote);
         (uint256 payerBefore, uint256 directQuote) = _measurePurchase(c, purchase, quote);
         cost = LibBasketConversion.buyConstituents(c, purchase.amounts, paths, limits);
@@ -215,7 +216,6 @@ contract StaticsBasketConversionZap is IStaticsBasketConversionDelivery, IStatic
         for (uint256 i; i < c.assets.length; ++i) {
             uint256 amount = purchase.amounts[i];
             if (amount == 0) continue;
-            if (purchase.impairedMask & (uint256(1) << i) != 0) revert LibBasketConversion.InvalidConversionRoute();
             if (c.assets[i] == address(quote)) directQuote = amount;
             hasPayment = true;
         }

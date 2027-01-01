@@ -15,6 +15,8 @@ import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {IStaticsBasketToken} from "../interfaces/IStaticsBasketToken.sol";
+import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {IStaticsBasketErrors} from "../interfaces/IStaticsBasketErrors.sol";
 import {IStaticsBorrowLiquidity} from "../interfaces/IStaticsBorrowLiquidity.sol";
 import {IStaticsLiquidityManager} from "../interfaces/IStaticsLiquidityManager.sol";
@@ -90,36 +92,73 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
         private
         returns (uint256 loanId, uint256[] memory v4TokenIds)
     {
+        (
+            LibBasket.Basket storage configured,
+            LibBasketLiquidity.LiquidityStorage storage ls,
+            PreparedBorrow memory prepared
+        ) = _prepareBorrow(request.basketId, pools);
+        uint256[] memory principals;
+        (loanId, principals) = LibLoanOrigination.originate(
+            LibLoanOrigination.OriginationRequest(
+                request.basketId, request.sharesIn, msg.sender, request.refundRecipient, address(0)
+            )
+        );
+        v4TokenIds = _settleBorrow(configured, ls, prepared, request, loanId, principals);
+    }
+
+    function _borrowSelectiveAndProvideLiquidity(
+        IStaticsLending.Draw calldata draw,
+        LiquidityParams[] calldata pools,
+        address lpRecipient
+    ) internal returns (uint256 loanId, uint256[] memory v4TokenIds) {
+        if (lpRecipient == address(0) || lpRecipient == address(this)) revert InvalidRecipient();
+        (
+            LibBasket.Basket storage configured,
+            LibBasketLiquidity.LiquidityStorage storage ls,
+            PreparedBorrow memory prepared
+        ) = _prepareBorrow(draw.basketId, pools);
+        uint256[] memory net;
+        (loanId, net) = LibLoanOrigination.originateSelective(
+            draw, LibLoanOrigination.DrawRecipients(msg.sender, lpRecipient, address(0))
+        );
+        uint256 locked = IStaticsBasketToken(configured.token).lockedBalanceOf(msg.sender);
+        BorrowLiquidityRequest memory request = BorrowLiquidityRequest(draw.basketId, locked, lpRecipient, lpRecipient);
+        v4TokenIds = _settleBorrow(configured, ls, prepared, request, loanId, net);
+        LibBasket.enforceActive(configured, draw.basketId);
+    }
+
+    function _prepareBorrow(uint256 basketId, LiquidityParams[] calldata pools)
+        private
+        view
+        returns (
+            LibBasket.Basket storage configured,
+            LibBasketLiquidity.LiquidityStorage storage ls,
+            PreparedBorrow memory prepared
+        )
+    {
         if (LibGovernance.governanceStorage().pausedActions & LibGovernance.PAUSE_LIQUIDITY != 0) {
             revert IStaticsBasketErrors.ActionPaused(LibGovernance.PAUSE_LIQUIDITY);
         }
+        configured = LibBasket.requireBasket(basketId);
+        uint256 assetCount = configured.assets.length;
+        if (pools.length != assetCount) revert InvalidPoolCount(pools.length, assetCount);
+        ls = LibBasketLiquidity.liquidityStorage();
+        if (!ls.managerInstalled) revert LiquidityManagerNotInstalled();
+        prepared = _preparePools(ls, configured, basketId, pools);
+    }
 
-        LibBasket.Basket storage configured;
-        LibBasketLiquidity.LiquidityStorage storage ls;
-        {
-            configured = LibBasket.requireBasket(request.basketId);
-            uint256 assetCount = configured.assets.length;
-            if (pools.length != assetCount) revert InvalidPoolCount(pools.length, assetCount);
-            ls = LibBasketLiquidity.liquidityStorage();
-            if (!ls.managerInstalled) revert LiquidityManagerNotInstalled();
-        }
-
-        PreparedBorrow memory prepared = _preparePools(ls, configured, request.basketId, pools);
-        uint256[] memory principals;
-        LibBasketMint.MintQuote memory mintQuote;
-        {
-            LibLoanOrigination.OriginationRequest memory origination = LibLoanOrigination.OriginationRequest({
-                basketId: request.basketId,
-                sharesIn: request.sharesIn,
-                borrower: msg.sender,
-                eventReceiver: request.refundRecipient,
-                principalReceiver: address(0)
-            });
-            (loanId, principals) = LibLoanOrigination.originate(origination);
-            mintQuote =
-                LibBasketMint.quote(configured, prepared.basketShares, IERC20(configured.token).totalSupply(), true);
-            _verifyPrincipalCoverage(configured, principals, mintQuote.amountsIn, prepared.assetAmounts);
-        }
+    function _settleBorrow(
+        LibBasket.Basket storage configured,
+        LibBasketLiquidity.LiquidityStorage storage ls,
+        PreparedBorrow memory prepared,
+        BorrowLiquidityRequest memory request,
+        uint256 loanId,
+        uint256[] memory proceeds
+    ) private returns (uint256[] memory v4TokenIds) {
+        LibBasketMint.MintQuote memory mintQuote = LibBasketMint.quote(
+            configured, prepared.basketShares, IERC20(configured.token).totalSupply(), true
+        );
+        _verifyPrincipalCoverage(configured, proceeds, mintQuote.amountsIn, prepared.assetAmounts);
         configured = LibBasketMint.validateRetainedMint(request.basketId, prepared.basketShares, address(this));
         LibBasketMint.mintFromRetainedPrincipal(
             configured, request.basketId, prepared.basketShares, msg.sender, address(this), mintQuote
@@ -127,12 +166,7 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
 
         v4TokenIds = _provideLiquidity(_provisionContext(ls, configured, loanId, request), prepared.pools);
         _refundPrincipals(
-            configured,
-            request.basketId,
-            principals,
-            mintQuote.amountsIn,
-            prepared.assetAmounts,
-            request.refundRecipient
+            configured, request.basketId, proceeds, mintQuote.amountsIn, prepared.assetAmounts, request.refundRecipient
         );
         emit BorrowedLiquidityProvided(
             loanId,
@@ -252,8 +286,9 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
         LibBasketManagerSettlement.begin(plan.key, ctx.manager, ctx.refundRecipient);
         (, uint256 basketReceived) =
             LibCustody.pushUnreserved(ctx.basketToken, ctx.manager, plan.basketAmount, plan.basketAmount);
-        (, uint256 assetReceived) =
+        (uint256 assetSpent, uint256 assetReceived) =
             LibCustody.pushReserved(ctx.custodyAccount, plan.asset, ctx.manager, plan.assetAmount, plan.assetAmount);
+        _requireExactProceeds(plan.asset, plan.assetAmount, assetSpent, assetReceived);
         bool basketIsCurrency0 = Currency.unwrap(plan.key.currency0) == ctx.basketToken;
         IStaticsLiquidityManager.PositionRequest memory request = IStaticsLiquidityManager.PositionRequest({
             poolKey: plan.key,
@@ -295,9 +330,17 @@ contract BorrowLiquidityFacet is IStaticsBorrowLiquidity, ReentrancyGuard {
         for (uint256 i; i < length; ++i) {
             uint256 refund = principals[i] - mintInputs[i] - poolAssetAmounts[i];
             if (refund != 0) {
-                LibCustody.pushReserved(custodyAccount, configured.assets[i], receiver, refund, refund);
+                address asset = configured.assets[i];
+                (uint256 spent, uint256 received) =
+                    LibCustody.pushReserved(custodyAccount, asset, receiver, refund, refund);
+                _requireExactProceeds(asset, refund, spent, received);
             }
         }
+    }
+
+    function _requireExactProceeds(address asset, uint256 expected, uint256 spent, uint256 received) private pure {
+        if (spent != expected) revert IStaticsBasketErrors.InsufficientTransferReceived(asset, expected, spent);
+        if (received != expected) revert IStaticsBasketErrors.InsufficientTransferReceived(asset, expected, received);
     }
 
     function _validateRange(LiquidityParams calldata supplied, int24 tickSpacing) private view {
