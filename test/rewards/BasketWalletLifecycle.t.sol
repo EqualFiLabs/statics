@@ -9,6 +9,8 @@ import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
+import {SelectiveCreditTestFacet, SelectiveCreditTestTools} from "../helpers/SelectiveCreditTestFacet.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsBasketRewardLedger} from "../../src/interfaces/IStaticsBasketRewardLedger.sol";
 import {IStaticsBasketStaging} from "../../src/interfaces/IStaticsBasketStaging.sol";
@@ -82,6 +84,43 @@ contract BasketWalletLifecycleTest is CanonicalPoolTestBase {
         assertEq(pending, ownShares);
         assertGe(maturity, block.timestamp + 24 hours);
         assertEq(positions.nextPositionId(), nextPosition);
+    }
+
+    function testLockedSharesMatureAndRecoveryBurnConsumesPendingBeforeEarnedWeight() public {
+        BasketFixture memory f = _launch();
+        SelectiveCreditTestFacet credit = SelectiveCreditTestTools.install(address(diamond));
+        IStaticsBasketRewardLedger ledger = IStaticsBasketToken(f.token).rewardLedger();
+        _mintAndCheckReceipts(f, bob, 8 ether, false);
+        (,,, uint40 maturity) = ledger.walletEligibility(bob);
+
+        uint256[] memory gross = new uint256[](f.assets.length);
+        gross[0] = 3.8 ether;
+        IStaticsLending.Draw memory draw =
+            IStaticsLending.Draw(f.id, false, 0, LibPackedAmounts.pack(gross), 4 ether, "");
+        vm.prank(bob);
+        (uint256 loanId,) = credit.borrowSelective(draw, bob);
+        _assertCreditWarmup(f.token, ledger, maturity);
+
+        vm.warp(credit.quoteSelectiveRecovery(loanId).recoverableAt + 1);
+        _mintAndCheckReceipts(f, bob, 2 ether, true);
+        uint256 prior = holderRewards.basketHolderEarned(f.id, bob, f.assets[1]);
+        assertGt(prior, 0);
+        credit.recoverSelective(loanId);
+        (uint256 eligible, uint256 pending,,) = ledger.walletEligibility(bob);
+        assertEq(pending, 0);
+        assertEq(eligible, 6.01 ether);
+        assertEq(IERC20(f.token).balanceOf(bob), eligible);
+        assertEq(holderRewards.basketHolderEarned(f.id, bob, f.assets[1]), prior);
+        assertEq(IStaticsBasketToken(f.token).lockedBalanceOf(bob), 0);
+    }
+
+    function _assertCreditWarmup(address token, IStaticsBasketRewardLedger ledger, uint40 maturity) private {
+        assertEq(ledger.effectiveEligibleShares(), 0);
+        assertEq(IStaticsBasketToken(token).lockedBalanceOf(bob), 4 ether);
+        (,,, uint40 afterLock) = ledger.walletEligibility(bob);
+        assertEq(afterLock, maturity);
+        vm.warp(maturity);
+        assertEq(ledger.effectiveEligibleShares(), 8 ether);
     }
 
     function _launch() private returns (BasketFixture memory f) {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
+import {SelectiveCreditTestFacet, SelectiveCreditTestTools} from "../helpers/SelectiveCreditTestFacet.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IStaticsBasketRewardLedger} from "../../src/interfaces/IStaticsBasketRewardLedger.sol";
@@ -92,6 +94,37 @@ contract BasketWalletLocksTest is CanonicalPoolTestBase, IUnlockCallback {
         vm.prank(alice);
         token.transfer(address(poolManager), amount);
         return "";
+    }
+
+    function testSelectiveLoanProtectsLockedSharesAcrossRealDebits() public {
+        SelectiveCreditTestFacet credit = SelectiveCreditTestTools.install(address(diamond));
+        uint256[] memory gross = new uint256[](2);
+        gross[0] = 13.3 ether;
+        IStaticsLending.Draw memory draw =
+            IStaticsLending.Draw(basketId, false, 0, LibPackedAmounts.pack(gross), 7 ether, "");
+        vm.prank(alice);
+        credit.borrowSelective(draw, alice);
+        assertEq(token.lockedBalanceOf(alice), 7 ether);
+        assertEq(token.spendableBalanceOf(alice), 3 ether);
+
+        uint256 excessive = 3 ether + 1;
+        basketAdmin.setBasketDistributor(basketId, bob, true);
+        vm.prank(alice);
+        vm.expectRevert(_insufficient(excessive, 3 ether));
+        token.transfer(bob, excessive);
+        vm.expectRevert(_insufficient(excessive, 3 ether));
+        poolManager.unlock(abi.encode(excessive));
+        vm.prank(address(diamond));
+        vm.expectRevert(_insufficient(excessive, 3 ether));
+        token.burn(alice, excessive);
+        vm.prank(alice);
+        vm.expectRevert(_insufficient(excessive, 3 ether));
+        baskets.redeem(basketId, excessive, alice, LibPackedAmounts.zeros(2));
+
+        vm.prank(alice);
+        baskets.redeem(basketId, 3 ether, alice, LibPackedAmounts.zeros(2));
+        assertEq(token.balanceOf(alice), 7 ether);
+        assertEq(token.lockedBalanceOf(alice), 7 ether);
     }
 
     function testLockAndClosePreserveWarmupAndRecoveryBurnPreservesSiblingLock() public {
