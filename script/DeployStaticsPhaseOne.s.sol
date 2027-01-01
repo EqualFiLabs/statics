@@ -4,11 +4,10 @@ pragma solidity 0.8.33;
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
-import {Script} from "forge-std/Script.sol";
 import {console2} from "forge-std/console2.sol";
 
 import {DeployStaticsProtocol} from "./dollar/DeployStaticsProtocol.s.sol";
-import {RobinhoodDeploymentConfig} from "./RobinhoodDeploymentConfig.sol";
+import {RobinhoodV4DeploymentConfig} from "./RobinhoodV4DeploymentConfig.sol";
 import {StaticsTimelock} from "../src/governance/StaticsTimelock.sol";
 import {IDiamondLoupe} from "../src/interfaces/IDiamondLoupe.sol";
 import {StaticsLiquidityManager} from "../src/liquidity/StaticsLiquidityManager.sol";
@@ -28,15 +27,9 @@ struct StaticsPhaseOneDeployment {
     address defaultVenueControllerFactory;
 }
 
-interface IPhaseOnePositionManagerBindings {
-    function poolManager() external view returns (address);
-    function permit2() external view returns (address);
-    function WETH9() external view returns (address);
-}
-
 /// @notice Deploys only the independently launchable Statics Phase 1 surface.
 /// @dev Mainnet starts with owner-only pool creation and enables the public fee after four launch pools.
-contract DeployStaticsPhaseOne is Script, DeployStaticsProtocol, RobinhoodDeploymentConfig {
+contract DeployStaticsPhaseOne is DeployStaticsProtocol, RobinhoodV4DeploymentConfig {
     struct Config {
         address multisig;
         address guardian;
@@ -48,25 +41,9 @@ contract DeployStaticsPhaseOne is Script, DeployStaticsProtocol, RobinhoodDeploy
         uint16 weeklyGaugeReleaseBps;
     }
 
-    struct V4Config {
-        address poolManager;
-        address positionManager;
-        address permit2;
-        uint16 inputFeePips;
-        uint16 outputFeePips;
-        bytes32 poolManagerCodeHash;
-        bytes32 positionManagerCodeHash;
-        bytes32 permit2CodeHash;
-    }
-
     error InvalidConfig();
-    error InvalidChain(uint256 expected, uint256 actual);
     error InvalidGenesisBinding(address expected, address actual);
     error InvalidMainnetGuardian(address actual, address expected);
-    error InvalidV4Contract(address target);
-    error InvalidV4CodeHash(address target, bytes32 expected, bytes32 actual);
-    error InvalidV4Binding(address target, address expected, address actual);
-    error InvalidHookFees(uint256 inputFeePips, uint256 outputFeePips);
     error HookAddressMismatch(address expected, address actual);
     error InvalidLaunchFee(bytes32 fee, uint256 expected, uint256 actual);
 
@@ -177,9 +154,7 @@ contract DeployStaticsPhaseOne is Script, DeployStaticsProtocol, RobinhoodDeploy
         V4Config memory config,
         address create2Deployer
     ) private {
-        _validateV4(config);
-        address boundWeth = IPhaseOnePositionManagerBindings(config.positionManager).WETH9();
-        if (boundWeth != deployment.weth) revert InvalidV4Binding(config.positionManager, deployment.weth, boundWeth);
+        _validateV4(config, deployment.weth);
         bytes memory constructorArgs = abi.encode(
             IPoolManager(config.poolManager),
             deployment.diamond,
@@ -233,8 +208,7 @@ contract DeployStaticsPhaseOne is Script, DeployStaticsProtocol, RobinhoodDeploy
     function _validateMainnetGenesisBindings(Config memory config) private view {
         if (block.chainid != ROBINHOOD_MAINNET_CHAIN_ID) return;
         string memory manifest = vm.readFile("deployments/robinhood-mainnet-genesis.json");
-        uint256 expectedChainId = vm.parseJsonUint(manifest, ".network.chainId");
-        if (block.chainid != expectedChainId) revert InvalidChain(expectedChainId, block.chainid);
+        _validateManifestChain(manifest, ".network.chainId");
 
         address expectedGuardian = vm.parseJsonAddress(manifest, ".roles.governance");
         if (config.guardian != expectedGuardian) revert InvalidMainnetGuardian(config.guardian, expectedGuardian);
@@ -248,52 +222,6 @@ contract DeployStaticsPhaseOne is Script, DeployStaticsProtocol, RobinhoodDeploy
         _validateContract(config.stakingToken, vm.parseJsonBytes32(manifest, ".contracts.staticsToken.runtimeCodeHash"));
         _validateContract(config.weth, vm.parseJsonBytes32(manifest, ".externalDependencies.weth.runtimeCodeHash"));
         RobinhoodWethVerifier.validateMainnet(vm, config.weth);
-    }
-
-    function _validateV4(V4Config memory config) private view {
-        if (
-            config.inputFeePips == 0 || config.outputFeePips == 0
-                || uint256(config.inputFeePips) + uint256(config.outputFeePips) > 20_000
-        ) revert InvalidHookFees(config.inputFeePips, config.outputFeePips);
-        _validateContract(config.poolManager, config.poolManagerCodeHash);
-        _validateContract(config.positionManager, config.positionManagerCodeHash);
-        _validateContract(config.permit2, config.permit2CodeHash);
-        IPhaseOnePositionManagerBindings positionManager = IPhaseOnePositionManagerBindings(config.positionManager);
-        if (positionManager.poolManager() != config.poolManager) {
-            revert InvalidV4Binding(config.positionManager, config.poolManager, positionManager.poolManager());
-        }
-        if (positionManager.permit2() != config.permit2) {
-            revert InvalidV4Binding(config.positionManager, config.permit2, positionManager.permit2());
-        }
-    }
-
-    function _validateContract(address target, bytes32 expectedHash) private view {
-        if (target.code.length == 0) revert InvalidV4Contract(target);
-        bytes32 actualHash = target.codehash;
-        if (expectedHash != bytes32(0) && actualHash != expectedHash) {
-            revert InvalidV4CodeHash(target, expectedHash, actualHash);
-        }
-    }
-
-    function _loadRobinhoodV4Config() private view returns (V4Config memory config) {
-        string memory manifest = vm.readFile(_robinhoodManifestPath(block.chainid));
-        uint256 expectedChainId = vm.parseJsonUint(manifest, ".chainId");
-        if (block.chainid != expectedChainId) revert InvalidChain(expectedChainId, block.chainid);
-        uint256 inputFee = vm.parseJsonUint(manifest, ".staticsLiquidityCalibration.inputFeePips");
-        uint256 outputFee = vm.parseJsonUint(manifest, ".staticsLiquidityCalibration.outputFeePips");
-        if (inputFee > type(uint16).max || outputFee > type(uint16).max) {
-            revert InvalidHookFees(inputFee, outputFee);
-        }
-        config = V4Config({
-            poolManager: vm.parseJsonAddress(manifest, ".contracts.poolManager.address"),
-            positionManager: vm.parseJsonAddress(manifest, ".contracts.positionManager.address"),
-            permit2: vm.parseJsonAddress(manifest, ".contracts.permit2.address"),
-            inputFeePips: uint16(inputFee),
-            outputFeePips: uint16(outputFee),
-            poolManagerCodeHash: vm.parseJsonBytes32(manifest, ".contracts.poolManager.runtimeCodeHash"),
-            positionManagerCodeHash: vm.parseJsonBytes32(manifest, ".contracts.positionManager.runtimeCodeHash"),
-            permit2CodeHash: vm.parseJsonBytes32(manifest, ".contracts.permit2.runtimeCodeHash")
-        });
     }
 
     function _logDeployment(StaticsPhaseOneDeployment memory deployment, StaticsTimelock timelock) private view {

@@ -40,7 +40,7 @@ library LibLoanRecovery {
 
         LibBasket.Basket storage configured = LibBasket.requireBasket(current.basketId);
         RecoveryPreview memory prepared = _preview(loanId, current, configured);
-        _settleRecovery(loanId, prepared);
+        _settleRecovery(loanId, current, prepared);
         LibLoanSettlement.closeSettledLoan(loanId, current, configured.assets);
         LibBasketCredit.applyWalletLock(
             current.basketId,
@@ -124,15 +124,16 @@ library LibLoanRecovery {
         result.protocolAmounts[index] = penalty - callerAmount;
     }
 
-    function _settleRecovery(uint256 loanId, RecoveryPreview memory prepared) private {
+    function _settleRecovery(uint256 loanId, LibLending.Loan memory current, RecoveryPreview memory prepared) private {
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
         for (uint256 i; i < prepared.quote.assets.length; ++i) {
             address asset = prepared.quote.assets[i];
             uint256 principal = ls.principals[loanId][asset];
             if (prepared.quote.impairmentMask & (1 << i) != 0) continue;
             if (principal != 0 || prepared.released[i] != 0) {
+                LibLending.WalletAsset storage wallet = ls.walletAssets[current.basketId][current.borrower][asset];
                 LibLoanSettlement.settlePrincipal(
-                    loanId, asset, 0, prepared.resultingEntitlement[i], prepared.released[i]
+                    loanId, current, wallet, asset, 0, prepared.resultingEntitlement[i], prepared.released[i]
                 );
             }
         }
@@ -152,7 +153,7 @@ library LibLoanRecovery {
             address asset = quote_.assets[i];
             if (callerAmount != 0) LibBasketCredit.pushExact(fees.sourceAccount, asset, caller, callerAmount);
             LibBasketCreditRevenue.accrue(
-                fees, loanId, asset, IStaticsLending.BasketCreditFeeKind.Recovery, protocolAmount
+                fees, loanId, asset, i, IStaticsLending.BasketCreditFeeKind.Recovery, protocolAmount
             );
             emit IStaticsLending.RecoveryPenaltyDistributed(
                 loanId, current.borrower, current.basketId, asset, callerAmount, callerAmount, protocolAmount

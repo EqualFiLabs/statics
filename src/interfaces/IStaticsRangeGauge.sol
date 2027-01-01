@@ -227,7 +227,6 @@ interface IStaticsRangeGauge {
     error NotPoolCreator(PoolId poolId, address caller, address creator);
     error GaugeRewardAssetNotAllowed(address asset);
     error GaugeRewardAssetRestricted(address asset);
-    error GaugeRewardAssetNotAssigned(PoolId poolId, address asset);
     error GaugeRewardSlotNotAssigned(PoolId poolId, uint8 slot);
     error ProtocolRewardSlotReserved(PoolId poolId);
     error InvalidAllocatorShareBps(uint256 allocatorShareBps);
@@ -240,7 +239,6 @@ interface IStaticsRangeGauge {
     error DuplicateRewardSlot(uint8 slot);
     error ManagedLegAlreadyExists(uint256 positionId, PoolId poolId);
     error ManagedLegNotFound(uint256 positionId, PoolId poolId);
-    error UnauthorizedPositionActor(uint256 positionId, address caller);
     error LiquidityManagerNotInstalled();
     error LiquidityManagerBindingMismatch(address manager, address expected, address actual);
     error NotPosmOwner(uint256 posmTokenId, address caller, address owner);

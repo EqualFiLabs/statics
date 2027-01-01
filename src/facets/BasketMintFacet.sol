@@ -31,7 +31,7 @@ contract BasketMintFacet is ReentrancyGuard {
         for (uint256 i; i < length; ++i) {
             mintMaximums[i] = maxAmountsIn[i] - assetAmounts[i];
         }
-        LibBasketMint.mintLaunchFromPayer(basketId, basketShares, payer, mintMaximums);
+        LibBasketMint.mintFromArray(basketId, basketShares, payer, address(this), mintMaximums, true);
     }
 
     function mint(uint256 basketId, uint256 shares, address receiver, bytes calldata packedMaxAmountsIn)

@@ -15,10 +15,6 @@ contract SolvencyIndexHarness {
         tree.update(bytes32(bookId), liabilityWad, collateralWad);
     }
 
-    function remove(uint256 bookId) external {
-        tree.remove(bytes32(bookId));
-    }
-
     function deficitAt(uint256 priceWad)
         external
         view
@@ -54,9 +50,9 @@ contract CoreSolvencyIndexInvariantsTest is Test {
         assertEq(collateral, 150e18);
         assertEq(count, 3);
 
-        index.remove(1);
+        index.update(1, 0, 0);
         index.update(2, 50e18, 100e18);
-        index.remove(3);
+        index.update(3, 0, 0);
         (deficit, liability, collateral, count) = index.deficitAt(1e18);
         assertEq(deficit, 0);
         assertEq(liability, 0);
@@ -100,7 +96,7 @@ contract CoreSolvencyIndexInvariantsTest is Test {
         uint256 expected = uint256(secondLiability) > collateralValue ? uint256(secondLiability) - collateralValue : 0;
         (uint256 actual,,,) = index.deficitAt(priceWad);
         assertEq(actual, expected);
-        if (secondLiability != 0) index.remove(1);
+        index.update(1, 0, uint256(secondCollateral));
         (actual,,,) = index.deficitAt(priceWad);
         assertEq(actual, 0);
         assertEq(index.activeBooks(), 0);
@@ -112,7 +108,7 @@ contract CoreSolvencyIndexInvariantsTest is Test {
             index.update(i, i * WAD, WAD);
         }
         for (uint256 i = 2; i <= 126; i += 2) {
-            index.remove(i);
+            index.update(i, 0, 0);
         }
         assertEq(index.activeBooks(), 64);
         assertLe(index.rootHeight(), 8);

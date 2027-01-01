@@ -41,6 +41,7 @@ import {MorphoFacet} from "../../src/facets/MorphoFacet.sol";
 import {MorphoRecoveryFacet} from "../../src/facets/MorphoRecoveryFacet.sol";
 import {OwnershipFacet} from "../../src/facets/OwnershipFacet.sol";
 import {LibFlashLoan} from "../../src/libraries/LibFlashLoan.sol";
+import {RobinhoodV4DeploymentConfig} from "../../script/RobinhoodV4DeploymentConfig.sol";
 import {DeployStatics} from "../../script/DeployStatics.s.sol";
 import {ConfigureStaticsLiquidity, StaticsLiquidityConfig} from "../../script/ConfigureStaticsLiquidity.s.sol";
 import {StaticsDollarStackDeployment} from "../../script/dollar/DeployStaticsDollar.s.sol";
@@ -127,7 +128,7 @@ contract DeployStaticsTest is Test {
             poolCreationFeeAmount: 0.02 ether,
             singleAssetFlashFeeBps: 5
         });
-        DeployStatics.V4Config memory v4 = _v4Config();
+        RobinhoodV4DeploymentConfig.V4Config memory v4 = _v4Config();
 
         (StaticsDollarStackDeployment memory deployment, StaticsTimelock timelock) =
             deployer.deployWithLiquidity(config, v4);
@@ -328,7 +329,7 @@ contract DeployStaticsTest is Test {
         }
     }
 
-    function _v4Config() private returns (DeployStatics.V4Config memory config) {
+    function _v4Config() private returns (RobinhoodV4DeploymentConfig.V4Config memory config) {
         IPoolManager poolManager =
             IPoolManager(deployCode("out/PoolManager.sol/PoolManager.json", abi.encode(address(this))));
         IAllowanceTransfer permit2Contract = IAllowanceTransfer(deployCode("out/Permit2.sol/Permit2.json"));
@@ -344,7 +345,7 @@ contract DeployStaticsTest is Test {
                 )
             )
         );
-        config = DeployStatics.V4Config({
+        config = RobinhoodV4DeploymentConfig.V4Config({
             poolManager: address(poolManager),
             positionManager: address(positionManager),
             permit2: address(permit2Contract),

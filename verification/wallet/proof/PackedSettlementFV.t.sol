@@ -60,7 +60,7 @@ contract PackedSettlementHost is BasketMintFacet, BasketRedemptionFacet, Lending
     }
 
     function mintArray(uint256 shares, uint256[] memory maximums) external returns (uint256[] memory) {
-        return LibBasketMint.mintFromPayer(0, shares, msg.sender, msg.sender, maximums);
+        return LibBasketMint.mintFromArray(0, shares, msg.sender, msg.sender, maximums, false);
     }
 
     // Restrict the synthetic shortcut to setting the mode. The real impairment

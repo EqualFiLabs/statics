@@ -32,7 +32,7 @@ contract BasketCreditPaymentFacet is ReentrancyGuard {
 
         quoteIn = _purchase(purchase, LibBasket.requireBasket(basketId).assets, request);
         LibBasketCreditMarket.requireUnchanged(poolId, market, impairedMask);
-        LibLoanSettlement.repay(loanId, msg.sender, payments, true);
+        LibLoanSettlement.repayRetained(loanId, msg.sender, payments);
         emit IStaticsBasketCreditConversion.LoanRepaidWithQuote(loanId, poolId, msg.sender, market.quote, quoteIn);
     }
 
@@ -51,7 +51,7 @@ contract BasketCreditPaymentFacet is ReentrancyGuard {
 
         quoteIn = _purchase(purchase, configured.assets, request);
         LibBasketCreditMarket.requireUnchanged(poolId, market, impairedMask);
-        LibLoanSettlement.extend(loanId, msg.sender, fees, true);
+        LibLoanSettlement.extendRetained(loanId, msg.sender, fees);
         emit IStaticsBasketCreditConversion.LoanExtendedWithQuote(loanId, poolId, msg.sender, market.quote, quoteIn);
     }
 

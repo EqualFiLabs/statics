@@ -3,6 +3,7 @@ pragma solidity 0.8.33;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {IStaticsNonSwapRevenue} from "../../src/interfaces/IStaticsNonSwapRevenue.sol";
 import {IStaticsRewardPolicy} from "../../src/interfaces/IStaticsRewardPolicy.sol";
@@ -310,6 +311,31 @@ contract BasketCreditRevenueTest is StaticsTestBase {
         uint256 holderB = fees[1] * 35 / 100;
         _assertRevenue(basketId, assets[0], beforeA, holderA, staticsA, fees[0] - holderA - staticsA);
         _assertRevenue(basketId, assets[1], beforeB, holderB, 0, fees[1] - holderB);
+    }
+
+    function testRecoveryAllocatesFeesForHealthyConstituentAfterEarlierImpairment() public {
+        (uint256 basketId,) = _createDefaultBasket(0, 0);
+        _mintBorrowerShares(basketId);
+        address[] memory assets = _rewardAssets();
+        _stake(assets);
+        vm.warp(block.timestamp + 25 hours);
+        (uint256 loanId,) = _openCredit(basketId, 5 ether, alice, alice);
+
+        IStaticsBasketImpairment(address(diamond)).markBasketAssetImpaired(basketId, assets[0]);
+        IStaticsLending.RecoveryQuote memory recovery = lending.quoteRecovery(loanId);
+        assertEq(recovery.impairmentMask, 1);
+        vm.warp(recovery.recoverableAt + 1);
+        Revenue memory beforeA = _revenue(basketId, assets[0]);
+        Revenue memory beforeB = _revenue(basketId, assets[1]);
+        uint256 callerBeforeA = assetA.balanceOf(bob);
+        uint256 callerBeforeB = assetB.balanceOf(bob);
+        vm.prank(bob);
+        lending.recover(loanId);
+
+        assertEq(assetA.balanceOf(bob), callerBeforeA);
+        assertEq(assetB.balanceOf(bob) - callerBeforeB, 0.2375 ether);
+        _assertRevenue(basketId, assets[0], beforeA, 0, 0, 0);
+        _assertRevenue(basketId, assets[1], beforeB, 0.4275 ether, 0.4275 ether, 0.095 ether);
     }
 
     function _assertConfiguredAllocation(uint256 expectedHolderBps, uint256 expectedStaticsBps) private view {

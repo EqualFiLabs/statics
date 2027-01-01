@@ -274,6 +274,20 @@ jobs:
         uses: ./.github/actions/setup-foundry
       - name: Build
         run: forge build
+      - name: Initialize pinned SDK
+        run: git submodule update --init --depth=1 sdk
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sdk/package-lock.json
+      - name: Check SDK ABI against compiled protocol
+        working-directory: sdk
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          npm run test:abi-parity -- ../out
       - name: Normalize V4 deployment artifacts
         shell: bash
         run: |

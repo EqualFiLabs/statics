@@ -41,34 +41,19 @@ library LibBasketMint {
         return _settleMint(configured, basketId, shares, payer, receiver, maximums);
     }
 
-    function mintFromPayer(
+    /// @dev Launch minting retains the shares in the Diamond for pool seeding.
+    function mintFromArray(
         uint256 basketId,
         uint256 shares,
         address payer,
         address receiver,
-        uint256[] memory maxAmountsIn
-    ) internal returns (uint256[] memory amountsIn) {
-        return _mintFromPayer(basketId, shares, payer, receiver, maxAmountsIn, false);
-    }
-
-    function mintLaunchFromPayer(uint256 basketId, uint256 shares, address payer, uint256[] memory maximums)
-        internal
-        returns (uint256[] memory)
-    {
-        return _mintFromPayer(basketId, shares, payer, address(this), maximums, true);
-    }
-
-    function _mintFromPayer(
-        uint256 basketId,
-        uint256 shares,
-        address payer,
-        address receiver,
-        uint256[] memory maxAmountsIn,
+        uint256[] memory maximums,
         bool launch
-    ) private returns (uint256[] memory amountsIn) {
+    ) internal returns (uint256[] memory) {
+        if (launch) receiver = address(this);
         LibBasket.Basket storage configured = _validateMint(basketId, shares, receiver, launch);
-        if (maxAmountsIn.length != configured.assets.length) revert InvalidAmountsLength();
-        return _settleMint(configured, basketId, shares, payer, receiver, maxAmountsIn);
+        if (maximums.length != configured.assets.length) revert InvalidAmountsLength();
+        return _settleMint(configured, basketId, shares, payer, receiver, maximums);
     }
 
     function _settleMint(

@@ -25,7 +25,7 @@ contract LendingRecoveryFacet is ReentrancyGuard {
     }
 
     function syncCreditLock(uint256 basketId, address borrower) external nonReentrant returns (uint256 locked) {
-        return LibLoanSettlement.refreshWalletLock(basketId, borrower, LibBasket.requireBasket(basketId).token);
+        return LibLoanSettlement.refreshWalletLock(basketId, borrower, LibBasket.requireBasket(basketId));
     }
 
     function quoteBorrow(address borrower, IStaticsLending.Draw calldata draw)
