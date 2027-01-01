@@ -91,7 +91,7 @@ library LibBasketCreditQuote {
         LibBasket.Basket storage configured,
         DrawTerms memory terms
     ) private view returns (DrawPreview memory preview) {
-        IStaticsLending.SelectiveBorrowQuote memory result;
+        IStaticsLending.SelectiveBorrowQuote memory result = preview.quote;
         result.assets = configured.assets;
         result.gross = terms.gross;
         result.maturity = terms.maturity;
@@ -104,8 +104,7 @@ library LibBasketCreditQuote {
         result.principals = new uint256[](count);
         result.releasedBackingUsed = new uint256[](count);
         preview.feeRemainders = new uint16[](count);
-        DrawBounds memory bounds;
-        bounds.representableLots = type(uint256).max;
+        DrawBounds memory bounds = DrawBounds(0, 0, 0, type(uint256).max, address(0));
         for (uint256 i; i < count; ++i) {
             if (terms.impairedMask & (1 << i) != 0) continue;
             DrawLeg memory leg = _projectLeg(borrower, draw, configured, result.assets[i], terms.gross[i]);
@@ -121,7 +120,6 @@ library LibBasketCreditQuote {
         result.resultingLockedShares = bounds.lockLots * result.creditIncrement;
         result.recoveryBurnShares = bounds.recoveryLots * result.creditIncrement;
         result.maxRecoveryBurnShares = bounds.standaloneRecoveryLots * result.creditIncrement;
-        preview.quote = result;
     }
 
     function _projectLeg(
@@ -196,7 +194,7 @@ library LibBasketCreditQuote {
             ? new uint256[](count)
             : LibPackedAmounts.decode(draw.maxReleasedBackingUsed, count);
 
-        bool selected;
+        bool selected = false;
         for (uint256 i; i < count; ++i) {
             if ((terms.gross[i] | terms.caps[i]) != 0 && terms.impairedMask & (1 << i) != 0) {
                 revert ImpairedCreditAsset(configured.assets[i]);
