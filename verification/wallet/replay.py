@@ -1464,6 +1464,21 @@ def require_passed_evidence(results, reference, identity):
         require(actual.count(name) == 1, (identity, "Missing executable evidence", reference))
 
 
+def foundry_witness_evidence(evm_results, group, expected, label):
+    observed = evm_results.get("foundryInventories", {}).get(group, {})
+    check_inventory(list(observed), expected, label)
+    references = []
+    for suite, names in expected.items():
+        check_inventory(observed[suite], names, suite)
+        references.extend(f"foundry|{group}|{suite}|{name}" for name in sorted(names))
+    return references
+
+
+def require_artifact_digests(bindings, identity):
+    for key, value in bindings.items():
+        require(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value), (identity, key))
+
+
 def check_quote_credit_refinement(results):
     identity = "quoteCredit"
     evidence = []
@@ -1505,11 +1520,7 @@ def check_quote_credit_refinement(results):
         },
     }
     for group, expected in expected_inventories.items():
-        observed = evm_results.get("foundryInventories", {}).get(group, {})
-        check_inventory(list(observed), expected, "Quote credit executable suites")
-        for suite, names in expected.items():
-            check_inventory(observed[suite], names, suite)
-            evidence.extend(f"foundry|{group}|{suite}|{name}" for name in sorted(names))
+        evidence.extend(foundry_witness_evidence(evm_results, group, expected, "Quote credit executable suites"))
     witnesses = [name for names in QUOTE_CREDIT_TRANSITIONS.values() for name in names]
     check_inventory(witnesses, next(iter(expected_inventories["quoteCreditWitnesses"].values())),
                     "Quote credit paired witnesses")
@@ -1527,8 +1538,7 @@ def check_quote_credit_refinement(results):
         f"{name}.{kind}" for name in ("QuoteCreditFV", "QuoteCreditHostFV")
         for kind in ("bytecode", "deployedBytecode")
     }
-    for key, value in {**artifacts, **{key: bounded.get(key) for key in bounded_artifacts}}.items():
-        require(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value), (identity, key))
+    require_artifact_digests({**artifacts, **{key: bounded.get(key) for key in bounded_artifacts}}, identity)
     for reference in evidence:
         require_passed_evidence(results, reference, identity)
     return dict(
@@ -1570,12 +1580,8 @@ def check_credit_revenue_refinement(results):
             test_FullWidthAmount
         """) | {fuzz},
     }
-    inventories = evm_results.get("foundryInventories", {})
-    observed = inventories.get("creditRevenueWitnesses", {})
-    check_inventory(list(observed), witnesses, "Credit revenue witness suites")
-    for suite, names in witnesses.items():
-        check_inventory(observed[suite], names, suite)
-        evidence.extend(f"foundry|creditRevenueWitnesses|{suite}|{name}" for name in sorted(names))
+    evidence.extend(foundry_witness_evidence(
+        evm_results, "creditRevenueWitnesses", witnesses, "Credit revenue witness suites"))
     for group, suite, names in (
         ("creditFlows", "CreditBackingFlowFV", cases("""
             test_RepayThenRecoverWithHealthyRedemption test_RecoverThenRepayWithImpairedRedemption
@@ -1601,8 +1607,7 @@ def check_credit_revenue_refinement(results):
         "LendingFacet.deployedBytecode": flows.get("LendingFacet.deployedBytecode"),
         "BasketCreditConversionFacet.deployedBytecode": flows.get("BasketCreditConversionFacet.deployedBytecode"),
     }
-    for key, value in bindings.items():
-        require(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value), (identity, key))
+    require_artifact_digests(bindings, identity)
     return dict(evidence=evidence, status="passed within documented bounds", artifacts=bindings,
                 fullWidthFuzzRuns=fuzz_runs[fuzz])
 
@@ -1799,6 +1804,36 @@ def check_funding_arithmetic_evidence(results):
     return record["dependencies"]
 
 
+def check_capacity_evidence(evm_results):
+    expected_capacity = {
+        "check_IndexCapacityFrontier(uint16)": "IndexCapacityMatrixFV",
+        "check_IndexCapacityCommit(uint16)": "IndexCapacityMatrixFV",
+        "check_IndexedAmountCapacityFrontier(uint16)": "IndexedAmountCapacityMatrixFV",
+        "check_IndexedAmountCapacityCommit(uint16)": "IndexedAmountCapacityMatrixFV",
+    }
+    require(CAPACITY_CHECKS == expected_capacity, "Required exhaustive capacity obligations")
+    expected_suites = {f".tooling/proof/CapacityMatrixFV.t.sol:{name}" for name in set(expected_capacity.values())}
+    check_inventory(list(CAPACITY_MATRIX), expected_suites, "Required capacity matrix suites")
+    for suite in expected_suites:
+        contract = suite.rsplit(":", 1)[1]
+        require(MATRICES[contract] == ("test_headroom", 256, 4), "Complete headroom domain")
+        check_inventory(list(CAPACITY_MATRIX[suite]), {f"test_headroom{i}()" for i in range(64)},
+                        suite + " exhaustive sections")
+    capacity = evm_results.get("capacityEvidence")
+    require(isinstance(capacity, dict), "Missing capacity dispositions")
+    for row in capacity.values():
+        require(isinstance(row, dict) and all(type(row.get(key)) is int
+                for key in ("headroomMin", "headroomMax", "histories")), "Malformed capacity domain")
+    # Pin the accepted domain independently of the producer and configurable inventory.
+    expected_capacity_evidence = {
+        check: dict(kind="finite exhaustive production execution", originalQuery="uncredited",
+                    headroomMin=0, headroomMax=65535, histories=65536,
+                    suite=f".tooling/proof/CapacityMatrixFV.t.sol:{contract}")
+        for check, contract in expected_capacity.items()
+    }
+    require(capacity == expected_capacity_evidence, "Incomplete capacity dispositions")
+
+
 def check_production_refinements(results):
     require(set(results) >= {"model", "certora", "evm", "diagnostics"}, "Incomplete full replay")
     check_accounting_path_policy()
@@ -1823,33 +1858,7 @@ def check_production_refinements(results):
     for contract, identities in expected_symbolic.items():
         check_inventory(list(PRODUCTION_SYMBOLIC[contract]), identities,
                         contract + " required symbolic identities")
-    expected_capacity = {
-        "check_IndexCapacityFrontier(uint16)": "IndexCapacityMatrixFV",
-        "check_IndexCapacityCommit(uint16)": "IndexCapacityMatrixFV",
-        "check_IndexedAmountCapacityFrontier(uint16)": "IndexedAmountCapacityMatrixFV",
-        "check_IndexedAmountCapacityCommit(uint16)": "IndexedAmountCapacityMatrixFV",
-    }
-    require(CAPACITY_CHECKS == expected_capacity, "Required exhaustive capacity obligations")
-    expected_suites = {f".tooling/proof/CapacityMatrixFV.t.sol:{name}" for name in set(expected_capacity.values())}
-    check_inventory(list(CAPACITY_MATRIX), expected_suites, "Required capacity matrix suites")
-    for suite in expected_suites:
-        contract = suite.rsplit(":", 1)[1]
-        require(MATRICES[contract] == ("test_headroom", 256, 4), "Complete headroom domain")
-        check_inventory(list(CAPACITY_MATRIX[suite]), {f"test_headroom{i}()" for i in range(64)},
-                        suite + " exhaustive sections")
-    capacity = results["evm"].get("capacityEvidence")
-    require(isinstance(capacity, dict), "Missing capacity dispositions")
-    for row in capacity.values():
-        require(isinstance(row, dict) and all(type(row.get(key)) is int
-                for key in ("headroomMin", "headroomMax", "histories")), "Malformed capacity domain")
-    # Pin the accepted domain independently of the producer and configurable inventory.
-    expected_capacity_evidence = {
-        check: dict(kind="finite exhaustive production execution", originalQuery="uncredited",
-                    headroomMin=0, headroomMax=65535, histories=65536,
-                    suite=f".tooling/proof/CapacityMatrixFV.t.sol:{contract}")
-        for check, contract in expected_capacity.items()
-    }
-    require(capacity == expected_capacity_evidence, "Incomplete capacity dispositions")
+    check_capacity_evidence(results["evm"])
     funding_references = check_funding_arithmetic_evidence(results)
     references = refinement_references()
     check_inventory(list(references), properties, "Production properties")

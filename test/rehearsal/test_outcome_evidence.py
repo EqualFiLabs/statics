@@ -2,20 +2,27 @@
 
 from copy import deepcopy
 from pathlib import Path
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from eth_abi import encode
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/phase-one-rehearsal/helpers"))
+HELPERS = Path(__file__).resolve().parents[2] / "scripts/phase-one-rehearsal/helpers"
+sys.path.insert(0, str(HELPERS))
 import outcome_evidence as evidence
 import outcome_properties as properties
-from phase_two_runtime import SWAP_LEG
+import outcome_retries as retries
+import outcome_validation as validation
+from credit_evidence import REAL_POOL_MANAGER
+from native_lifecycle import CLAIM_TRANSFER, HOOK_POL_SETTLED, POL_SETTLED
+from phase_two_runtime import SWAP_LEG, ZERO
 
 
 def payload(signature, *args):
-    return evidence.selector(signature) + encode(evidence._signature_types(signature), args).hex()
+    return evidence.selector(signature) + encode(validation.signature_types(signature), args).hex()
 
 
 def event(emitter, signature, indexed, values):
@@ -28,6 +35,20 @@ def event(emitter, signature, indexed, values):
 
 class OutcomeEvidenceTest(unittest.TestCase):
     diamond, actor, asset = ("0x" + f"{n:040x}" for n in (1, 2, 3))
+
+    def test_outcome_modules_import_from_a_fresh_process(self):
+        script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import outcome_validation
+import outcome_retries
+import outcome_evidence
+outcome_evidence.main_cases()
+"""
+        with TemporaryDirectory() as directory:
+            result = subprocess.run([sys.executable, "-B", "-c", script, str(HELPERS)], cwd=directory,
+                                    capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_named_outcome_requires_the_declared_case_and_mined_evidence(self):
         signature, error = "action(uint256)", "Denied(uint256)"
@@ -76,6 +97,12 @@ class OutcomeEvidenceTest(unittest.TestCase):
                 (("main", "reject", "row"), "exactError", False, "rollback requirements"),
                 (("main", "reject", "row"), "expectedError", payload(error, 8), "wrong EVM revert data"),
                 (("main", "reject", "state", "after"), "caseState", {}, "rollback state"),
+                (("transactions",), "main:trace.json:0", None, "named outcome witness missing"),
+                (("transactions", "main:trace.json:0"), "receipt", None, "missing or malformed outcome receipt"),
+                (("transactions", "main:trace.json:0"), "receipt", [], "missing or malformed outcome receipt"),
+                (("transactions", "main:trace.json:0", "receipt"), "logs", {}, "missing or malformed outcome receipt"),
+                (("transactions", "main:trace.json:0", "receipt"), "status", "ok", "missing or malformed outcome receipt"),
+                (("transactions", "main:trace.json:0", "receipt"), "transactionHash", "other", "transaction binding drift"),
                 (("transactions", "main:trace.json:0", "trace"), "output", "0xdeadbeef", "wrong typed outcome"),
             ):
                 bundle = deepcopy(expected)
@@ -145,10 +172,10 @@ class OutcomeEvidenceTest(unittest.TestCase):
     def test_recovery_requires_same_sender_calldata_and_later_block(self):
         failed = dict(blockNumber="0x10", to=self.diamond, sender=self.actor, calldata="0x00000001")
         after = failed | {"blockNumber": "0x11"}
-        evidence._same_call({"failed": failed, "after": after}, "failed", "after")
+        validation.same_call({"failed": failed, "after": after}, "failed", "after")
         for change in (dict(calldata="0x00000002"), dict(sender=self.asset), dict(blockNumber="0x0f")):
             with self.assertRaisesRegex(ValueError, "outcome retry|outcome recovery order"):
-                evidence._same_call({"failed": failed, "after": after | change}, "failed", "after")
+                validation.same_call({"failed": failed, "after": after | change}, "failed", "after")
 
     def test_matched_retry_binds_native_value_and_nested_outer_actor(self):
         failed = dict(blockNumber="0x10", to=self.diamond, sender=self.actor, calldata="0x00000001", callPath=[0])
@@ -157,7 +184,7 @@ class OutcomeEvidenceTest(unittest.TestCase):
         original_call = {"value": "0x2"}
         sample = dict(transaction=transaction, trace=dict(calls=[original_call]))
         samples = {name: deepcopy(sample) for name in rows}
-        evidence._matched_retry(evidence.RetryEvidence(rows, {}, samples), "failed", "retry")
+        retries._matched_retry(retries.RetryEvidence(rows, {}, samples), "failed", "retry")
         for area, field, value in (("transaction", "from", self.diamond),
                                    ("transaction", "value", "0x3"),
                                    ("transaction", "input", "0x12345679"),
@@ -166,13 +193,13 @@ class OutcomeEvidenceTest(unittest.TestCase):
             target = altered["retry"]["trace"]["calls"][0] if area == "frame" else altered["retry"][area]
             target[field] = value
             with self.subTest(area=area, field=field), self.assertRaisesRegex(ValueError, "changed value or outer"):
-                evidence._matched_retry(evidence.RetryEvidence(rows, {}, altered), "failed", "retry")
+                retries._matched_retry(retries.RetryEvidence(rows, {}, altered), "failed", "retry")
 
     def test_native_pol_qualifies_opening_and_incremental_accrual_for_both_currencies(self):
         labels, *_ = evidence.main_cases()
-        zero, hook = evidence.ZERO, "0x" + "11" * 20
+        zero, hook = ZERO, "0x" + "11" * 20
         pool_key = (zero, self.asset, 3000, 120, hook)
-        pool = evidence.keccak(encode(evidence._signature_types("pool" + evidence.KEY), pool_key))
+        pool = evidence.keccak(encode(validation.signature_types("pool" + evidence.KEY), pool_key))
         pool_word = "0x" + pool.hex()
         rows, samples = {}, {}
 
@@ -189,29 +216,29 @@ class OutcomeEvidenceTest(unittest.TestCase):
 
         def settle(names, caps, amounts):
             for name, asset, cap, amount in zip(names, (zero, self.asset), caps, amounts):
-                logs = [event(self.diamond, evidence.POL_SETTLED, [pool_word, asset], [amount])]
+                logs = [event(self.diamond, POL_SETTLED, [pool_word, asset], [amount])]
                 if amount:
                     logs += [
-                        event(hook, evidence.HOOK_POL_SETTLED, [pool_word, asset, self.diamond], [amount]),
-                        event(evidence.REAL_POOL_MANAGER, evidence.CLAIM_TRANSFER, [hook, zero, asset],
+                        event(hook, HOOK_POL_SETTLED, [pool_word, asset, self.diamond], [amount]),
+                        event(REAL_POOL_MANAGER, CLAIM_TRANSFER, [hook, zero, asset],
                               [int(hook, 16), amount]),
                     ]
                     if asset != zero:
                         logs.append(event(asset, "Transfer(address,address,uint256)",
-                                          [evidence.REAL_POOL_MANAGER, self.diamond], [amount]))
+                                          [REAL_POOL_MANAGER, self.diamond], [amount]))
                 add(name, self.diamond, (pool, asset, cap), logs)
 
-        partial, full, replay = evidence.NATIVE_POL_STAGES
-        swaps(evidence.NATIVE_OPENING_SWAPS, 20, 30)
+        partial, full, replay = retries.NATIVE_POL_STAGES
+        swaps(retries.NATIVE_OPENING_SWAPS, 20, 30)
         settle(partial, (20, 30), (20, 30))
-        swaps(evidence.NATIVE_BETWEEN_SWAPS, 10, 13)
+        swaps(retries.NATIVE_BETWEEN_SWAPS, 10, 13)
         settle(full, (0, 0), (30, 43))
         settle(replay, (0, 0), (0, 0))
-        book = evidence.RetryEvidence(rows, labels, samples)
-        evidence._check_native_pol_sequence(book, self.asset, hook, self.diamond)
-        samples[evidence.NATIVE_BETWEEN_SWAPS[1]]["receipt"]["logs"].clear()
+        book = retries.RetryEvidence(rows, labels, samples)
+        retries._check_native_pol_sequence(book, self.asset, hook, self.diamond)
+        samples[retries.NATIVE_BETWEEN_SWAPS[1]]["receipt"]["logs"].clear()
         with self.assertRaisesRegex(ValueError, "opening or added accrual"):
-            evidence._check_native_pol_sequence(book, self.asset, hook, self.diamond)
+            retries._check_native_pol_sequence(book, self.asset, hook, self.diamond)
 
     def test_new_rejections_bind_required_selector_and_rollback_policies(self):
         labels, _, exact, _ = evidence.main_cases()
@@ -225,23 +252,23 @@ class OutcomeEvidenceTest(unittest.TestCase):
                 self.assertIn(rejected, exact)
                 self.assertIn(labels[rejected][0], evidence.RETRY_REVERTED_SIGNATURES)
                 self.assertEqual(labels[retried], (labels[rejected][0], None))
-                fields = evidence.RETRY_ROLLBACK_FIELDS[rejected].split()
+                fields = retries.RETRY_ROLLBACK_FIELDS[rejected].split()
                 scoped = dict.fromkeys(fields, [1])
                 state = {"before": {"caseState": scoped}}
-                evidence._check_retry_scope(rejected, state)
+                retries.check_retry_scope(rejected, state)
                 del scoped[field]
                 with self.assertRaisesRegex(ValueError, "lacks its scoped observations"):
-                    evidence._check_retry_scope(rejected, state)
+                    retries.check_retry_scope(rejected, state)
 
     def test_lifecycle_retry_requires_all_scoped_rollback_observations(self):
         case = "accounting-pol-replacement-max"
-        fields = evidence.RETRY_ROLLBACK_FIELDS[case].split()
+        fields = retries.RETRY_ROLLBACK_FIELDS[case].split()
         scoped = dict.fromkeys(fields, [1])
         state = {"before": {"caseState": scoped}}
-        evidence._check_retry_scope(case, state)
+        retries.check_retry_scope(case, state)
         del scoped["posmOwner"]
         with self.assertRaisesRegex(ValueError, "lacks its scoped observations"):
-            evidence._check_retry_scope(case, state)
+            retries.check_retry_scope(case, state)
 
     def test_late_global_claim_validates_first_transfer_and_both_corrected_payments(self):
         bad, good = "failed", "corrected"
@@ -262,15 +289,15 @@ class OutcomeEvidenceTest(unittest.TestCase):
                               [hex(8), self.actor, asset], [amount, amount]))
             logs.append(event(asset, "Transfer(address,address,uint256)", [self.diamond, self.actor], [amount]))
         samples = {bad: dict(trace=trace), good: dict(receipt=dict(logs=logs))}
-        book = evidence.RetryEvidence(rows, declarations, samples)
-        evidence._check_individual_claim(book, bad, good, lp=False)
+        book = retries.RetryEvidence(rows, declarations, samples)
+        retries._check_individual_claim(book, bad, good, lp=False)
         first = trace["calls"].pop(0)
         with self.assertRaisesRegex(ValueError, "attempt both payouts"):
-            evidence._check_individual_claim(book, bad, good, lp=False)
+            retries._check_individual_claim(book, bad, good, lp=False)
         trace["calls"].insert(0, first)
         logs.pop()
         with self.assertRaisesRegex(ValueError, "exact amount"):
-            evidence._check_individual_claim(book, bad, good, lp=False)
+            retries._check_individual_claim(book, bad, good, lp=False)
 
     def test_formal_map_requires_existing_source_identifier_and_declared_cases(self):
         main, _, _, _ = evidence.main_cases()
