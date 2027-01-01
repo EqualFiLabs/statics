@@ -43,6 +43,32 @@ choices and boundary cases. The composed histories use exact-transfer
 tokens and known initial state. Release validation records these bounds
 alongside case-level results and metadata-bearing artifacts.
 
+### Measure selective credit gas and storage writes
+
+Run the production Diamond benchmark with the release compiler profile.
+
+```bash
+forge test --match-path test/liquidity/SelectiveCreditGas.t.sol -vv
+```
+
+The benchmark runs each 4-, 8-, 12- and 16-constituent basket with 0, 4
+and 16 other open IDs for the same borrower. It records all-asset and
+single-asset origination and recovery, an increase, partial and full
+repayment, extension, offset, a claim, stale lock synchronization and an
+ordinary transfer. Fees settle through actual eligible holder and STATICS
+reward books. Each `credit-gas` row includes the execution gas delta and
+Foundry's reported writes for the Diamond, BasketToken, reward ledger and
+constituents. Setup, independent checks, and logging occur outside the
+measured call interval.
+
+Gas deltas reflect sequential in-test accesses and include call and
+return-data copying. These figures exclude transaction intrinsic gas and
+serve as comparable call-level observations in the scripted history. Run
+the same fixture and matrix against the release baseline when comparing
+the common origination, extension, repayment, recovery and transfer calls.
+Preserve operation labels, constituent units, reward eligibility, and
+existing-loan counts when comparing results.
+
 ## Verify basket credit fee distribution
 
 The full replay requires the credit revenue model, bounded production split,
