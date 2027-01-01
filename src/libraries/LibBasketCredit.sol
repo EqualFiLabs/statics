@@ -3,9 +3,16 @@ pragma solidity 0.8.33;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {LibBasket} from "./LibBasket.sol";
+import {LibCustody} from "./LibCustody.sol";
 
 library LibBasketCredit {
     error CreditDisabled();
+    error InsufficientVaultBalance(address asset, uint256 required, uint256 available);
+
+    struct WalletCustody {
+        uint256 receivable;
+        uint256 reserve;
+    }
 
     /// @dev Smallest share quantity with an integral backing change in every original asset.
     ///      The bundle contains at least one positive amount per basket definition.
@@ -69,6 +76,48 @@ library LibBasketCredit {
         if (combined > (priorRemainder == 0 ? 0 : LibBasket.BPS)) ++fee;
         // forge-lint: disable-next-line(unsafe-typecast)
         nextRemainder = uint16(combined % LibBasket.BPS);
+    }
+
+    function walletCustody(uint256 principal, uint256 entitlement) internal pure returns (WalletCustody memory book) {
+        book.receivable = positiveDifference(principal, entitlement);
+        book.reserve = positiveDifference(entitlement, principal);
+    }
+
+    /// @dev Reconcile one wallet before combining its cash with other wallets' reserves.
+    ///      Incoming payments are reserved to the basket before reconciliation. Proceeds and penalties
+    ///      are consumed from the basket reservation afterward. A claim is paid directly from recovery custody.
+    function reconcileCustody(
+        uint256 basketId,
+        address asset,
+        WalletCustody memory beforeBook,
+        WalletCustody memory afterBook,
+        uint256 backingBurned
+    ) internal {
+        LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
+        uint256 vault = bs.vaultBalances[basketId][asset];
+        if (afterBook.receivable >= beforeBook.receivable) {
+            vault = _subtractVault(asset, vault, afterBook.receivable - beforeBook.receivable);
+            vault = _subtractVault(asset, vault, backingBurned);
+        } else {
+            uint256 receivablePaid = beforeBook.receivable - afterBook.receivable;
+            vault = receivablePaid >= backingBurned
+                ? vault + (receivablePaid - backingBurned)
+                : _subtractVault(asset, vault, backingBurned - receivablePaid);
+        }
+        bs.vaultBalances[basketId][asset] = vault;
+
+        bytes32 basketAccount = LibCustody.basketAccount(basketId);
+        bytes32 recoveryAccount = LibCustody.basketRecoveryAccount(basketId);
+        if (afterBook.reserve > beforeBook.reserve) {
+            LibCustody.moveReservation(basketAccount, recoveryAccount, asset, afterBook.reserve - beforeBook.reserve);
+        } else if (afterBook.reserve < beforeBook.reserve) {
+            LibCustody.moveReservation(recoveryAccount, basketAccount, asset, beforeBook.reserve - afterBook.reserve);
+        }
+    }
+
+    function _subtractVault(address asset, uint256 vault, uint256 removed) private pure returns (uint256) {
+        if (removed > vault) revert InsufficientVaultBalance(asset, removed, vault);
+        return vault - removed;
     }
 
     function positiveDifference(uint256 first, uint256 second) internal pure returns (uint256) {
