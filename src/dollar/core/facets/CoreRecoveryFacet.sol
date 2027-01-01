@@ -287,7 +287,7 @@ contract CoreRecoveryFacet is ReentrancyGuard {
         ExpiredRecoveryContext memory ctx = _prepareExpiredRecovery(cs, holder, seriesId, shares, keeperOut, preview);
         _burnExpiredRisk(cs, ctx);
         _openSuccessorSeries(cs, ctx, preview);
-        _closeExpiredCollateral(cs, ctx, preview);
+        _closeExpiredCollateral(cs, ctx);
         _settleExpiredRecovery(cs, ctx, preview);
         return (shares, ctx.keeperCollateralOut, preview.holderPairs);
     }
@@ -352,11 +352,7 @@ contract CoreRecoveryFacet is ReentrancyGuard {
     }
 
     /// @dev Old-series collateral exit accounting plus the health projections.
-    function _closeExpiredCollateral(
-        LibCoreStorage.CS storage cs,
-        ExpiredRecoveryContext memory ctx,
-        IStaticsDollarCoreTypes.ExpiredRiskRecoveryPreview memory preview
-    ) private {
+    function _closeExpiredCollateral(LibCoreStorage.CS storage cs, ExpiredRecoveryContext memory ctx) private {
         IStaticsDollarCoreTypes.RiskSeries storage oldSeries = cs.riskSeries[ctx.seriesId];
         IStaticsDollarCoreTypes.StableCollateralProfile storage profile = cs.collateralProfiles[oldSeries.profileId];
         profile.accountedCollateral -= ctx.transferredCollateral;

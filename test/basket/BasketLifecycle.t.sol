@@ -203,6 +203,37 @@ contract BasketLifecycleTest is StaticsTestBase {
         assertEq(globalRewards.treasuryAccrued(address(assetA)) - launchTreasuryA, 1.7 ether);
     }
 
+    function testFeeTiersSelectGreatestQualifyingThresholdAndLastTie() public {
+        IStaticsBasket.CreateBasketParams memory params = _defaultParams(0, 0);
+        params.mintFeeTiers = new IStaticsBasket.FeeTier[](6);
+        params.mintFeeTiers[0] = IStaticsBasket.FeeTier({minActionShares: 100 ether, feeShares: 0.4 ether});
+        params.mintFeeTiers[1] = IStaticsBasket.FeeTier({minActionShares: 0, feeShares: 0.1 ether});
+        params.mintFeeTiers[2] = IStaticsBasket.FeeTier({minActionShares: 50 ether, feeShares: 0.3 ether});
+        params.mintFeeTiers[3] = IStaticsBasket.FeeTier({minActionShares: 100 ether, feeShares: 0.5 ether});
+        params.mintFeeTiers[4] = IStaticsBasket.FeeTier({minActionShares: 0, feeShares: 0.2 ether});
+        params.mintFeeTiers[5] = IStaticsBasket.FeeTier({minActionShares: 200 ether, feeShares: 0});
+        (uint256 basketId,) = _launch(params, alice, 1 ether);
+
+        assertEq(baskets.feeSharesFor(basketId, true, 49 ether), 0.2 ether);
+        assertEq(baskets.feeSharesFor(basketId, true, 50 ether), 0.3 ether);
+        assertEq(baskets.feeSharesFor(basketId, true, 99 ether), 0.3 ether);
+        assertEq(baskets.feeSharesFor(basketId, true, 100 ether), 0.5 ether);
+        assertEq(baskets.feeSharesFor(basketId, true, 199 ether), 0.5 ether);
+        assertEq(baskets.feeSharesFor(basketId, true, 200 ether), 0);
+    }
+
+    function testFeeSharesAreZeroForEmptyTiersOrNoQualifyingThreshold() public {
+        IStaticsBasket.CreateBasketParams memory params = _defaultParams(0, 0);
+        params.mintFeeTiers = new IStaticsBasket.FeeTier[](0);
+        params.redemptionFeeTiers = new IStaticsBasket.FeeTier[](1);
+        params.redemptionFeeTiers[0] = IStaticsBasket.FeeTier({minActionShares: 10 ether, feeShares: 0.1 ether});
+        (uint256 basketId,) = _launch(params, alice, 1 ether);
+
+        assertEq(baskets.feeSharesFor(basketId, true, 10 ether), 0);
+        assertEq(baskets.feeSharesFor(basketId, false, 10 ether - 1), 0);
+        assertEq(baskets.feeSharesFor(basketId, false, 10 ether), 0.1 ether);
+    }
+
     function testGuardianPauseLeavesRedemptionAvailable() public {
         (uint256 basketId,) = _createDefaultBasket(0, 0);
         _fundAndApprove(alice, 10 ether, 20 ether);

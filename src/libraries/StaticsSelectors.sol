@@ -667,11 +667,8 @@ library StaticsSelectors {
         selectors[2] = IStaticsProtocolPools.invalidatePoolCreationNonce.selector;
     }
 
-    function phaseOneProtocolPoolCreation() internal pure returns (bytes4[] memory selectors) {
-        selectors = new bytes4[](3);
-        selectors[0] = IStaticsProtocolPools.quotePool.selector;
-        selectors[1] = IStaticsProtocolPools.createPool.selector;
-        selectors[2] = IStaticsProtocolPools.invalidatePoolCreationNonce.selector;
+    function phaseOneProtocolPoolCreation() internal pure returns (bytes4[] memory) {
+        return protocolPoolCreation();
     }
 
     function permissionedPoolCreation() internal pure returns (bytes4[] memory selectors) {

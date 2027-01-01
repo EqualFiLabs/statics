@@ -18,9 +18,9 @@ multi-asset and Statics Dollar protocol remains a pre-production surface.
 5. [Shared PositionNFT](#shared-positionnft)
 6. [Static Basket Model](#static-basket-model)
 7. [Basket Minting and Redemption](#basket-minting-and-redemption)
-8. [Basket Position Rewards](#basket-position-rewards)
+8. [Basket Holder Rewards](#basket-holder-rewards)
 9. [Global Staking and Rewards](#global-staking-and-rewards)
-10. [Position-Owned Basket Lending](#position-owned-basket-lending)
+10. [Wallet-Owned Basket Lending](#wallet-owned-basket-lending)
 11. [Diamond-Wide Flash Loans](#diamond-wide-flash-loans)
 12. [Protocol Uniswap v4 Liquidity](#protocol-uniswap-v4-liquidity)
 13. [Borrow-to-Liquidity](#borrow-to-liquidity)
@@ -42,7 +42,7 @@ multi-asset and Statics Dollar protocol remains a pre-production surface.
 ## Overview
 
 Statics is a standalone protocol for fixed-composition multi-asset baskets, a
-collateralized Statics Dollar system, position-owned lending, global
+collateralized Statics Dollar system, wallet-owned basket lending, global
 multi-asset fee rewards, basket-vector flash loans, and canonical Uniswap v4
 liquidity. Basket definitions are immutable after creation; the current
 testnet Diamonds remain upgradeable under timelock governance.
@@ -50,8 +50,8 @@ testnet Diamonds remain upgradeable under timelock governance.
 Most user actions and shared custody live behind one upgradeable
 `StaticsDiamond`. Statics Dollar collateral, issuance, health, insurance, and
 recovery remain behind a separate `StaticsDollarCoreDiamond`. Every basket has
-its own transferable ERC-20 BasketToken, but the basket action surface and
-custody remain at the common Diamond address.
+its own ERC-20 BasketToken with distributor and protocol settlement rules.
+Basket actions and backing custody use the common Diamond address.
 
 Basket backing, debt, recovery, Dollar books, global fees, staking custody, and
 canonical liquidity are separately accounted. Fee sources may intentionally
@@ -67,12 +67,12 @@ backing or let one basket consume another basket's assets.
 | Basket launch | Token deployment, every canonical pool, ordinary-fee backing, and creator-funded managed POL positions launch atomically |
 | Basket accounting | Static aggregate-supply backing; no NAV or price oracle |
 | Position ownership | One shared ERC-721 at `StaticsDiamond` |
-| Basket collateral | Optional BasketToken deposit leg; deposited and locked shares earn isolated basket rewards |
+| Basket collateral | BasketTokens stay in the borrower's wallet, and locked shares keep their holder-reward eligibility |
 | Global rewards | Unlimited global assets; each PositionNFT initially selects up to 12 reward assets under a governance-raiseable 64-asset hard ceiling |
 | Global non-swap fee split | Default 90% to matured selected global stake and 10% to treasury; unavailable staker allocation goes to treasury |
 | Basket credit fee split | Default 45% to eligible basket holders, 45% to eligible STATICS stakers, and 10% to treasury; treasury receives unavailable shares and rounding remainders |
 | Canonical swap fees | Separate input and output hook fees; global default is 5 BPS on each realized leg, with bounded creator selection at general-pool creation and admin PoolId overrides |
-| Swap-fee split | Basket default 15% POL, 30% basket stakers, 30% Statics stakers, 5% creator, 20% treasury; general default 40% POL, 35% Statics stakers, 5% creator, 20% treasury |
+| Swap-fee split | Basket default 15% POL, 30% basket holders, 30% Statics stakers, 5% creator, 20% treasury. General default 40% POL, 35% Statics stakers, 5% creator, 20% treasury. |
 | Protocol-pool native LP fee | Creator-selected static fee per pool, from 0 through 999,999 pips |
 | Protocol-owned liquidity | PoolId-bound PositionManager NFT portfolios funded from settled swap-fee inventory and managed through custody-constrained explicit actions |
 | Dollar Risk incentives | Permissionless series funding in collateral, Statics Dollar, or configured STATICS; released only when supplied Risk liquidity is consumed |
@@ -84,11 +84,11 @@ backing or let one basket consume another basket's assets.
 | Source | Initial routing | Fallback or secondary routing |
 | --- | --- | --- |
 | Basket creation fee | Native asset sent directly to configured treasury | Creation reverts if the exact fee cannot be forwarded |
-| Basket mint and redemption fees | Constituent assets fund the originating basket's reward index and treasury | Governance configures one split per basket, defaulting to 100% to eligible basket stakers. Treasury gets the remainder and the full fee when eligibility or the reward restriction excludes the asset. |
+| Basket mint and redemption fees | Constituent assets fund the originating basket's holder reward index and treasury | Governance configures one split per basket, defaulting to 100% to eligible basket holders. Treasury gets the remainder and the full fee when the holder allocation is unavailable. |
 | Basket-loan origination fee | Backing represented by burned fee shares enters the basket credit fee split | Treasury receives each unavailable reward share |
 | Basket-loan extension fee | Full measured constituent receipt enters the basket credit fee split | Treasury receives each unavailable reward share |
 | Repayment excess and quoted flash fee | Full surplus or fee receipt enters global non-swap rewards | Configured global share or treasury-only rule |
-| Canonical swap hook fee | Effective global or pool-specific rates and five-way split | Disabled POL and unavailable Statics-staker shares redirect to treasury; unavailable basket-staker shares redirect to active POL or treasury |
+| Canonical swap hook fee | Effective global or pool-specific rates and five-way split | Disabled POL and unavailable Statics-staker shares redirect to treasury. Unavailable basket-holder shares redirect to active POL or treasury. |
 | Mature basket-loan recovery penalty | 20% to the caller, rounded down, and the remainder to the basket credit fee split for each healthy constituent | Treasury receives each unavailable reward share of the protocol amount |
 | Pegged-profile mint and redemption fee | Entire collateral-token fee enters global non-swap rewards | Same global 90/10 or treasury-only rule |
 | Active volatile-series fee | Configured insurance share to insurance; complete remaining reward share enters global non-swap rewards | Ineligible series or profile mode sends the complete would-be reward share to insurance |
@@ -214,6 +214,7 @@ recovery holder. There is no separate user router or PositionNFT proxy.
 For every asset, the Diamond distinguishes:
 
 - each basket's backing, debt, and recovery accounting;
+- each basket's holder reward reservation;
 - Statics Dollar periphery reservations;
 - global fee liabilities and treasury accrual;
 - configured staking-token custody; and
@@ -228,8 +229,8 @@ account and never increases BasketToken redemption backing.
 | Object | Standard | Owner or holder | Purpose |
 | --- | --- | --- | --- |
 | Genesis NFT | ERC-721 | Users or Genesis Vault inventory | Scarce onchain identity and fixed claim on 180,000 vault-backed STATICS plus a post-epoch 1/5,555 native ETH reserve share |
-| BasketToken | ERC-20 Permit | Users, positions, or external venues | Transferable claim on a fixed constituent bundle |
-| PositionNFT | ERC-721 | User-selected owner | Owns staking, basket collateral, loans, and Dollar legs |
+| BasketToken | ERC-20 Permit | Wallets and external venues | Claim on a fixed constituent bundle, with transfers subject to distributor approval or protocol settlement rules |
+| PositionNFT | ERC-721 | User-selected owner | Owns staking, gauge allocations, Dollar legs, and tracked Morpho positions |
 | Staking token | Configured ERC-20; testnet `STATICS` also supports Permit | Reserved by `StaticsDiamond` per position | Stake weight; each reward asset uses only opted-in eligible stake as its denominator |
 | Statics Dollar (`USDstx`) | ERC-20 Permit | Users and integrations | Senior Dollar claim |
 | Risk Shares (`ethLEV`) | ERC-1155 | Users or PositionNFT legs | Series-specific residual Dollar risk |
@@ -253,8 +254,8 @@ carries a 1/5,555 share of a permanent, never-withdrawable native ETH reserve.
 One PositionNFT can own several independent legs:
 
 - a global staking balance and accrued multi-asset claims;
-- deposited and locked BasketTokens used as lending collateral;
-- independent basket loan tranches;
+- range-gauge allocations and accrued allocator rewards;
+- tracked Morpho collateral and debt;
 - immediately consumable Statics Dollar Risk Share liquidity, funded
   incentives, fill proceeds, and series-migration credits;
 - pairing-vault state; and
@@ -300,9 +301,10 @@ logo-and-ID SVG assembled internally without a mutable renderer. It includes no
 live status, achievement, yield, debt, health, or rarity semantics. Generative
 and tier-aware onchain SVG identity belongs to the scarce Genesis collection.
 
-`closePosition` succeeds only after all enumerable balances, claims, collateral,
-loans, Dollar legs, and historically tracked Morpho collateral and debt
-positions are empty. Morpho loan-token
+`closePosition` succeeds only after the Position's enumerable balances,
+claims, Dollar legs, and historically tracked Morpho collateral and debt
+positions are empty. Basket balances, holder claims, and loans belong to the
+wallet and are independent of PositionNFT transfer and closure. Morpho loan-token
 `supplyShares` are not a supported PNFT-account asset, are not checked at close,
 and have no Statics withdrawal path in this release; lenders must supply under
 an address they control rather than on behalf of a PNFT account. Native assets,
@@ -318,7 +320,7 @@ NFTs are not PositionNFT legs and do not move with a PositionNFT transfer.
 
 | Reward rail | Weight | Eligibility | Exit behavior |
 | --- | --- | --- | --- |
-| Basket position rewards | Deposited BasketTokens in one basket | Initial deposits and top-up deltas mature at an hourly boundary 24–25 hours later; fixed BasketToken-plus-constituents asset set | Unlocked, undeployed shares have no cooldown; withdrawal consumes pending before eligible shares, while loan-locked or Morpho-deployed shares remain unavailable |
+| Basket holder rewards | Eligible wallet-held BasketTokens in one basket, including locked shares | A new balance matures at the first hourly boundary at least 24 hours after receipt. Further receipts use the pending balance's weighted start time. | Transfers and burns consume pending shares first. The wallet keeps accrued claims after exit. |
 | Global Statics rewards | Configured ERC-20 stake selected into one reward asset | Initial stake, new selections, and top-up deltas mature at an hourly boundary 24–25 hours later; each positive stake ingress separately starts or extends the governed gauge-allocation cooldown | Undeployed stake has no withdrawal cooldown and withdrawal consumes pending first; Morpho collateral must be recalled before withdrawal |
 | Uniswap v4 LP fees | Liquidity in a user-owned PositionManager NFT | Ordinary pool-native accounting | The NFT remains under its recipient's control and is not a PositionNFT leg |
 | Dollar Risk liquidity | Supplied series Risk Shares | No passive eligibility: staking makes shares immediately consumable | Unconsumed effective shares remain withdrawable; pairing consumption creates junior, fee, and proportional funded-incentive proceeds; recovery may create migration credits |
@@ -396,68 +398,61 @@ separate.
 
 `quoteMint` returns each asset's backing increase plus the selected flat fee.
 The caller supplies per-asset maximums. The Diamond measures inbound receipts,
-credits only the backing increase to the basket vault, moves the measured fee
-to the fee account, and mints the requested BasketTokens.
+credits the backing increase to the basket vault, allocates the fee between the
+basket holder reward reservation and treasury, and mints the requested BasketTokens.
 
-The ordinary collateral paths are:
-
-- `createAndMintBasketCollateral`; and
-- `mintBasketCollateral`.
-
-They apply the same quote and fee rules as wallet minting.
+`mint` issues the shares to the specified receiver. An eligible receiver's
+new shares enter holder-reward maturity tracking.
 
 ### Redemption
 
 `quoteRedeem` returns each asset's backing reduction less the selected flat
 fee. The Diamond burns BasketTokens, reduces basket backing, transfers the
-receiver's net assets subject to per-asset minimums, and moves the fee to the
-fee account.
+receiver's net assets subject to per-asset minimums, and allocates the retained
+fee between the basket holder reward reservation and treasury.
 
-The position path is `redeemBasketCollateral`. Locked collateral cannot be
-withdrawn or redeemed.
+`redeem` burns the caller's spendable shares. A credit lock prevents transfers,
+redemption, and further borrowing against those shares until the loan closes.
+Governance can change `basketMintRedemptionStakerShareBps` for future holder
+allocations without changing user fee tiers or accrued rewards.
 
-Depositing BasketTokens into a PositionNFT starts eligibility for the basket's
-share of mint, redemption, and canonical swap fees. Governance can change
-`basketMintRedemptionStakerShareBps` for future fees without changing user fee
-tiers or accrued rewards. Staking the configured global staking token and
-selecting reward assets qualifies the position for global rewards.
+## Basket Holder Rewards
 
-## Basket Position Rewards
+Each BasketToken has a `rewardLedger()` with a wallet-based denominator and a
+fixed reward set consisting of the BasketToken and its constituents. Minting
+and transfers to included wallets start pending eligibility automatically.
+The ledger excludes the Diamond, PoolManager, BasketToken, ledger, zero address,
+and conversion custody addresses committed at basket creation.
 
-Every basket has a separate position-reward denominator. Depositing
-BasketTokens through `createAndDepositBasketCollateral`,
-`depositBasketCollateral`, `createAndMintBasketCollateral`, or
-`mintBasketCollateral` adds the deposited shares to that basket's pending
-eligibility ring. The fixed reward-asset set is the BasketToken plus every
-constituent, so a sixteen-asset basket has at most seventeen reward books and
-requires no reward-asset opt-in loop.
+A new pending balance matures at the first hourly boundary at least 24 hours
+after receipt. Further receipts recompute the pending balance's weighted start
+and maturity. Mature shares retain eligibility through top-ups. Transfers and
+burns consume pending shares first and preserve the sending wallet's accrued
+credit. Borrowing and repayment change the credit lock without moving shares.
+Origination and recovery burns follow the same pending-first accounting as
+other burns.
 
-Each deposit first settles the position's existing basket rewards. Initial
-deposits and top-up deltas mature at the next hourly boundary at least 24 hours
-later, using weighted pending age so a top-up does not reset already accrued
-waiting time. Unlocked shares have no separate withdrawal-time gate, and exits
-consume pending shares before eligible shares. Loan-locked or Morpho-deployed
-shares remain unavailable until unlocked or recalled.
+Eligible balances receive the holder share of canonical swap fees, primary
+mint and redemption fees, credit fees, and permissionless reward funding.
+Each basket-and-asset index distributes that asset pro rata at 1e27 precision.
+Mint fees enter the index before minting and redemption fees after burning.
+When the holder allocation is unavailable, primary and credit fees route that
+share to treasury. The swap hook redirects an unavailable share to active POL
+with positive effective funding, or to treasury. The Diamond routes a redeemed
+swap share to treasury if it cannot allocate it when payment arrives.
+`fundBasketHolderRewards` reserves measured receipts and requires eligible
+supply and a supported, fundable asset. Whole-token rounding dust that has
+been assigned to treasury can be swept with `syncBasketHolderRewardDust`.
 
-Borrowing locks deposited shares without removing them from the reward
-denominator. Only the origination-fee shares burned at loan creation stop
-earning. Repayment changes lock state but not reward eligibility. Mature-loan
-recovery removes only the burned debt-plus-penalty shares, while ordinary
-withdrawal or position redemption removes the shares that leave custody.
-
-Canonical swap fees may reward the BasketToken currency and any constituent.
-For each pool and charged currency, the effective pool configuration determines
-the basket-staker allocation. If the basket has no deposited eligible shares,
-the hook redirects that allocation to active managed POL, or to treasury when
-the effective POL share is zero, before creating a
-position liability. Otherwise, a basket-and-asset 1e27 index distributes it
-pro rata. When a basket denominator reaches zero, indexed whole-token value
-that never crystallized to a position routes to global treasury accrual.
-
-`getBasketRewardAssets`, `getBasketRewards`, and `basketRewardState` expose the
-fixed reward set and accounting. `claimBasketRewards` requires PositionNFT
-authorization, transfers from the shared fee reservation, and never reduces
-basket redemption backing.
+`walletEligibility(wallet)` on the ledger shows eligible and pending balances
+and their timing. `basketHolderEarned(basketId, wallet, asset)` reports accrued
+credit, including after exit. `claimBasketHolderRewards(basketId, assetMask)`
+pays the caller from the basket's separate holder reward reservation. Bit 0
+selects the BasketToken and bits 1 through N select constituents in basket
+order. The result contains one entry per bit position, with zeros for
+unselected assets. `claimBasketHolderRewardFor` and `claimForMany` pay the
+beneficiaries directly in one asset. A wallet can disable third-party claims
+with `setBasketHolderThirdPartyClaimsAllowed(false)`.
 
 ## Global Staking and Rewards
 
@@ -531,8 +526,8 @@ per-asset minimum received amount. Claim settlement transfers from the global
 fee reservation and never reduces basket backing.
 
 `pendingRewards`, `stakePosition`, `positionRewardAssets`,
-`isRewardAssetOptedIn`, and `rewardSelection` are authorization-gated because
-their values belong to a PositionNFT. `rewardSelection` reports selected,
+`isRewardAssetOptedIn`, and `rewardSelection` are public reads for existing
+PositionNFTs. `rewardSelection` reports selected,
 eligible, pending, and exact maturity state. `rewardAsset`,
 `maxRewardAssetsPerPosition`, `hardMaxRewardAssetsPerPosition`,
 `rewardEligibilityDelay`,
@@ -547,7 +542,10 @@ the configured treasury. The caller cannot choose a recipient.
 ## Wallet-Owned Basket Lending
 
 A borrower locks spendable BasketTokens in their wallet. Locked shares retain
-the same holder-reward eligibility as unlocked shares.
+the same holder-reward eligibility as unlocked shares. The BasketToken exposes
+`lockedBalanceOf(wallet)` and `spendableBalanceOf(wallet)` so integrators can
+distinguish collateral from shares available for transfer, redemption, or new
+borrowing.
 
 `borrow` creates an independent tranche owned by the borrowing wallet. The
 origination fee burns BasketToken shares and routes their represented backing
@@ -556,10 +554,14 @@ debt shares at the configured LTV and a creator-selected recovery penalty
 proportional to that debt. Debt plus penalty must fit inside collateral. There
 is no price-oracle liquidation.
 
-Repayment is permissionless and pulls the stored principal vector. Only the
-borrower can extend. Extension measures the full inbound vector, requires at
-least the quote, and allocates the complete measured receipt through the same
-basket credit fee split. Extension preserves principal and collateral.
+Repayment is permissionless and pulls the stored principal for each healthy
+constituent. Principal replenishes basket backing, and any measured excess
+enters global non-swap fees. Repayment writes off recorded principal for
+impaired constituents and unlocks that tranche's collateral. Only the borrower
+can extend an active basket's loan through its maturity timestamp. Extension
+requires at least the quoted fee per constituent and allocates the complete
+measured receipt through the credit fee split. Extension advances maturity by
+the configured duration and preserves principal and collateral.
 
 After maturity plus one hour, recovery is permissionless and removes only the
 expired tranche. Recovery burns debt plus penalty shares, clears the stored
@@ -575,8 +577,8 @@ Because principal is bounded by the self-backed collateral vector and LTV is at
 most 95%, an unpaid loan does not create bad debt or a claim on another basket.
 Only the configured debt-proportional penalty is charged. The caller
 receives 20% per healthy constituent, rounded down, and the protocol remainder
-enters the basket credit fee split. Recovery removes only burned shares from
-the holder reward denominator and preserves already-crystallized claims.
+enters the basket credit fee split. The burn consumes pending shares before
+reducing eligible supply, and the wallet keeps already-crystallized claims.
 
 Governance sets the protocol-wide holder and STATICS staker shares with
 `setBasketCreditFeeAllocation(uint16,uint16)`. Both default to 4,500 basis
@@ -587,8 +589,9 @@ matured, selected stake for that constituent. Treasury receives the residual
 after eligible allocations. An unavailable leg contributes its full nominal
 share to treasury independently of the other leg.
 
-At 95% LTV, an ideal zero-fee recursive mint, deposit, and borrow sequence
-converges below 20 times initial deposited shares and 19 times initial debt.
+At 95% LTV, an ideal zero-fee sequence that repeatedly mints and borrows
+converges below 20 times the initial shares and 19 times the initial
+share-equivalent value.
 Routers must impose their own depth, quote-freshness, approval, and slippage
 limits.
 
@@ -715,9 +718,8 @@ without a signature; otherwise the named creator must supply a valid
 authorization whose nonce is consumed. A creator can cancel
 an unused authorization with `invalidatePoolCreationNonce`. Relayed
 authorization does not bind `msg.sender`, so a copied transaction can pay the
-fee and initialize the pool first but cannot replace the creator or change the
-PoolId, price, or initial hook fees. Creator identity is immutable after
-registration.
+fee and initialize the pool first but cannot change the creator named in the
+authorization, PoolId, price, or initial hook fees.
 Distinct native LP fees or tick spacings for the same pair are distinct PoolIds;
 a different initial price or hook fee alone cannot create a new PoolId, and an
 exact PoolKey duplicate reverts. Selecting the exact live hook default leaves
@@ -725,8 +727,14 @@ the pool inheriting future default changes. Selecting either leg above the
 default stores both selected legs as a fixed PoolId override. Governance may
 replace or clear that override; the creator has no post-creation fee setter.
 
-`protocolPool(poolId)` normalizes both `BasketCanonical` and `General` records,
-and `protocolPoolCreator(poolId)` returns the immutable creator. General
+`protocolPool(poolId)` normalizes registered pool records, and
+`protocolPoolCreator(poolId)` returns the current creator. Canonical basket
+pools retain their recorded creator. In `General` and `PermissionedGeneral`
+pools, the current creator proposes a successor with `proposePoolCreator`, and
+the successor takes control through `acceptPoolCreator`. Acceptance resets the
+revenue recipient to the new creator. The current creator can designate a
+different recipient with `setCreatorRevenueRecipient`. Acceptance also
+invalidates prior configuration authorizations for permissioned pools. General
 registration is market configuration only: it does not admit assets as basket
 backing, Dollar collateral, lending assets, or basket rewards, and a pool's
 spot price, TWAP, or liquidity is never a Statics solvency input. Discovery is
@@ -755,13 +763,13 @@ For each charged leg, the launch basket-pool split is:
 
 ```text
 15% managed POL funding
-30% deposited BasketTokens
+30% eligible basket holders
 30% global Statics stakers
 5% creator (fixed)
 20% treasury
 ```
 
-The launch general-pool split omits the basket-staker share:
+The launch general-pool split omits the basket-holder share:
 
 ```text
 40% managed POL funding when activated
@@ -770,15 +778,19 @@ The launch general-pool split omits the basket-staker share:
 20% treasury
 ```
 
-Treasury receives split dust. If basket staking cannot accept the reward asset,
-that share redirects to active managed POL, or to treasury when effective POL
-funding is zero. If global Statics
-staking cannot accept the reward asset, that share redirects to treasury. The
-fixed creator share never falls back and always credits the immutable creator.
+Treasury receives split dust. If the basket has no eligible wallet supply, the
+hook redirects the basket-holder share to managed POL with positive effective
+funding, or to treasury. If global Statics staking cannot accept the reward
+asset, that share redirects to treasury. The fixed creator share accrues to
+the PoolId and asset.
 
-Basket-staker, Statics-staker, creator, and treasury shares are transferred or
-credited from the Diamond's fee ledger. Creator revenue is pull-based; swap
-execution never calls the creator.
+Basket-holder fees enter the basket-specific holder reward reservation once
+routed by the Diamond. Statics-staker, creator, and treasury shares use the
+Diamond's fee account. The recorded creator of a canonical basket pool submits
+its claims and chooses the receiver. Anyone can submit a general or
+permissioned-pool claim to the pool's current configured recipient. Pending
+credits stay with the PoolId through creator and recipient changes, so a claim
+pays according to the configuration at the time of payout.
 The managed-POL share remains as PoolManager claims in the hook until a
 permissionless settlement moves an explicit amount into the PoolId-specific
 POL custody account. An authorized POL operator may then open, increase,
@@ -804,21 +816,17 @@ applicable profile, and changing a profile does not change any PoolId's rate.
 
 Profile and rate changes affect only future charges and allocation: settled or
 pending POL is not released or reclassified, and existing positions remain
-actively manageable. The
-unavailable basket-staker fallback to POL and unavailable Statics-staker
-fallback to treasury remain deterministic. No threshold, volume, liquidity, or
-oracle rule changes a rate or profile automatically.
+actively manageable. The fallback rules still apply to future charges. No
+threshold, volume, liquidity, or oracle rule changes a rate or profile
+automatically.
 
-The Diamond repeats the denominator check after pulling a redeemed fee token.
-If a callback changes basket eligibility in the narrow interval after the
-hook's check, that already-redeemed basket share routes to treasury as a
-last-line liveness fallback; the ordinary claim-backed fallback remains POL
-only when the pool has an effective POL share.
+The hook checks basket eligibility at allocation and again before redeeming any
+pending share. After redemption, the Diamond checks that the ledger can accept
+the asset and amount. If eligibility disappears or the ledger cannot allocate
+the redeemed amount, it accrues to treasury.
 
-General pools have no basket reward recipient. Their profile encodes a zero
-basket-staker share explicitly rather than relying on a runtime fallback, while
-selected Statics-staker, creator, and treasury routes behave like basket
-canonical pools.
+General pools encode a zero basket-holder share. The Statics-staker, creator,
+and treasury routes behave as they do for canonical basket pools.
 
 Managed POL uses ordinary PositionManager NFTs with typed protocol bindings.
 There is no protocol-wide position limit or transaction that scans every
@@ -864,7 +872,7 @@ creator credits and claims remain available after decommissioning.
 ## Borrow-to-Liquidity
 
 `borrowAndProvideLiquidity` is an optional typed convenience path. It performs
-an ordinary position-owned borrow, applies the ordinary origination fee,
+an ordinary wallet-owned borrow, applies the ordinary origination fee,
 calculates an ordinary basket mint from retained principal, and creates one
 user-owned PositionManager NFT per supplied canonical pool.
 
@@ -878,8 +886,8 @@ principal requirement reverts the loan, mint, and every LP creation.
 receives the external NFTs, unused principal, and PositionManager refunds.
 The manager's transaction-scoped inventory cannot enter basket backing, global staking,
 managed POL, or another user's accounting. Externally delivered v4
-NFTs remain independent of later PositionNFT transfer, loan repayment,
-extension, recovery, or basket decommissioning.
+NFTs remain independent of later loan repayment, extension, recovery, or
+basket decommissioning.
 
 ## Statics Dollar
 
@@ -1116,6 +1124,7 @@ globalReserved(token)
   + stakingAccount(token)
   + sum over all protocolPolAccount(poolId, token)
   + sum over all basketAccount(basketId, token)
+  + sum over all basketHolderRewardAccount(basketId, token)
 
 physical balance(token) >= globalReserved(token)
 ```
@@ -1275,8 +1284,8 @@ Diamond does not enforce facet bytecode hashes during dispatch.
 | --- | --- |
 | Baskets | `IStaticsBasket` |
 | Basket administration | `IStaticsBasketAdmin` |
-| Basket collateral | `IStaticsBasketCollateral` |
-| Basket position rewards | `IStaticsBasketRewards` |
+| Wallet-held basket collateral | `IStaticsBasketToken` |
+| Basket holder rewards | `IStaticsBasketHolderRewards` and `IStaticsBasketRewardLedger` |
 | Global staking and rewards | `IStaticsGlobalRewards` |
 | Full Genesis integration | `IStaticsGenesisIntegration` |
 | Basket lending | `IStaticsLending` |
@@ -1412,17 +1421,17 @@ does not substitute for that complete qualification.
 ### Implemented
 
 - fixed multi-asset BasketTokens and aggregate backing;
-- shared PositionNFT and basket collateral;
+- shared PositionNFT and wallet-held basket collateral;
 - position-selected global multi-asset indexes and treasury fees;
-- position-owned self-backed vector lending and debt-proportional recovery;
+- wallet-owned self-backed vector lending and debt-proportional recovery;
 - Diamond-wide basket-vector and dedicated single-asset flash loans;
 - atomic creator-funded launch of every basket and canonical constituent pool;
 - creator-configured static native-fee v4 pools with bilateral hook fees, a
   governed global rate plus PoolId overrides, and global allocation shares;
 - custody-constrained, multi-position managed POL portfolios and incremental
   ExitOnly unwind;
-- isolated BasketToken reward indexes, canonical LP NFT reward custody, and
-  typed borrow-to-external or PositionNFT-owned liquidity;
+- isolated wallet holder reward indexes, canonical LP NFT reward custody, and
+  typed borrow-to-external liquidity;
 - volatile and pegged Statics Dollar profiles with frontrun-tolerant exact or
   reusable typed permit allowances;
 - consumption-only Dollar Risk liquidity with permissionless
@@ -1502,28 +1511,29 @@ crystallized to positions is also routed to treasury. Pending selection stake is
 excluded. When its hourly bucket matures, the bucket's then-current index becomes
 its activation checkpoint, and that stake accrues only from later index growth.
 
-### Basket position rewards
+### Basket holder rewards
 
-For basket `k`, reward asset `a`, and a routed basket-staker hook allocation:
+For basket `k`, reward asset `a`, and a funded holder allocation:
 
 ```text
 basketNumerator[k][a]
-    = basketStakerAmount * RAY + priorBasketIndexRemainder[k][a]
+    = holderAmount * RAY + priorBasketIndexRemainder[k][a]
 basketIndexDelta[k][a]
     = floor(basketNumerator[k][a] / totalEligibleShares[k])
 basketIndexRemainder[k][a]
     = basketNumerator[k][a] mod totalEligibleShares[k]
 basketIndexRay[k][a] += basketIndexDelta[k][a]
-position accrual
-    = floor(positionEligibleShares[k] * basketIndexDelta[k][a] / RAY)
+wallet accrual
+    = floor((walletEligibleShares[k] * indexGrowth + walletFraction) / RAY)
 ```
 
-If `totalEligibleShares[k]` is zero when the hook routes the fee, the
-basket-staker allocation redirects to POL instead of entering an index. Locked
-loan collateral remains in `positionEligibleShares`; only burned or withdrawn
-shares leave the denominator. If token callback execution removes the final
-eligible share after the hook has already redeemed the claim, the Diamond's
-post-pull guard routes that amount to treasury rather than reverting.
+`indexGrowth` starts at the wallet's last checkpoint, or the activation index
+for a newly matured balance. Fractional accrual carries within the current
+eligible-supply period. Changes to eligible supply flush the index's numerator
+remainder and assign its whole-token value to treasury. When eligible supply
+falls to zero, the ledger also assigns the remaining uncredited whole-token
+value to treasury and preserves wallets' settled credits. A loan lock leaves
+the wallet's eligible weight unchanged. The index excludes pending balances.
 
 ### Borrow and extension
 
@@ -1604,17 +1614,18 @@ configured rate `f`:
 exact-input charged = ceil(x * f / D) for a nonzero charge
 exact-output charged = ceil(y * f / (D - f)) for a nonzero charge
 POL = floor(charged * polShareBps / D)
-basket staker = floor(charged * basketStakerShareBps / D)
+basket holder = floor(charged * basketStakerShareBps / D)
 Statics staker = floor(charged * staticsStakerShareBps / D)
 creator = floor(charged * 500 / D)
-treasury = charged - POL - basket staker - Statics staker - creator
+treasury = charged - POL - basket holder - Statics staker - creator
 ```
 
 At launch, the global default input and output rates are each 5 BPS. Basket pools split
-1,500/3,000/3,000/500/2,000 across POL, basket stakers, Statics stakers,
+1,500/3,000/3,000/500/2,000 across POL, basket holders, Statics stakers,
 creator, and treasury. General pools split 4,000/3,500/500/2,000 across POL,
-Statics stakers, creator, and treasury. An unavailable basket-staker allocation
-redirects to POL; an unavailable Statics-staker allocation redirects to
+Statics stakers, creator, and treasury. If the basket has no eligible wallet
+supply, its share redirects to active POL with positive effective funding or
+to treasury. An unavailable Statics-staker allocation redirects to
 treasury. Exact-output settlement requires the specified leg to fill completely
 and gross-ups the requested net amount rather than charging on top of it.
 
@@ -1638,18 +1649,18 @@ remainder. Clearing the rate override restores the latest global rates.
 4. Only the basket vault contributes to BasketToken redemption backing.
 5. One basket cannot debit another basket's local reservation.
 6. Every successful checked custody operation enforces that global reservations do not exceed the Diamond's observed physical token balance.
-7. Global reservations equal Dollar, fee, staking, and basket-account reservations.
+7. Global reservations include each basket's separate backing and holder reward reservations alongside the other custody accounts.
 8. Inbound accounting credits measured receipts, not requested amounts.
 9. Outbound accounting never exceeds its named reservation and authorized debit.
 10. Flat fee tiers select the greatest qualifying threshold; later duplicates win.
-11. Primary mint and redemption fees conserve across the original basket's reward index and treasury. Basket credit fees conserve across the originating basket's holder reward book, the global STATICS reward book, and treasury. Flash fees use the global non-swap ledger.
+11. Primary mint and redemption fees conserve across the originating basket's holder reward book and treasury. Basket credit fees conserve across the originating basket's holder reward book, the global STATICS reward book, and treasury. Repayment excess and quoted flash fees use the global non-swap ledger.
 12. Non-swap fees conserve across global staker and treasury books.
 13. No staker liability is created unless that asset has nonzero matured eligible stake.
 14. Reward opt-in and top-ups wait until an hourly boundary at least 24 hours later.
 15. Every matured bucket records its activation index and cannot receive historical accrual.
 16. Undeployed global stake has no withdrawal cooldown and pending stake is removed before eligible stake; every positive stake ingress starts or extends the PositionNFT gauge-allocation deadline without interrupting active allocations or locking unallocated principal, and Morpho-deployed stake must first be recalled.
 17. Treasury distribution has a fixed configured recipient even though triggering is permissionless.
-18. Basket collateral cannot be withdrawn or redeemed while locked.
+18. Locked BasketTokens remain in the borrower's wallet and cannot be transferred, redeemed, or pledged to a second tranche.
 19. Every loan tranche retains an independent principal vector and maturity.
 20. Repayment unlocks only the repaid tranche.
 21. Extension changes maturity but not principal, collateral, or global stake.
@@ -1662,7 +1673,7 @@ remainder. Clearing the rate override restores the latest global rates.
 28. Basket creation registers, initializes, and seeds one initial managed POL position in exactly one canonical pool per constituent or reverts without creating the basket.
 29. Canonical pools are immediately swappable and available to typed liquidity paths after atomic creation and seeding.
 30. Hook input and output fees apply without caller or flash-receiver exemption.
-31. Every swap-fee leg conserves across POL, basket staker, global Statics staker, creator, and treasury routing.
+31. Every swap-fee leg conserves across POL, basket holders, global Statics stakers, creator, and treasury routing.
 32. POL principal can move only among PoolId-bound custody and bound protocol positions; the operator cannot choose a recipient.
 33. Every active POL PositionManager NFT has a typed protocol binding and cannot use orphan recovery.
 34. ExitOnly unwind cannot decrease, burn, or seize user-owned PositionManager NFTs.
@@ -1670,7 +1681,7 @@ remainder. Clearing the rate override restores the latest global rates.
 36. Pegged profile fees route through the global non-swap ledger.
 37. Volatile Dollar insurance and reward routing remain profile- and series-state aware.
 38. Dollar Core collateral remains outside Diamond custody reservations.
-39. PositionNFT transfer moves control of attached protocol legs but not user-owned v4 NFTs.
+39. PositionNFT transfer moves control of attached protocol legs. Basket balances, holder claims, loan tranches, and user-owned v4 NFTs retain their existing owners.
 40. Diamond cuts synchronize selector-derived standard ERC-165 declarations; protocol-specific interface IDs remain governed metadata.
 41. User-owned liquidity earns the configured native v4 LP fee through ordinary PositionManager accounting.
 42. Native fees earned by managed POL positions route only to treasury and are never compounded automatically.
@@ -1678,15 +1689,15 @@ remainder. Clearing the rate override restores the latest global rates.
 44. The liquidity manager mints user-owned and protocol-owned positions; protocol actions use fixed Diamond recipients and typed bindings.
 45. Mature-loan recovery burns only debt plus the creator-configured penalty, clears principal, unlocks remaining collateral, and splits penalty backing 20% to the caller and 80% to protocol fees.
 46. A failed gateway permit never substitutes another owner: the typed action still pulls only from `msg.sender` under ordinary allowance rules, while a successful permit may deliberately preserve allowance above the current action input.
-47. PoolId-local canonical fee overrides change only future input/output rates and preserve the 200-BPS combined-rate cap; routing changes only through the global allocation profile, which preserves the unavailable-basket-staker fallback to POL and unavailable-Statics-staker fallback to treasury.
+47. PoolId-local canonical fee overrides change future input/output rates and preserve the 200-BPS combined-rate cap. The hook routes an unavailable basket-holder share to active POL with positive effective funding or to treasury, and an unavailable Statics-staker share to treasury.
 48. Guardian quarantine contains an active basket but neither releases quarantine nor adjudicates a black-swan physical deficit.
 49. Core bootstrap finalization clears bootstrap authority but does not remove Diamond-cut authority.
 50. Final V1 immutability requires explicit removal of implementation-upgrade authority; later dependency replacement uses terminal V1 wind-down and a separate V2 rather than live migration.
 51. Borrow-to-liquidity sends each PositionManager NFT, unused principal, and refunds to the selected non-Diamond recipient.
 52. Dollar expired-risk recovery includes its quoted keeper bounty; basket-loan recovery pays its own fixed 20% share of configured penalty backing.
 53. Borrow-to-liquidity supports valid aligned ranges without requiring a full-range position.
-54. Deposited BasketTokens mature into their basket denominator at an hourly boundary 24–25 hours later; unlocked and undeployed shares have no separate withdrawal-time gate and pending shares leave first.
-55. Basket reward assets are bounded to the BasketToken plus its constituents, and an unavailable basket-staker allocation redirects to effective POL or treasury before creating a claim.
+54. Newly received BasketTokens enter the wallet's weighted pending balance and mature at its rounded hourly boundary. Transfers and burns consume pending shares first and preserve accrued claims.
+55. Basket holder reward assets are bounded to the BasketToken plus its constituents. Only eligible wallet shares contribute to the index, including eligible shares locked by credit.
 56. Public-swap STATICS-staker ownership is crystallized against eligible weight when the fee is generated; later claim settlement changes funding time, not ownership.
 56. User-owned LP NFTs are not PositionNFT legs and do not block PositionNFT closure.
 57. Supplied Dollar Risk Shares are immediately consumable; unconsumed effective principal remains withdrawable, no passive reward exists, and only pairing consumption releases junior, fee, and funded-incentive proceeds.
@@ -1705,12 +1716,12 @@ remainder. Clearing the rate override restores the latest global rates.
 
 | Term | Meaning |
 | --- | --- |
-| **BasketToken** | Transferable ERC-20 claim on one basket's fixed constituent bundle |
+| **BasketToken** | ERC-20 claim on one basket's fixed constituent bundle, with distributor and protocol settlement rules for transfers |
 | **Bundle amount** | Constituent quantity represented by 1e18 BasketToken shares |
-| **Basket collateral** | BasketTokens deposited in a PositionNFT and optionally locked for lending |
-| **Basket position reward** | Basket-and-asset hook-fee claim indexed over deposited BasketTokens, including locked loan collateral |
+| **Basket collateral** | BasketTokens locked in the borrower's wallet against an independent loan tranche |
+| **Basket holder reward** | Basket-and-asset claim indexed over eligible wallet balances, including locked shares |
 | **Global staking token** | Deployment-configured ERC-20 providing position stake weight; each reward asset's denominator includes only positions opted into that asset |
-| **Reward book** | Permissionless per-asset 1e27 index state shared by positions that explicitly select that asset |
+| **Reward book** | Per-asset 1e27 index state for eligible global stake or eligible wallet-held BasketTokens |
 | **Risk liquidity** | Series Risk Shares supplied to a PositionNFT for immediate proportional consumption by pairing exits |
 | **Risk incentive reserve** | Permissionlessly funded series-isolated collateral, Statics Dollar, or STATICS released only as Risk liquidity is consumed |
 | **Fee account** | Diamond reservation holding global staker claims and treasury accruals |
@@ -1718,7 +1729,7 @@ remainder. Clearing the rate override restores the latest global rates.
 | **Permanent liquidity (POL)** | Hook-owned full-range protocol-pool liquidity seeded at pool creation and expanded from swap-fee allocations |
 | **Canonical pool** | BasketToken/constituent v4 pool atomically registered, initialized, seeded, and made usable during basket creation |
 | **Bilateral hook fee** | Separate fee applied to realized input and output swap legs |
-| **PositionNFT** | Shared ERC-721 owning Statics staking, basket collateral and loans, and Dollar legs; user v4 LP NFTs remain external |
+| **PositionNFT** | Shared ERC-721 that owns Statics staking, gauge allocations, Dollar legs, and tracked Morpho positions |
 | **ExitOnly** | Basket state that is terminal under installed facets, blocking new exposure while preserving exits and risk reduction |
 | **Flash fee** | Exact quoted repayment above principal; basket-specific for basket vectors and protocol-wide for single-asset loans |
 | **Quarantine** | Guardian containment state blocking new basket exposure while preserving installed-facet exits and risk reduction |

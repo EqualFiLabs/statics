@@ -119,14 +119,13 @@ library LibBasket {
         returns (uint256 selected)
     {
         uint256 selectedThreshold;
-        bool found;
         uint256 length = tiers.length;
         for (uint256 i; i < length; ++i) {
             IStaticsBasket.FeeTier storage tier = tiers[i];
-            if (tier.minActionShares <= actionShares && (!found || tier.minActionShares >= selectedThreshold)) {
+            uint256 threshold = tier.minActionShares;
+            if (threshold <= actionShares && threshold >= selectedThreshold) {
                 selected = tier.feeShares;
-                selectedThreshold = tier.minActionShares;
-                found = true;
+                selectedThreshold = threshold;
             }
         }
     }
