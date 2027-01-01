@@ -145,7 +145,7 @@ to agree on the post-upgrade block number and hash. The release has one
 The combined cut setup funds ordinary local actors with real Genesis STATICS and WETH,
 deploys Phase 2 candidates with the release compiler profile, and checks their
 runtime and the basket-token creation code embedded in the factory. It then
-executes the combined Safe upgrade with 52 facets and 364 selectors,
+executes the combined Safe upgrade with 52 facets and 365 selectors,
 creates General pools on the new General V2 hook and baskets on the Basket
 hook, tests the shared distributor registry and settlement boundaries, and
 checks legacy and new accounting. The candidate export records `generalHook`
@@ -216,9 +216,9 @@ setup block and the original Diamond. The wallet cases have no standalone runner
 
 ### Selector coverage
 
-The format 3 release requires evidence for all 364 selectors on the original
-Diamond after the Phase 2 cut. Qualification requires 360 successful selectors,
-including 183 reads and 177 writes. Four one-time installers qualify through
+The format 3 release requires evidence for all 365 selectors on the original
+Diamond after the Phase 2 cut. Qualification requires 361 successful selectors,
+including 184 reads and 177 writes. Four one-time installers qualify through
 mined rejections by the existing governance Safe after the integration is
 already installed.
 
@@ -508,7 +508,7 @@ The preflight refuses placeholders, omitted cases, changed Safe
 or smoke bytes, expected failures in a mandatory lifecycle action, an outdated
 unqualified cut facets, runtime drift, wrong embedded token creation code,
 changed bindings, topology changes during smoke execution, or anything other than
-the combined 52-facet/364-selector deployment-address routing after the cut. It also recomputes
+the combined 52-facet/365-selector deployment-address routing after the cut. It also recomputes
 the release and artifact digests, binds the exact initializer arguments, and checks
 the Phase 2 deployment phase, zero basket and General creation fees, five-basis-point
 single-asset flash fee, every retained Phase 1 and activated Phase 2 ERC-165

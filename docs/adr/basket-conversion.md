@@ -189,8 +189,14 @@ installation order at block 91,275,907. It is outside release qualification.
 
 A single gate requires bytecode reproduction, combined wallet and pool
 lifecycles, conversion strategies and receipt evidence. The combined upgrade
-installs 52 facets and 364 selectors. Every qualified user
-transaction must consume less than 90% of 16,777,216 gas. The gate checks actual
+installs 52 facets and 365 selectors. The conversion facet includes
+`basketExecutionState(basketId)`, which supplies current lifecycle status and
+ordered constituents to execution and delivery. Each route begins with the
+registered quote. Validation checks the shared quote once across active routes
+and checks the remaining currencies on each route.
+
+Every qualified user transaction must consume less than 90% of 16,777,216 gas.
+The gate checks actual
 receipt status, gas, transaction and call-trace binding; exact shared hook identity;
 constructor/immutable values and CREATE2 permission bits; metadata and reproduced
 creation/runtime bytecode. Evidence is candidate-specific; prototype results do

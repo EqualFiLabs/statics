@@ -36,7 +36,10 @@ import {IStaticsBorrowLiquidity} from "../../src/interfaces/IStaticsBorrowLiquid
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {IStaticsPosition, IStaticsPositionFees} from "../../src/interfaces/IStaticsPosition.sol";
 import {IStaticsBasketAdmin} from "../../src/interfaces/IStaticsBasketAdmin.sol";
-import {IStaticsBasketConversion} from "../../src/interfaces/IStaticsBasketConversion.sol";
+import {
+    IStaticsBasketConversion,
+    IStaticsBasketExecutionState
+} from "../../src/interfaces/IStaticsBasketConversion.sol";
 import {IStaticsBasketLiquidity} from "../../src/interfaces/IStaticsBasketLiquidity.sol";
 import {IStaticsCustody} from "../../src/interfaces/IStaticsCustody.sol";
 import {IStaticsFlashLoan} from "../../src/interfaces/IStaticsFlashLoan.sol";
@@ -110,6 +113,7 @@ contract StagedQuoterMock {
 contract DeployStaticsPhasesTest is Test {
     uint256 private constant PHASE_ONE_SELECTORS = 229;
     uint256 private constant PHASE_TWO_SELECTORS = 355;
+    uint256 private constant PHASE_TWO_WITH_CONVERSION_SELECTORS = 365;
     uint256 private constant PHASE_THREE_SELECTORS = 413;
     uint256 private constant PHASE_FOUR_SELECTORS = 440;
     bytes32 private constant PHASE_STORAGE_POSITION = keccak256("statics.storage.deployment.phases.v1");
@@ -171,7 +175,7 @@ contract DeployStaticsPhasesTest is Test {
         assertEq(targets.length, 1);
         _executeThroughTimelock(fixture.timelock, targets, values, payloads, keccak256("combined phase two"));
 
-        _assertManifest(diamond, 52, PHASE_TWO_SELECTORS + 9);
+        _assertManifest(diamond, 52, PHASE_TWO_WITH_CONVERSION_SELECTORS);
         _assertBasketMovementSelectorRouting(IDiamondLoupe(diamond), phaseTwo.parts);
         _assertPackedBasketAbi(IDiamondLoupe(diamond), phaseTwo.parts);
         _assertGlobalRewardSelection(diamond, stakedPosition, address(fixture.weth));
@@ -225,6 +229,7 @@ contract DeployStaticsPhasesTest is Test {
     function _assertBasketMovementSelectorRouting(IDiamondLoupe loupe, StaticsProtocolParts memory parts) private view {
         assertEq(loupe.facetAddress(IStaticsBasket.mint.selector), parts.basketMint);
         assertEq(loupe.facetAddress(IStaticsBasketConversion.mintBasketConversion.selector), parts.basketConversion);
+        assertEq(loupe.facetAddress(IStaticsBasketExecutionState.basketExecutionState.selector), parts.basketConversion);
         assertEq(
             loupe.facetAddress(IStaticsBasketCreditConversion.borrowToQuote.selector), parts.basketCreditConversion
         );

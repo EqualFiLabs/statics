@@ -110,7 +110,7 @@ and one PoolId-local output venue fee with no POL. Phase 2 adds baskets, credit,
 flash composition, and basket liquidity; Phase 3 adds Dollar; Phase 4 adds
 Morpho. The Basket hook queries currency reward eligibility directly, without
 loading full pool or basket views. The cumulative selector counts are 229, 355,
-413, and 440. The combined Phase 2 conversion cut installs 364 selectors.
+413, and 440. The combined Phase 2 conversion cut installs 365 selectors.
 Integrators can discover ERC-165 interfaces and individual selector routes on
 the live Diamond.
 

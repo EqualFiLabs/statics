@@ -332,10 +332,10 @@ def _qualified_references(coverage):
     counts = totals(rows)
     installers = {selector(signature): (name, signature, selector(error)) for name, signature, error in INSTALLERS}
     require(counts == coverage["counts"], "selector coverage counts drift")
-    expected = {"installed": SELECTOR_COUNT, "reads": 183, "writes": 181, "successful": 360,
-                "successfulReads": 183, "successfulWrites": 177, "revertOnly": 4, "unobserved": 0}
+    expected = {"installed": SELECTOR_COUNT, "reads": 184, "writes": 181, "successful": 361,
+                "successfulReads": 184, "successfulWrites": 177, "revertOnly": 4, "unobserved": 0}
     require(all(counts.get(key) == value for key, value in expected.items()),
-            "selector coverage must qualify 360 executions and exactly four installed-state rejections")
+            "selector coverage must qualify 361 executions and exactly four installed-state rejections")
     references = {}
     for selected, item in rows.items():
         observed = item["evidence"]

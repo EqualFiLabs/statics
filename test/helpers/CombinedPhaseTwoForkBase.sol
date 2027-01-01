@@ -116,6 +116,6 @@ abstract contract CombinedPhaseTwoForkBase is PublicHookUpgradeForkBase, ForkSaf
         for (uint256 i; i < facets.length; ++i) {
             selectors += facets[i].functionSelectors.length;
         }
-        assertEq(selectors, 364);
+        assertEq(selectors, 365);
     }
 }

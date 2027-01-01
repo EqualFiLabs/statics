@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HELPERS = ROOT / "scripts/phase-one-rehearsal/helpers"
 sys.path.insert(0, str(HELPERS))
 sys.path.append(str(Path(__file__).resolve().parent))
-from phase_two_pin import (BLOCK_ENV, HASH_ENV, CANDIDATE_ROLES, CONVERSION_ROLES, CONVERSION_SIGNATURES,
+from phase_two_pin import (BLOCK_ENV, HASH_ENV, CANDIDATE_ROLES, CONVERSION_ROLES, CONVERSION_FACET_SIGNATURES,
                            CONVERSION_ZAP_ARGS, CREDIT_FEE_SETTER, CREDIT_FEE_VIEW, CREDIT_SIGNATURES, FACET_COUNT, SELECTOR_COUNT, CHAIN_ID, capture_pin, fork_pin)
 from rehearsal_rpc import loopback_port, redact, rpc_identities, upstream_url
 
@@ -368,7 +368,7 @@ def check_combined_inventory(run, destination, code_at, candidate, commit, pin):
         raise ValueError("combined rehearsal facet inventory mismatch")
     conversion = facets["BasketConversionFacet"]
     if (conversion["address"] != candidate["conversionFacet"].lower()
-            or set(conversion["selectors"]) != {selector(signature) for signature in CONVERSION_SIGNATURES}):
+            or set(conversion["selectors"]) != {selector(signature) for signature in CONVERSION_FACET_SIGNATURES}):
         raise ValueError("combined rehearsal conversion facet or selectors drift")
     credit = facets["BasketCreditConversionFacet"]
     if (credit["address"] != candidate["basketCreditConversionFacet"].lower()

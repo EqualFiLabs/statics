@@ -16,7 +16,12 @@ import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientSta
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
-import {IStaticsBasketConversion, IStaticsBasketConversionDelivery} from "../interfaces/IStaticsBasketConversion.sol";
+import {IStaticsBasket} from "../interfaces/IStaticsBasket.sol";
+import {
+    IStaticsBasketConversion,
+    IStaticsBasketConversionDelivery,
+    IStaticsBasketExecutionState
+} from "../interfaces/IStaticsBasketConversion.sol";
 import {IStaticsBasketRewardLedger} from "../interfaces/IStaticsBasketRewardLedger.sol";
 import {IStaticsBasketToken} from "../interfaces/IStaticsBasketToken.sol";
 import {LibBasket} from "../libraries/LibBasket.sol";
@@ -28,7 +33,7 @@ import {LibGovernance} from "../libraries/LibGovernance.sol";
 import {LibProtocolPools} from "../libraries/LibProtocolPools.sol";
 
 /// @notice Conversion capabilities use existing basket identities, custody and fees.
-contract BasketConversionFacet is IStaticsBasketConversion, ReentrancyGuard {
+contract BasketConversionFacet is IStaticsBasketConversion, IStaticsBasketExecutionState, ReentrancyGuard {
     using SafeERC20 for IERC20;
     using PoolIdLibrary for PoolKey;
     using TransientStateLibrary for IPoolManager;
@@ -70,6 +75,15 @@ contract BasketConversionFacet is IStaticsBasketConversion, ReentrancyGuard {
             m.basketAsset,
             m.lifecycle == LibBasketMarkets.Lifecycle.Active && _hasRewardCustody(token)
         );
+    }
+
+    function basketExecutionState(uint256 basketId)
+        external
+        view
+        returns (IStaticsBasket.BasketStatus status, address[] memory assets)
+    {
+        LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
+        return (configured.status, configured.assets);
     }
 
     function createBasketConversionMarket(uint256 id, address quote, uint256 maximum, uint256 deadline)

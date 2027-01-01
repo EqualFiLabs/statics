@@ -19,7 +19,7 @@ import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {IStaticsBasket} from "../interfaces/IStaticsBasket.sol";
 import {IStaticsGovernance} from "../interfaces/IStaticsGovernance.sol";
-import {IStaticsBasketConversion} from "../interfaces/IStaticsBasketConversion.sol";
+import {IStaticsBasketConversion, IStaticsBasketExecutionState} from "../interfaces/IStaticsBasketConversion.sol";
 import {IStaticsBasketSettlement} from "../interfaces/IStaticsBasketSettlement.sol";
 import {
     BasketConversionRoute,
@@ -77,14 +77,15 @@ library LibBasketConversion {
         returns (Context memory c)
     {
         IStaticsBasketConversion.Market memory m = IStaticsBasketConversion(address(core)).basketConversionMarket(id);
-        IStaticsBasket.BasketView memory b = core.basket(m.basketId);
-        bool permitted = b.status == IStaticsBasket.BasketStatus.Active || repayment
-            && (b.status == IStaticsBasket.BasketStatus.Quarantined || b.status == IStaticsBasket.BasketStatus.ExitOnly);
+        (IStaticsBasket.BasketStatus status, address[] memory assets) =
+            IStaticsBasketExecutionState(address(core)).basketExecutionState(m.basketId);
+        bool permitted = status == IStaticsBasket.BasketStatus.Active || repayment
+            && (status == IStaticsBasket.BasketStatus.Quarantined || status == IStaticsBasket.BasketStatus.ExitOnly);
         if (
             !m.active || address(m.key.hooks) != hook || !permitted
                 || IStaticsGovernance(address(core)).protocolPoolSwapsBlocked(id)
         ) revert ConversionUnavailable();
-        c = Context(pm, core, id, m, hook, b.assets);
+        c = Context(pm, core, id, m, hook, assets);
     }
 
     function validateLimits(BasketConversionRequest memory request, uint256 assetCount) internal view {
@@ -133,6 +134,7 @@ library LibBasketConversion {
 
     function _validate(Context memory c, BasketConversionRoute[] memory paths, uint256 impairedMask) private view {
         if (paths.length != c.assets.length) revert InvalidConversionRoute();
+        bool quoteValidated;
         for (uint256 i; i < paths.length; ++i) {
             if (impairedMask & (uint256(1) << i) != 0) continue;
             BasketConversionRoute memory r = paths[i];
@@ -141,17 +143,17 @@ library LibBasketConversion {
                 n > 4 || r.currencies.length != n + 1 || r.hookData.length != n || r.currencies[0] != c.market.quote
                     || r.currencies[n] != c.assets[i]
             ) revert InvalidConversionRoute();
-            for (uint256 j; j <= n; ++j) {
+            if (!quoteValidated) {
+                _enforceRouteCurrency(c, impairedMask, c.market.quote);
+                quoteValidated = true;
+            }
+            for (uint256 j; j < n; ++j) {
                 address a = r.currencies[j];
-                if (a == address(0) || IStaticsBasketSettlement(address(c.core)).isBasketToken(a)) {
-                    revert InvalidConversionRoute();
-                }
-                if (impairedMask != 0) _enforceHealthyCurrency(c.assets, impairedMask, a);
-                for (uint256 p; p < j; ++p) {
-                    if (r.currencies[p] == a) revert InvalidConversionRoute();
-                }
-                if (j == n) continue;
                 address b = r.currencies[j + 1];
+                _enforceRouteCurrency(c, impairedMask, b);
+                for (uint256 p; p <= j; ++p) {
+                    if (r.currencies[p] == b) revert InvalidConversionRoute();
+                }
                 PoolKey memory k = r.pools[j];
                 if (
                     address(k.hooks) == c.hook || Currency.unwrap(k.currency0) != (a < b ? a : b)
@@ -159,6 +161,13 @@ library LibBasketConversion {
                 ) revert InvalidConversionRoute();
             }
         }
+    }
+
+    function _enforceRouteCurrency(Context memory c, uint256 impairedMask, address currency) private view {
+        if (currency == address(0) || IStaticsBasketSettlement(address(c.core)).isBasketToken(currency)) {
+            revert InvalidConversionRoute();
+        }
+        if (impairedMask != 0) _enforceHealthyCurrency(c.assets, impairedMask, currency);
     }
 
     function _enforceHealthyCurrency(address[] memory assets, uint256 impairedMask, address currency) private pure {
@@ -217,7 +226,7 @@ library LibBasketConversion {
                 || commitment != keccak256(abi.encode(id, basketId, shares, receiver, amounts))
         ) revert UnauthorizedConversionCallback();
         DELIVERY_SLOT.asBytes32().tstore(bytes32(0));
-        address[] memory assets = core.basket(basketId).assets;
+        (, address[] memory assets) = IStaticsBasketExecutionState(address(core)).basketExecutionState(basketId);
         for (uint256 i; i < assets.length; ++i) {
             pm.take(Currency.wrap(assets[i]), address(core), amounts[i]);
         }

@@ -14,9 +14,11 @@ HELPERS = ROOT / "scripts/phase-one-rehearsal/helpers"
 sys.path.insert(0, str(HELPERS))
 from chain_gas_policy import transaction_limit
 from execution_evidence import append, capture, local_rpc, require, save  # noqa: E402
-from phase_two_pin import (CANDIDATE_ROLES as ROLES, CONVERSION_SIGNATURES, CONVERSION_ZAP_ARGS, CREDIT_FEE_SETTER,
+from phase_two_pin import (CANDIDATE_ROLES as ROLES, CONVERSION_FACET_SIGNATURES, CONVERSION_SIGNATURES, CONVERSION_ZAP_ARGS,
+                           CREDIT_FEE_SETTER,
                            CREDIT_FEE_VIEW, CREDIT_SIGNATURES, DEFAULT_CREDIT_FEE_SPLIT,
                            FACET_COUNT, SELECTOR_COUNT, BLOCK_ENV, HASH_ENV, CHAIN_ID, fork_pin)
+from coverage_baskets import validate_execution_state
 from wallet_evidence import validate_wallet_summary
 from selector_evidence import validate_coverage
 from outcome_evidence import validate_outcomes
@@ -268,7 +270,7 @@ def selector_inventory(simulated):
             result[selected] = entry["artifact"]
     require(facets == FACET_COUNT and len(result) == SELECTOR_COUNT, "frozen selector inventory incomplete")
     require({selected for selected, name in result.items() if name == "BasketConversionFacet"} ==
-            {selector(signature) for signature in CONVERSION_SIGNATURES},
+            {selector(signature) for signature in CONVERSION_FACET_SIGNATURES},
             "frozen conversion selector routing differs")
     require({selected for selected, name in result.items() if name == "BasketCreditConversionFacet"} ==
             {selector(signature) for signature in CREDIT_SIGNATURES},
@@ -838,6 +840,7 @@ class Preflight:
         require(self.scalar(core, "isBasketDistributor(uint256,address)(bool)", basket, zap),
                 "scoped zap approval is missing")
         reviewed = json.loads((ROOT / "test/fixtures/basket-conversion/routes-16.json").read_text())["routes"][:2]
+        validate_execution_state(self, core, basket, [leg["token"] for leg in reviewed])
         state_view = chain["contracts"]["stateView"]["address"]
         for leg in reviewed:
             require(balance(leg["token"]) == 0, "conversion payer already holds a constituent")

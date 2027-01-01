@@ -7,7 +7,11 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
 import {IStaticsProtocolPools} from "../../src/interfaces/IStaticsProtocolPools.sol";
-import {IStaticsBasketConversion} from "../../src/interfaces/IStaticsBasketConversion.sol";
+import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
+import {
+    IStaticsBasketConversion,
+    IStaticsBasketExecutionState
+} from "../../src/interfaces/IStaticsBasketConversion.sol";
 import {BasketConversionFacet} from "../../src/facets/BasketConversionFacet.sol";
 import {StaticsSelectors} from "../../src/libraries/StaticsSelectors.sol";
 import {LibBasketMarkets} from "../../src/libraries/LibBasketMarkets.sol";
@@ -56,6 +60,31 @@ contract BasketConversionFacetTest is StaticsTestBase {
         );
         conversion.createBasketConversionMarket(preConversionBasket, address(quote), 0, block.timestamp);
         assertEq(baskets.quoteMint(preConversionBasket, 1 ether).length, 2);
+    }
+
+    function testExecutionStateReadsExistingBasketAndTracksLifecycle() public {
+        IStaticsBasketExecutionState viewFacet = IStaticsBasketExecutionState(address(diamond));
+        (IStaticsBasket.BasketStatus status, address[] memory assets) =
+            viewFacet.basketExecutionState(preConversionBasket);
+        assertEq(uint256(status), uint256(IStaticsBasket.BasketStatus.Active));
+        assertEq(assets.length, 2);
+        assertEq(assets[0], address(assetA));
+        assertEq(assets[1], address(assetB));
+
+        vm.prank(guardian);
+        governance.quarantineBasket(preConversionBasket);
+        address[] memory currentAssets;
+        (status, currentAssets) = viewFacet.basketExecutionState(preConversionBasket);
+        assertEq(uint256(status), uint256(IStaticsBasket.BasketStatus.Quarantined));
+        assertEq(currentAssets, assets);
+        governance.decommissionBasket(preConversionBasket);
+        (status, currentAssets) = viewFacet.basketExecutionState(preConversionBasket);
+        assertEq(uint256(status), uint256(IStaticsBasket.BasketStatus.ExitOnly));
+        assertEq(currentAssets, assets);
+
+        uint256 invalid = baskets.basketCount();
+        vm.expectRevert(abi.encodeWithSignature("BasketNotFound(uint256)", invalid));
+        viewFacet.basketExecutionState(invalid);
     }
 
     function testNewZapMustMatchTheBasketsFixedRewardExclusions() public {
