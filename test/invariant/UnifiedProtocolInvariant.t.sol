@@ -460,8 +460,9 @@ contract UnifiedProtocolHandler is Test, IERC721Receiver, IERC1155Receiver {
         creditBurnedShares[loan.basketId] += burnedShares;
         uint256 penaltyBps = BASKETS.basket(loan.basketId).recoveryPenaltyBps;
         for (uint256 i; i < loan.assets.length; ++i) {
-            creditDefaultCost[loan.basketId][loan.assets[i]] +=
-                SelectiveCreditInvariantOracle.recoveryCost(loan.principals[i], penaltyBps);
+            creditDefaultCost[
+                loan.basketId
+            ][loan.assets[i]] += SelectiveCreditInvariantOracle.recoveryCost(loan.principals[i], penaltyBps);
         }
     }
 
@@ -573,13 +574,15 @@ contract UnifiedProtocolHandler is Test, IERC721Receiver, IERC1155Receiver {
     function _accountReservationsHash(bytes32 account) private view returns (bytes32) {
         uint256 basketId = account == FIRST_BASKET_ACCOUNT ? FIRST_BASKET_ID : SECOND_BASKET_ID;
         bytes32 recovery = SelectiveCreditInvariantOracle.recoveryAccount(basketId);
-        bytes32 recovering = keccak256(abi.encode(
-            CUSTODY.reservedByAccount(recovery, address(WETH)),
-            CUSTODY.reservedByAccount(recovery, address(SENDER_EXTRA)),
-            CUSTODY.reservedByAccount(recovery, address(REENTRANT)),
-            CUSTODY.reservedByAccount(recovery, FIRST_BASKET_TOKEN),
-            CUSTODY.reservedByAccount(recovery, SECOND_BASKET_TOKEN)
-        ));
+        bytes32 recovering = keccak256(
+            abi.encode(
+                CUSTODY.reservedByAccount(recovery, address(WETH)),
+                CUSTODY.reservedByAccount(recovery, address(SENDER_EXTRA)),
+                CUSTODY.reservedByAccount(recovery, address(REENTRANT)),
+                CUSTODY.reservedByAccount(recovery, FIRST_BASKET_TOKEN),
+                CUSTODY.reservedByAccount(recovery, SECOND_BASKET_TOKEN)
+            )
+        );
         return keccak256(
             abi.encode(
                 CUSTODY.reservedByAccount(account, address(WETH)),
@@ -1112,15 +1115,14 @@ contract NestedSelectiveCreditInvariantTest is StaticsTestBase {
     }
 
     function _launchNestedFixture(IStaticsBasket.CreateBasketParams memory params)
-        private returns (uint256 basketId, address token)
+        private
+        returns (uint256 basketId, address token)
     {
         IStaticsBasket.PoolLaunchParams[] memory pools = new IStaticsBasket.PoolLaunchParams[](2);
         for (uint256 i; i < 2; ++i) {
             pools[i] = IStaticsBasket.PoolLaunchParams(3000, 10, DEFAULT_LAUNCH_SQRT_PRICE, 0, false);
         }
-        return baskets.createBasket{value: basketAdmin.creationFee()}(
-            params, pools, new uint256[](2), block.timestamp
-        );
+        return baskets.createBasket{value: basketAdmin.creationFee()}(params, pools, new uint256[](2), block.timestamp);
     }
 
     function _mintShares(uint256 basketId, address receiver, uint256 amount) private {

@@ -27,7 +27,8 @@ library SelectiveCreditInvariantOracle {
     }
 
     function assertBasket(address diamond, uint256 basketId, address[] memory owners, uint256[] memory loanIds)
-        internal view
+        internal
+        view
     {
         Context memory ctx;
         ctx.diamond = diamond;
@@ -42,7 +43,9 @@ library SelectiveCreditInvariantOracle {
         for (uint256 i; i < count; ++i) {
             ctx.impaired[i] = IStaticsBasketImpairment(diamond).isBasketAssetImpaired(basketId, ctx.basket.assets[i]);
         }
-        for (uint256 i; i < owners.length; ++i) _assertWallet(ctx, owners[i], loanIds);
+        for (uint256 i; i < owners.length; ++i) {
+            _assertWallet(ctx, owners[i], loanIds);
+        }
         _assertBacking(ctx);
     }
 
@@ -81,7 +84,9 @@ library SelectiveCreditInvariantOracle {
     }
 
     function _sumLoans(Context memory ctx, address owner, uint256[] memory loanIds)
-        private view returns (uint256[] memory principal, uint256[] memory requirement)
+        private
+        view
+        returns (uint256[] memory principal, uint256[] memory requirement)
     {
         uint256 count = ctx.basket.assets.length;
         principal = new uint256[](count);

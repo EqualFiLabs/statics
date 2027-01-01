@@ -188,9 +188,7 @@ contract CreditBackingFlowFV is BasketImpairmentTestBase {
         vm.stopPrank();
         bytes32 before = _state();
         vm.expectRevert(
-            abi.encodeWithSelector(
-                LibLoanSettlement.InexactLoanPayment.selector, address(bad), fees[1] + 1, fees[1]
-            )
+            abi.encodeWithSelector(LibLoanSettlement.InexactLoanPayment.selector, address(bad), fees[1] + 1, fees[1])
         );
         vm.prank(alice);
         lending.extend(loanId, shortSecond);

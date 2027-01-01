@@ -426,8 +426,10 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
         for (uint256 i; i < gross.length; ++i) {
             gross[i] = _backing(COLLATERAL * 9500 / 10_000, gross[i]);
         }
-        return IStaticsLending.Draw(f.basketId, false, 0, LibPackedAmounts.pack(gross),
-                                   IERC20(f.token).balanceOf(alice), "");
+        return
+            IStaticsLending.Draw(
+                f.basketId, false, 0, LibPackedAmounts.pack(gross), IERC20(f.token).balanceOf(alice), ""
+            );
     }
 
     function _directBorrow(Fixture memory f) private returns (uint256 loanId) {
@@ -558,8 +560,11 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
     }
 
     function _creditBooks(Fixture memory f, uint256 loanId, uint256 sibling) private view returns (bytes32 state) {
-        state = keccak256(abi.encode(_loanState(loanId), _loanState(sibling), _shareBooks(f.token),
-                                    lending.walletCredit(f.basketId, alice)));
+        state = keccak256(
+            abi.encode(
+                _loanState(loanId), _loanState(sibling), _shareBooks(f.token), lending.walletCredit(f.basketId, alice)
+            )
+        );
         address[] memory assets = baskets.basket(f.basketId).assets;
         for (uint256 i; i < assets.length; ++i) {
             state = keccak256(abi.encode(state, _currencyBooks(f, assets[i])));

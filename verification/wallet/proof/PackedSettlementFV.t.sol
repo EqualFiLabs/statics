@@ -171,9 +171,8 @@ contract PackedSettlementFV is Test {
         bytes memory invalid = overpay ? _creditAmounts(256, 50) : _creditAmounts(30, 49);
         (bool ok, bytes memory failure) = address(host).call(abi.encodeCall(credit.extend, (loanId, invalid)));
         if (overpay) {
-            bytes memory expected = abi.encodeWithSelector(
-                LibLoanSettlement.InexactLoanPayment.selector, address(assets[0]), 30, 256
-            );
+            bytes memory expected =
+                abi.encodeWithSelector(LibLoanSettlement.InexactLoanPayment.selector, address(assets[0]), 30, 256);
             assert(!ok && keccak256(failure) == keccak256(expected));
             assert(_snapshot() == before);
         } else {

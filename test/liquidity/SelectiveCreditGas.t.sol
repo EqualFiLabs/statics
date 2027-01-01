@@ -129,9 +129,8 @@ contract SelectiveCreditGasTest is StaticsTestBase {
         uint256[] memory gross = _amounts(2 ether, false);
         IStaticsLending.Draw memory draw = _draw(gross, false, 0);
         uint256 priorFees = holderRewards.basketHolderRewardReserve(basketId, assets[0]);
-        bytes memory result = _measure(
-            alice, address(lending), abi.encodeCall(lending.borrow, (draw, alice)), "originate-all"
-        );
+        bytes memory result =
+            _measure(alice, address(lending), abi.encodeCall(lending.borrow, (draw, alice)), "originate-all");
         uint256[] memory net;
         (loanId, net) = abi.decode(result, (uint256, uint256[]));
         assertEq(lending.loan(loanId).principals, gross);
@@ -144,9 +143,8 @@ contract SelectiveCreditGasTest is StaticsTestBase {
     function _increase(uint256 loanId) private {
         IStaticsLending.Draw memory draw = _draw(_amounts(0.5 ether, false), true, loanId);
         uint40 maturity = lending.loan(loanId).maturity;
-        bytes memory result = _measure(
-            alice, address(lending), abi.encodeCall(lending.borrow, (draw, alice)), "increase-all"
-        );
+        bytes memory result =
+            _measure(alice, address(lending), abi.encodeCall(lending.borrow, (draw, alice)), "increase-all");
         (uint256 updated,) = abi.decode(result, (uint256, uint256[]));
         assertEq(updated, loanId);
         assertEq(lending.loan(updated).maturity, maturity);
@@ -157,7 +155,10 @@ contract SelectiveCreditGasTest is StaticsTestBase {
         uint40 maturity = lending.loan(loanId).maturity;
         (, uint256[] memory amounts) = lending.quoteExtension(loanId);
         bytes memory result = _measure(
-            alice, address(lending), abi.encodeCall(lending.extend, (loanId, LibPackedAmounts.pack(amounts))), "extend-all"
+            alice,
+            address(lending),
+            abi.encodeCall(lending.extend, (loanId, LibPackedAmounts.pack(amounts))),
+            "extend-all"
         );
         assertEq(abi.decode(result, (uint256[])), amounts);
         assertGt(lending.loan(loanId).maturity, maturity);
@@ -191,9 +192,8 @@ contract SelectiveCreditGasTest is StaticsTestBase {
 
     function _benchmarkSelective() private {
         IStaticsLending.Draw memory draw = _draw(_amounts(2 ether, true), false, 0);
-        bytes memory result = _measure(
-            alice, address(lending), abi.encodeCall(lending.borrow, (draw, alice)), "originate-one"
-        );
+        bytes memory result =
+            _measure(alice, address(lending), abi.encodeCall(lending.borrow, (draw, alice)), "originate-one");
         (uint256 first,) = abi.decode(result, (uint256, uint256[]));
         _measureRecovery(first, "recover-one");
 
@@ -221,7 +221,9 @@ contract SelectiveCreditGasTest is StaticsTestBase {
         uint256 available = IERC20(claimed).balanceOf(alice);
         bytes32 recovery = LibCustody.basketRecoveryAccount(basketId);
         uint256 reserved = custody.reservedByAccount(recovery, claimed);
-        _measure(alice, address(lending), abi.encodeCall(lending.claimReleased, (basketId, claimed, claim)), "claim-one");
+        _measure(
+            alice, address(lending), abi.encodeCall(lending.claimReleased, (basketId, claimed, claim)), "claim-one"
+        );
         assertEq(IERC20(claimed).balanceOf(alice), available + claim);
         assertEq(custody.reservedByAccount(recovery, claimed), reserved - claim);
     }
@@ -241,7 +243,9 @@ contract SelectiveCreditGasTest is StaticsTestBase {
     }
 
     function _draw(uint256[] memory amounts, bool increase, uint256 loanId)
-        private view returns (IStaticsLending.Draw memory)
+        private
+        view
+        returns (IStaticsLending.Draw memory)
     {
         return IStaticsLending.Draw(
             basketId, increase, loanId, LibPackedAmounts.pack(amounts), basketToken.balanceOf(alice), ""
@@ -251,11 +255,14 @@ contract SelectiveCreditGasTest is StaticsTestBase {
     function _amounts(uint256 scaledShares, bool oneLeg) private view returns (uint256[] memory amounts) {
         amounts = new uint256[](assets.length);
         uint256 selected = oneLeg ? 1 : amounts.length;
-        for (uint256 i; i < selected; ++i) amounts[i] = bundle[i] * scaledShares / 1 ether;
+        for (uint256 i; i < selected; ++i) {
+            amounts[i] = bundle[i] * scaledShares / 1 ether;
+        }
     }
 
     function _measure(address actor, address target, bytes memory callData, string memory label)
-        private returns (bytes memory result)
+        private
+        returns (bytes memory result)
     {
         vm.record();
         vm.prank(actor);
@@ -268,10 +275,11 @@ contract SelectiveCreditGasTest is StaticsTestBase {
                 revert(add(result, 32), mload(result))
             }
         }
-        Measurement memory value = Measurement(
-            used, _writes(address(diamond)), _writes(address(basketToken)), _writes(rewardLedger), 0
-        );
-        for (uint256 i; i < assets.length; ++i) value.assetWrites += _writes(assets[i]);
+        Measurement memory value =
+            Measurement(used, _writes(address(diamond)), _writes(address(basketToken)), _writes(rewardLedger), 0);
+        for (uint256 i; i < assets.length; ++i) {
+            value.assetWrites += _writes(assets[i]);
+        }
         _report(label, value);
     }
 
@@ -282,13 +290,25 @@ contract SelectiveCreditGasTest is StaticsTestBase {
 
     function _report(string memory label, Measurement memory value) private {
         string memory row = string.concat(
-            "credit-gas selective assets=", vm.toString(assets.length), " unrelated=", vm.toString(unrelatedLoans),
-            " op=", label, " gas=", vm.toString(value.gasUsed)
+            "credit-gas selective assets=",
+            vm.toString(assets.length),
+            " unrelated=",
+            vm.toString(unrelatedLoans),
+            " op=",
+            label,
+            " gas=",
+            vm.toString(value.gasUsed)
         );
         emit log(string.concat(
-            row, " diamond-writes=", vm.toString(value.diamondWrites),
-            " share-writes=", vm.toString(value.tokenWrites), " reward-ledger-writes=", vm.toString(value.ledgerWrites),
-            " constituent-writes=", vm.toString(value.assetWrites)
-        ));
+                row,
+                " diamond-writes=",
+                vm.toString(value.diamondWrites),
+                " share-writes=",
+                vm.toString(value.tokenWrites),
+                " reward-ledger-writes=",
+                vm.toString(value.ledgerWrites),
+                " constituent-writes=",
+                vm.toString(value.assetWrites)
+            ));
     }
 }

@@ -250,8 +250,9 @@ contract BasketWalletHandler is Test {
         totalCreditBurned += burned;
         uint256 penaltyBps = baskets.basket(basketId).recoveryPenaltyBps;
         for (uint256 i; i < 2; ++i) {
-            history[loan.borrower].defaultCost[assets[i]] +=
-                SelectiveCreditInvariantOracle.recoveryCost(loan.principals[i], penaltyBps);
+            history[loan.borrower].defaultCost[
+                assets[i]
+            ] += SelectiveCreditInvariantOracle.recoveryCost(loan.principals[i], penaltyBps);
         }
         _forgetLoan(index);
     }
@@ -351,11 +352,18 @@ contract BasketWalletHandler is Test {
     }
 
     function creditHistory(address owner, address asset)
-        external view returns (uint256 burned, uint256 costs, uint256 spent, uint256 atMark, uint256 markedPrincipal)
+        external
+        view
+        returns (uint256 burned, uint256 costs, uint256 spent, uint256 atMark, uint256 markedPrincipal)
     {
         RecoveryHistory storage book = history[owner];
-        return (book.burnedShares, book.defaultCost[asset], book.withdrawn[asset],
-                book.markBurnedShares[asset], book.markPrincipal[asset]);
+        return (
+            book.burnedShares,
+            book.defaultCost[asset],
+            book.withdrawn[asset],
+            book.markBurnedShares[asset],
+            book.markPrincipal[asset]
+        );
     }
 
     function rejectUnapprovedOffset(uint256 loanSeed) external {
@@ -370,16 +378,24 @@ contract BasketWalletHandler is Test {
     }
 
     function _state(uint256 loanId, address owner) private view returns (bytes32 digest) {
-        digest = keccak256(abi.encode(
-            lending.loan(loanId), lending.walletCredit(basketId, owner), IERC20(address(token)).totalSupply()
-        ));
+        digest = keccak256(
+            abi.encode(
+                lending.loan(loanId), lending.walletCredit(basketId, owner), IERC20(address(token)).totalSupply()
+            )
+        );
         IStaticsCustody custody = IStaticsCustody(diamond);
         for (uint256 i; i < 2; ++i) {
             address asset = assets[i];
-            digest = keccak256(abi.encode(
-                digest, ledger.earned(owner, asset), baskets.vaultBalance(basketId, asset),
-                custody.globalReservedByToken(asset), IERC20(asset).balanceOf(diamond), IERC20(asset).balanceOf(owner)
-            ));
+            digest = keccak256(
+                abi.encode(
+                    digest,
+                    ledger.earned(owner, asset),
+                    baskets.vaultBalance(basketId, asset),
+                    custody.globalReservedByToken(asset),
+                    IERC20(asset).balanceOf(diamond),
+                    IERC20(asset).balanceOf(owner)
+                )
+            );
         }
     }
 
@@ -499,9 +515,13 @@ contract BasketWalletStateInvariantTest is CanonicalPoolTestBase {
 
     function invariantConstituentBackingMatchesAllRecordedPrincipal() public view {
         uint256[] memory loans = new uint256[](handler.loanCount());
-        for (uint256 i; i < loans.length; ++i) loans[i] = handler.loanAt(i);
+        for (uint256 i; i < loans.length; ++i) {
+            loans[i] = handler.loanAt(i);
+        }
         address[] memory owners = new address[](actors.length);
-        for (uint256 i; i < actors.length; ++i) owners[i] = actors[i];
+        for (uint256 i; i < actors.length; ++i) {
+            owners[i] = actors[i];
+        }
         SelectiveCreditInvariantOracle.assertBasket(address(diamond), basketId, owners, loans);
     }
 

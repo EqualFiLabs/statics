@@ -39,9 +39,8 @@ contract SelectiveCreditFlowFV is StaticsTestBase {
         }
         // Keep the initial supply entirely in the borrower wallet so a full
         // exit exercises the zero-supply claim path alongside recovery custody.
-        (id, token) = baskets.createBasket{value: basketAdmin.creationFee()}(
-            params, pools, new uint256[](2), block.timestamp
-        );
+        (id, token) =
+            baskets.createBasket{value: basketAdmin.creationFee()}(params, pools, new uint256[](2), block.timestamp);
         _fundAndApprove(alice, 100 ether, 100 ether);
         _fundAndApprove(bob, 100 ether, 100 ether);
         bytes memory maximums = LibPackedAmounts.pack(baskets.quoteMint(id, 10 ether));
@@ -98,7 +97,9 @@ contract SelectiveCreditFlowFV is StaticsTestBase {
         _reject(
             alice,
             abi.encodeCall(lending.borrow, (draw, alice)),
-            abi.encodeWithSelector(LibBasketCreditQuote.ReleasedBackingLimitExceeded.selector, address(bad), 1 ether, 1 ether - 1)
+            abi.encodeWithSelector(
+                LibBasketCreditQuote.ReleasedBackingLimitExceeded.selector, address(bad), 1 ether, 1 ether - 1
+            )
         );
         assertEq(_economicState(), beforeFailure);
         draw.maxReleasedBackingUsed = _pack(0, 1 ether);
@@ -115,8 +116,11 @@ contract SelectiveCreditFlowFV is StaticsTestBase {
     function _settleReleasedBacking(uint256 second, uint256 third) private {
         bytes memory offset = _pack(0, 0.4 ether);
         bytes32 beforeFailure = _economicState();
-        _reject(bob, abi.encodeCall(lending.offset, (second, offset)),
-                abi.encodeWithSelector(LibLoanSettlement.UnauthorizedBorrower.selector, second, bob));
+        _reject(
+            bob,
+            abi.encodeCall(lending.offset, (second, offset)),
+            abi.encodeWithSelector(LibLoanSettlement.UnauthorizedBorrower.selector, second, bob)
+        );
         assertEq(_economicState(), beforeFailure);
 
         uint256 physical = bad.balanceOf(address(diamond));
@@ -138,8 +142,11 @@ contract SelectiveCreditFlowFV is StaticsTestBase {
         lending.repay(second, closePayment);
 
         IStaticsLending.Draw memory reopen = _draw(true, second, 0, 0.1 ether, 0, 1 ether);
-        _reject(alice, abi.encodeCall(lending.borrow, (reopen, alice)),
-                abi.encodeWithSelector(LibLending.LoanNotFound.selector, second));
+        _reject(
+            alice,
+            abi.encodeCall(lending.borrow, (reopen, alice)),
+            abi.encodeWithSelector(LibLending.LoanNotFound.selector, second)
+        );
         closePayment = _pack(0, 0.95 ether);
         vm.prank(bob);
         lending.repay(third, closePayment);
@@ -172,8 +179,11 @@ contract SelectiveCreditFlowFV is StaticsTestBase {
         assertEq(keccak256(abi.encode(lending.loan(second))), keccak256(abi.encode(sibling)));
 
         vm.warp(original.maturity);
-        _reject(alice, abi.encodeCall(lending.borrow, (increase, alice)),
-                abi.encodeWithSelector(LibBasketCreditQuote.LoanExpired.selector, first, original.maturity));
+        _reject(
+            alice,
+            abi.encodeCall(lending.borrow, (increase, alice)),
+            abi.encodeWithSelector(LibBasketCreditQuote.LoanExpired.selector, first, original.maturity)
+        );
         (, uint256[] memory fees) = lending.quoteExtension(first);
         bytes memory extension = LibPackedAmounts.pack(fees);
         vm.prank(alice);
@@ -214,10 +224,16 @@ contract SelectiveCreditFlowFV is StaticsTestBase {
         lending.closeImpaired(second);
         assertEq(_reserve(address(bad)), frozen);
         assertEq(lending.walletCredit(id, alice).frozenBacking[1], frozen);
-        _reject(alice, abi.encodeCall(lending.claimReleased, (id, address(bad), 1)),
-                abi.encodeWithSelector(LibBasketCreditQuote.ImpairedCreditAsset.selector, address(bad)));
-        _reject(bob, abi.encodeCall(lending.closeImpaired, (second)),
-                abi.encodeWithSelector(LibLending.LoanNotFound.selector, second));
+        _reject(
+            alice,
+            abi.encodeCall(lending.claimReleased, (id, address(bad), 1)),
+            abi.encodeWithSelector(LibBasketCreditQuote.ImpairedCreditAsset.selector, address(bad))
+        );
+        _reject(
+            bob,
+            abi.encodeCall(lending.closeImpaired, (second)),
+            abi.encodeWithSelector(LibLending.LoanNotFound.selector, second)
+        );
     }
 
     function _claimAfterFinalRedemption() private {
@@ -230,8 +246,11 @@ contract SelectiveCreditFlowFV is StaticsTestBase {
         assertEq(_reserve(address(bad)), claim);
         uint256 borrower = bad.balanceOf(alice);
         uint256 payer = bad.balanceOf(bob);
-        _reject(bob, abi.encodeCall(lending.claimReleased, (id, address(bad), claim)),
-                abi.encodeWithSelector(LibLoanSettlement.InsufficientReleasedBacking.selector, address(bad), claim, 0));
+        _reject(
+            bob,
+            abi.encodeCall(lending.claimReleased, (id, address(bad), claim)),
+            abi.encodeWithSelector(LibLoanSettlement.InsufficientReleasedBacking.selector, address(bad), claim, 0)
+        );
         vm.prank(alice);
         lending.claimReleased(id, address(bad), claim);
         assertEq(bad.balanceOf(alice), borrower + claim);
@@ -262,7 +281,9 @@ contract SelectiveCreditFlowFV is StaticsTestBase {
     }
 
     function _draw(bool increase, uint256 loanId, uint256 first, uint256 second, uint256 cap, uint256 releasedCap)
-        private view returns (IStaticsLending.Draw memory)
+        private
+        view
+        returns (IStaticsLending.Draw memory)
     {
         return IStaticsLending.Draw(id, increase, loanId, _pack(first, second), cap, _pack(0, releasedCap));
     }
@@ -275,19 +296,31 @@ contract SelectiveCreditFlowFV is StaticsTestBase {
     }
 
     function _frozenState() private view returns (bytes32) {
-        return keccak256(abi.encode(
-            lending.walletCredit(id, alice), baskets.vaultBalance(id, address(bad)),
-            _reserve(address(bad)), custody.globalReservedByToken(address(bad))
-        ));
+        return keccak256(
+            abi.encode(
+                lending.walletCredit(id, alice),
+                baskets.vaultBalance(id, address(bad)),
+                _reserve(address(bad)),
+                custody.globalReservedByToken(address(bad))
+            )
+        );
     }
 
     function _economicState() private view returns (bytes32) {
-        return keccak256(abi.encode(
-            lending.walletCredit(id, alice), _token().totalSupply(),
-            baskets.vaultBalance(id, address(assetA)), baskets.vaultBalance(id, address(bad)),
-            custody.globalReservedByToken(address(assetA)), custody.globalReservedByToken(address(bad)),
-            _reserve(address(assetA)), _reserve(address(bad)), assetA.balanceOf(bob), bad.balanceOf(bob)
-        ));
+        return keccak256(
+            abi.encode(
+                lending.walletCredit(id, alice),
+                _token().totalSupply(),
+                baskets.vaultBalance(id, address(assetA)),
+                baskets.vaultBalance(id, address(bad)),
+                custody.globalReservedByToken(address(assetA)),
+                custody.globalReservedByToken(address(bad)),
+                _reserve(address(assetA)),
+                _reserve(address(bad)),
+                assetA.balanceOf(bob),
+                bad.balanceOf(bob)
+            )
+        );
     }
 
     function _reserve(address asset) private view returns (uint256) {

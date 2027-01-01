@@ -22,7 +22,11 @@ import {QuoteManagerFV, ZapHostFV} from "./ZapFV.t.sol";
 // points and their shared loan and custody libraries are production code.
 // Governance and basket-market installation are fixture configuration.
 contract QuoteCreditHostFV is
-    ZapHostFV, LendingFacet, LendingRecoveryFacet, BasketCreditConversionFacet, BasketCreditPaymentFacet
+    ZapHostFV,
+    LendingFacet,
+    LendingRecoveryFacet,
+    BasketCreditConversionFacet,
+    BasketCreditPaymentFacet
 {
     function setTerms(bool chargesExtension) external {
         LibBasket.Basket storage b = LibBasket.basketStorage().baskets[0];

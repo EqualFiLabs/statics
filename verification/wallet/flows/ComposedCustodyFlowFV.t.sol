@@ -190,9 +190,8 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
         uint256[] memory gross = new uint256[](2);
         gross[0] = _backing(b, 0, quantity / 2);
         gross[1] = _backing(b, 1, quantity / 2);
-        IStaticsLending.Draw memory draw = IStaticsLending.Draw(
-            b.id, false, 0, LibPackedAmounts.pack(gross), supply, ""
-        );
+        IStaticsLending.Draw memory draw =
+            IStaticsLending.Draw(b.id, false, 0, LibPackedAmounts.pack(gross), supply, "");
         vm.prank(b.owner);
         (uint256 loanId, uint256[] memory received) = lending.borrow(draw, b.owner);
         Loan storage l = loans[index];

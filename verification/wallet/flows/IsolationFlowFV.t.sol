@@ -190,9 +190,8 @@ contract IsolationFlowFV is StaticsTestBase {
         uint256[] memory gross = new uint256[](2);
         gross[0] = _backing(b, 0, amount * 9500 / 10_000);
         gross[1] = _backing(b, 1, amount * 9500 / 10_000);
-        IStaticsLending.Draw memory draw = IStaticsLending.Draw(
-            b.id, false, 0, LibPackedAmounts.pack(gross), amount, ""
-        );
+        IStaticsLending.Draw memory draw =
+            IStaticsLending.Draw(b.id, false, 0, LibPackedAmounts.pack(gross), amount, "");
         vm.prank(b.holder);
         (uint256 loanId, uint256[] memory received) = lending.borrow(draw, b.holder);
         b.loanId = loanId;

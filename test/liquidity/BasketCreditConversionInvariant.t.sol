@@ -9,9 +9,7 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {IStaticsBasketCreditConversion} from "../../src/interfaces/IStaticsBasketCreditConversion.sol";
-import {
-    BasketConversionRequest, BasketConversionRoute
-} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
+import {BasketConversionRequest, BasketConversionRoute} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
 import {IStaticsCustody} from "../../src/interfaces/IStaticsCustody.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
@@ -119,7 +117,8 @@ contract BasketCreditConversionInvariantTest is BasketConversionTestBase {
     }
 
     function _measureDirect(Fixture memory f, uint256 loanId, address asset, uint256 amount, bytes memory payment)
-        private returns (bytes32 expected)
+        private
+        returns (bytes32 expected)
     {
         uint256 cursor = vm.snapshotState();
         MockERC20(asset).mint(bob, amount);
@@ -150,10 +149,15 @@ contract BasketCreditConversionInvariantTest is BasketConversionTestBase {
         IStaticsCustody custody = IStaticsCustody(address(diamond));
         for (uint256 i; i < loan.assets.length; ++i) {
             address asset = loan.assets[i];
-            digest = keccak256(abi.encode(
-                digest, baskets.vaultBalance(f.basketId, asset), custody.globalReservedByToken(asset),
-                IERC20(asset).balanceOf(address(diamond)), holderRewards.basketHolderRewardReserve(f.basketId, asset)
-            ));
+            digest = keccak256(
+                abi.encode(
+                    digest,
+                    baskets.vaultBalance(f.basketId, asset),
+                    custody.globalReservedByToken(asset),
+                    IERC20(asset).balanceOf(address(diamond)),
+                    holderRewards.basketHolderRewardReserve(f.basketId, asset)
+                )
+            );
         }
     }
 
@@ -219,7 +223,9 @@ contract BasketCreditConversionInvariantTest is BasketConversionTestBase {
         for (uint256 pick; pick < markets.length; ++pick) {
             Fixture memory f = abi.decode(markets[pick], (Fixture));
             uint256 count;
-            for (uint256 i; i < loans[pick].length; ++i) if (loans[pick][i].active) ++count;
+            for (uint256 i; i < loans[pick].length; ++i) {
+                if (loans[pick][i].active) ++count;
+            }
             uint256[] memory ids = new uint256[](count);
             uint256 next;
             for (uint256 i; i < loans[pick].length; ++i) {

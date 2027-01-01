@@ -389,11 +389,8 @@ contract IsolationFV is Test {
     }
 
     function _assertOpening(uint256 id) private view {
-        LibLending.Loan memory opened = LibLending.Loan({
-            borrower: _owner(id),
-            basketId: id,
-            maturity: uint40(MATURE + 1 hours)
-        });
+        LibLending.Loan memory opened =
+            LibLending.Loan({borrower: _owner(id), basketId: id, maturity: uint40(MATURE + 1 hours)});
         assert(
             host.loanDigest(id)
                 == keccak256(abi.encode(opened, _multiple(id, 0) * _debt(id), _multiple(id, 1) * _debt(id)))
