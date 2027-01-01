@@ -577,6 +577,7 @@
     {"id": "65e5cfad7583bb37de79d8d3", "check": "unused-return", "impact": "Medium", "classification": "INTENTIONAL", "occurrences": 1},
     {"id": "c1ac680edf71077f8ae03627", "check": "unused-return", "impact": "Medium", "classification": "INTENTIONAL", "occurrences": 1},
     {"id": "c3433ed8bc9ea555a9c8f105", "check": "unused-return", "impact": "Medium", "classification": "INTENTIONAL", "occurrences": 1},
+    {"id": "302f7f65adbbf60c579774c9", "check": "unused-return", "impact": "Medium", "classification": "INTENTIONAL", "occurrences": 1},
     {"id": "0710739e389161b663c79632", "check": "calls-loop", "impact": "Low", "classification": "INTENTIONAL", "occurrences": 2},
     {"id": "0a82ea6908842a930da1e981", "check": "calls-loop", "impact": "Low", "classification": "INTENTIONAL", "occurrences": 1},
     {"id": "0ddbb9d549dd9b178221748e", "check": "calls-loop", "impact": "Low", "classification": "INTENTIONAL", "occurrences": 2},
