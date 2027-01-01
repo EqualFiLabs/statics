@@ -39,6 +39,10 @@ CVL_WITNESSES = {
         "closePreservesSibling": ("burned > 0 && locked < l", "burned__0__locked__l"),
         "debitPreservesLock": ("amount > 0 && l > 0 && balanceOf(w) == l",
                               "amount__0__l__0__StaticsBasketToken_balanceOfaccountw__l"),
+        "staleLockRefreshesBeforeIncrease": ("amount > 0 && r < l", "amount__0__r__l"),
+        "staleDebitRefreshesLock": ("amount > 0 && r > 0", "amount__0__r__0"),
+        "debitBeyondEffectiveLockReverts": ("status == 2 && r < l", "status__2__r__l"),
+        "spendabilityUsesEffectiveLock": ("status == 2 && r < l", "status__2__r__l"),
     },
     "terms": {
         "allocation": ("part > 0 && part < gross && part*10000 < scaled", "part__0__part__gross__part__10000__scaled"),
@@ -754,6 +758,7 @@ COMPACT_REGRESSIONS = {
     """),
     "test/rewards/BasketWalletLifecycle.t.sol:BasketWalletLifecycleTest": {
         "testWalletCanMintTradeExitAndClaimAllSeventeenRewardAssets()",
+        "testLockedSharesMatureAndRecoveryBurnConsumesPendingBeforeEarnedWeight()",
     },
     "test/liquidity/FlashArbitrage.t.sol:FlashArbitrageTest": cases("""
         testFlashMintAndCanonicalSalesProduceFeeAwareConstituentProfit

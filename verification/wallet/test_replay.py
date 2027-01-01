@@ -88,7 +88,7 @@ class Acceptance(unittest.TestCase):
             for label in options:
                 source = (replay.KIT / folder / f"{label}.spec").read_text()
                 replay.check_cvl_source(source, inventory[label])
-        self.assertEqual(sum(len(inventory[label]) for label in replay.CV), 25)
+        self.assertEqual(sum(len(inventory[label]) for label in replay.CV), 29)
         self.assertEqual(set(inventory["ledger"]), {"claimOnce", "dustSeparate", "fundingBook"})
         self.assertEqual(set(inventory["bounded"]), {"claimOnce"})
 
@@ -678,7 +678,7 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(sum(map(len, replay.CUSTODY_MATRIX.values())), 64)
         self.assertEqual(sum(map(len, replay.CREDIT_FLOWS.values())), 6)
         self.assertEqual(sum(map(len, replay.CREDIT_WITNESSES.values())), 10)
-        self.assertEqual(sum(map(len, replay.COMPACT_REGRESSIONS.values())), 46)
+        self.assertEqual(sum(map(len, replay.COMPACT_REGRESSIONS.values())), 47)
         self.assertEqual(sum(map(len, replay.COMPACT_FLOWS.values())), 6)
         self.assertEqual(sum(map(len, replay.COMPACT_WITNESSES.values())), 16)
 
