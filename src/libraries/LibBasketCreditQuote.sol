@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {IStaticsBasketErrors} from "../interfaces/IStaticsBasketErrors.sol";
+import {IStaticsBasketToken} from "../interfaces/IStaticsBasketToken.sol";
 import {LibBasket} from "./LibBasket.sol";
 import {LibBasketCredit} from "./LibBasketCredit.sol";
 import {LibGovernance} from "./LibGovernance.sol";
@@ -17,11 +20,160 @@ library LibBasketCreditQuote {
     error ZeroDraw();
     error ImpairedCreditAsset(address asset);
 
+    error ZeroNetProceeds(address asset, uint256 gross);
+    error LockLimitExceeded(uint256 required, uint256 maximum);
+    error InsufficientCreditBalance(uint256 required, uint256 balance);
+    error ReleasedBackingLimitExceeded(address asset, uint256 required, uint256 maximum);
+    error BackingCapacityOverflow(address asset);
+
+    struct DrawPreview {
+        IStaticsLending.SelectiveBorrowQuote quote;
+        uint16[] feeRemainders;
+    }
+
+    struct DrawLeg {
+        uint256 principal;
+        uint256 fee;
+        uint16 feeRemainder;
+        uint256 entitlement;
+        uint256 requiredBacking;
+        uint256 releasedBackingUsed;
+    }
+
+    struct DrawBounds {
+        uint256 lockLots;
+        uint256 recoveryLots;
+        uint256 standaloneRecoveryLots;
+        uint256 representableLots;
+        address limitingAsset;
+    }
+
     struct DrawTerms {
         uint40 maturity;
         uint256 impairedMask;
         uint256[] gross;
         uint256[] caps;
+    }
+
+    function quoteBorrow(address borrower, IStaticsLending.Draw calldata draw)
+        internal
+        view
+        returns (IStaticsLending.SelectiveBorrowQuote memory)
+    {
+        LibBasket.Basket storage configured = LibBasket.requireBasket(draw.basketId);
+        return _preview(borrower, draw, configured, drawTerms(borrower, draw, configured)).quote;
+    }
+
+    function authorizeBorrow(address borrower, IStaticsLending.Draw calldata draw)
+        internal
+        view
+        returns (DrawPreview memory preview)
+    {
+        LibBasket.Basket storage configured = LibBasket.requireBasket(draw.basketId);
+        DrawTerms memory terms = drawTerms(borrower, draw, configured);
+        preview = _preview(borrower, draw, configured, terms);
+
+        uint256 locked = preview.quote.resultingLockedShares;
+        if (locked > draw.maxLockedShares) revert LockLimitExceeded(locked, draw.maxLockedShares);
+        uint256 balance = IERC20(configured.token).balanceOf(borrower);
+        if (locked > balance) revert InsufficientCreditBalance(locked, balance);
+        for (uint256 i; i < terms.caps.length; ++i) {
+            uint256 used = preview.quote.releasedBackingUsed[i];
+            if (used > terms.caps[i]) {
+                revert ReleasedBackingLimitExceeded(preview.quote.assets[i], used, terms.caps[i]);
+            }
+        }
+    }
+
+    function _preview(
+        address borrower,
+        IStaticsLending.Draw calldata draw,
+        LibBasket.Basket storage configured,
+        DrawTerms memory terms
+    ) private view returns (DrawPreview memory preview) {
+        IStaticsLending.SelectiveBorrowQuote memory result;
+        result.assets = configured.assets;
+        result.gross = terms.gross;
+        result.maturity = terms.maturity;
+        result.creditIncrement = configured.creditIncrement;
+        result.currentLockedShares = IStaticsBasketToken(configured.token).lockedBalanceOf(borrower);
+
+        uint256 count = result.assets.length;
+        result.fees = new uint256[](count);
+        result.net = new uint256[](count);
+        result.principals = new uint256[](count);
+        result.releasedBackingUsed = new uint256[](count);
+        preview.feeRemainders = new uint16[](count);
+        DrawBounds memory bounds;
+        bounds.representableLots = type(uint256).max;
+        for (uint256 i; i < count; ++i) {
+            if (terms.impairedMask & (1 << i) != 0) continue;
+            DrawLeg memory leg = _projectLeg(borrower, draw, configured, result.assets[i], terms.gross[i]);
+            result.fees[i] = leg.fee;
+            result.net[i] = terms.gross[i] - leg.fee;
+            result.principals[i] = leg.principal;
+            result.releasedBackingUsed[i] = leg.releasedBackingUsed;
+            preview.feeRemainders[i] = leg.feeRemainder;
+            uint256 units = LibBasketCredit.unitsPerIncrement(configured.bundleAmounts[i], result.creditIncrement);
+            _updateBounds(bounds, leg, units, configured.recoveryPenaltyBps, result.assets[i]);
+        }
+        if (bounds.lockLots > bounds.representableLots) revert BackingCapacityOverflow(bounds.limitingAsset);
+        result.resultingLockedShares = bounds.lockLots * result.creditIncrement;
+        result.recoveryBurnShares = bounds.recoveryLots * result.creditIncrement;
+        result.maxRecoveryBurnShares = bounds.standaloneRecoveryLots * result.creditIncrement;
+        preview.quote = result;
+    }
+
+    function _projectLeg(
+        address borrower,
+        IStaticsLending.Draw calldata draw,
+        LibBasket.Basket storage configured,
+        address asset,
+        uint256 gross
+    ) private view returns (DrawLeg memory leg) {
+        LibLending.LendingStorage storage ls = LibLending.lendingStorage();
+        LibLending.WalletAsset storage wallet = ls.walletAssets[draw.basketId][borrower][asset];
+        leg.entitlement = wallet.entitlement;
+        leg.requiredBacking = wallet.requiredBacking;
+        if (draw.increase) {
+            leg.principal = ls.principals[draw.loanId][asset];
+            leg.feeRemainder = ls.feeRemainders[draw.loanId][asset];
+        }
+
+        if (gross != 0) {
+            (leg.fee, leg.feeRemainder) =
+                LibBasketCredit.originationFee(gross, configured.originationFeeBps, leg.feeRemainder);
+            if (leg.fee >= gross) revert ZeroNetProceeds(asset, gross);
+            uint256 previous = leg.principal;
+            leg.principal = previous + gross;
+            leg.requiredBacking = LibBasketCredit.requiredBackingAfter(
+                leg.requiredBacking, previous, leg.principal, configured.ltvBps, configured.recoveryPenaltyBps
+            );
+            leg.releasedBackingUsed = LibBasketCredit.positiveDifference(
+                LibBasketCredit.positiveDifference(leg.entitlement, wallet.requiredBacking),
+                LibBasketCredit.positiveDifference(leg.entitlement, leg.requiredBacking)
+            );
+        }
+    }
+
+    function _updateBounds(
+        DrawBounds memory bounds,
+        DrawLeg memory leg,
+        uint256 units,
+        uint16 penaltyBps,
+        address asset
+    ) private pure {
+        bounds.lockLots = Math.max(
+            bounds.lockLots, LibBasketCredit.lotsRequired(leg.requiredBacking, leg.entitlement, units)
+        );
+        uint256 cost = LibBasketCredit.recoveryCost(leg.principal, penaltyBps);
+        bounds.recoveryLots = Math.max(bounds.recoveryLots, LibBasketCredit.lotsRequired(cost, leg.entitlement, units));
+        bounds.standaloneRecoveryLots = Math.max(bounds.standaloneRecoveryLots, Math.ceilDiv(cost, units));
+        uint256 representable = (type(uint256).max - leg.entitlement) / units;
+        if (representable < bounds.representableLots) {
+            bounds.representableLots = representable;
+            bounds.limitingAsset = asset;
+        }
     }
 
     function drawTerms(address borrower, IStaticsLending.Draw calldata draw, LibBasket.Basket storage configured)
