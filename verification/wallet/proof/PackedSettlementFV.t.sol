@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
-import {IStaticsBasketErrors} from "../../src/interfaces/IStaticsBasketErrors.sol";
 import {Test} from "forge-std/Test.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {BasketMintFacet} from "../../src/facets/BasketMintFacet.sol";
 import {BasketRedemptionFacet} from "../../src/facets/BasketRedemptionFacet.sol";
 import {LendingFacet} from "../../src/facets/LendingFacet.sol";
+import {LendingRecoveryFacet} from "../../src/facets/LendingRecoveryFacet.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {LibBasket} from "../../src/libraries/LibBasket.sol";
 import {LibBasketMint} from "../../src/libraries/LibBasketMint.sol";
+import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {LibCustody} from "../../src/libraries/LibCustody.sol";
 import {LibGlobalRewards} from "../../src/libraries/LibGlobalRewards.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
@@ -19,7 +20,7 @@ import {CreditFVAsset} from "./CreditFV.t.sol";
 
 /// @dev Installs a two-asset basket without a launch market. Production mint and redemption
 /// run directly, and lending runs in the same storage context by delegate call.
-contract PackedSettlementHost is BasketMintFacet, BasketRedemptionFacet {
+contract PackedSettlementHost is BasketMintFacet, BasketRedemptionFacet, LendingRecoveryFacet {
     StaticsBasketToken public immutable token;
     address private immutable lending;
 
@@ -44,6 +45,7 @@ contract PackedSettlementHost is BasketMintFacet, BasketRedemptionFacet {
         basket.assets = assets;
         basket.bundleAmounts.push(3 ether);
         basket.bundleAmounts.push(5 ether);
+        basket.creditIncrement = 1;
         basket.mintFeeTiers.push(IStaticsBasket.FeeTier(1, 4));
         basket.redemptionFeeTiers.push(IStaticsBasket.FeeTier(1, 4));
         baskets.mintRedemptionStakerShare[0] = 5001;
@@ -51,6 +53,10 @@ contract PackedSettlementHost is BasketMintFacet, BasketRedemptionFacet {
         basket.recoveryPenaltyBps = 2000;
         basket.extensionFeeBps = 2000;
         basket.loanDuration = 1 hours;
+    }
+
+    function basketStatus(uint256 basketId) external view returns (IStaticsBasket.BasketStatus) {
+        return LibBasket.basketStorage().baskets[basketId].status;
     }
 
     function mintArray(uint256 shares, uint256[] memory maximums) external returns (uint256[] memory) {
@@ -158,19 +164,27 @@ contract PackedSettlementFV is Test {
 
     function path_Extension(bool overpay) external {
         IStaticsLending credit = IStaticsLending(address(host));
-        (uint256 loanId,) = credit.borrow(0, 100, address(this));
+        IStaticsLending.Draw memory draw = IStaticsLending.Draw(0, false, 0, _creditAmounts(150, 250), 100, "");
+        (uint256 loanId,) = credit.borrow(draw, address(this));
         uint40 maturity = credit.loan(loanId).maturity;
         bytes32 before = _snapshot();
-        uint256 first = overpay ? 256 : 30;
-        (bool ok, bytes memory failure) = address(host).call(abi.encodeCall(credit.extend, (loanId, _fees(first, 49))));
-        _assertRollback(ok, failure, IStaticsBasketErrors.InsufficientTransferReceived.selector, 50, 49, before);
+        bytes memory invalid = overpay ? _creditAmounts(256, 50) : _creditAmounts(30, 49);
+        (bool ok, bytes memory failure) = address(host).call(abi.encodeCall(credit.extend, (loanId, invalid)));
+        if (overpay) {
+            bytes memory expected = abi.encodeWithSelector(
+                LibLoanSettlement.InexactLoanPayment.selector, address(assets[0]), 30, 256
+            );
+            assert(!ok && keccak256(failure) == keccak256(expected));
+            assert(_snapshot() == before);
+        } else {
+            _assertRollback(ok, failure, LibLoanSettlement.InexactLoanPayment.selector, 50, 49, before);
+        }
         _loan(credit, loanId, maturity);
 
-        uint256[] memory actual = credit.extend(loanId, _fees(first, 50));
-        assert(actual.length == 2 && actual[0] == first && actual[1] == 50);
+        uint256[] memory actual = credit.extend(loanId, _creditAmounts(30, 50));
+        assert(actual.length == 2 && actual[0] == 30 && actual[1] == 50);
         _loan(credit, loanId, maturity + 1 hours);
-        uint256 holder = first * 4500 / 10_000;
-        _account(0, 750, 12 + first - holder, holder, 762 + first, 912 + first);
+        _account(0, 750, 29, 13, 792, 942);
         _account(1, 1250, 48, 22, 1320, 1570);
     }
 
@@ -225,8 +239,7 @@ contract PackedSettlementFV is Test {
 
     function _loan(IStaticsLending credit, uint256 id, uint40 maturity) private view {
         IStaticsLending.LoanView memory current = credit.loan(id);
-        assert(current.borrower == address(this) && current.maturity == maturity && current.collateralShares == 100);
-        assert(current.debtShares == 50 && current.penaltyShares == 10 && current.feeShares == 0);
+        assert(current.borrower == address(this) && current.maturity == maturity);
         assert(current.principals[0] == 150 && current.principals[1] == 250);
         assert(credit.outstandingPrincipal(0, address(assets[0])) == 150);
         assert(credit.outstandingPrincipal(0, address(assets[1])) == 250);
@@ -278,8 +291,8 @@ contract PackedSettlementFV is Test {
         return keccak256(abi.encode(vault, backing, fee, rewards, treasury, reserved));
     }
 
-    function _fees(uint256 first, uint256 second) private pure returns (bytes memory) {
-        return first <= 255
+    function _creditAmounts(uint256 first, uint256 second) private pure returns (bytes memory) {
+        return first <= 255 && second <= 255
             ? abi.encodePacked(bytes1(0x01), uint8(first), uint8(second))
             : _packed(uint16(first), uint16(second));
     }

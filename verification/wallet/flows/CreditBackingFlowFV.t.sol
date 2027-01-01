@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
-import {IStaticsBasketErrors} from "../../src/interfaces/IStaticsBasketErrors.sol";
+import {LibLending} from "../../src/libraries/LibLending.sol";
 import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {BasketRedemptionFacet} from "../../src/facets/BasketRedemptionFacet.sol";
-import {LendingFacet} from "../../src/facets/LendingFacet.sol";
+import {LibLoanRecovery} from "../../src/libraries/LibLoanRecovery.sol";
 import {IStaticsBasketRewardLedger} from "../../src/interfaces/IStaticsBasketRewardLedger.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
@@ -20,6 +20,7 @@ contract CreditBackingFlowFV is BasketImpairmentTestBase {
     IStaticsBasketRewardLedger private ledger;
     uint256[3] private loanIds;
     IStaticsLending.LoanView[3] private opened;
+    uint256[3] private loanLocks;
     uint256[3][2] private earnedBefore;
     uint256[2] private reservesBefore;
     uint256[2] private bundle;
@@ -141,15 +142,23 @@ contract CreditBackingFlowFV is BasketImpairmentTestBase {
 
     function _open(uint256 index, address owner, uint256 amount) private {
         uint256 supply = shares.totalSupply();
+        uint256[] memory gross = new uint256[](2);
+        gross[0] = _backing(0, amount * 9500 / 10_000);
+        gross[1] = _backing(1, amount * 9500 / 10_000);
+        IStaticsLending.Draw memory draw =
+            IStaticsLending.Draw(id, false, 0, LibPackedAmounts.pack(gross), shares.balanceOf(owner), "");
         vm.prank(owner);
-        (uint256 loanId,) = lending.borrow(id, amount, owner);
+        (uint256 loanId, uint256[] memory net) = lending.borrow(draw, owner);
         loanIds[index] = loanId;
+        loanLocks[index] = amount;
         opened[index] = lending.loan(loanId);
-        assertGt(opened[index].principals[0], 0);
-        assertGt(opened[index].principals[1], 0);
+        assertEq(opened[index].principals, gross);
         assertGt(shares.spendableBalanceOf(owner), 0);
+        assertEq(shares.totalSupply(), supply);
         for (uint256 leg; leg < 2; ++leg) {
-            _recordCreditRevenue(leg, _backing(leg, supply) - _backing(leg, shares.totalSupply()));
+            uint256 fee = (gross[leg] + 99) / 100;
+            assertEq(gross[leg], net[leg] + fee);
+            _recordCreditRevenue(leg, fee);
         }
     }
 
@@ -180,7 +189,7 @@ contract CreditBackingFlowFV is BasketImpairmentTestBase {
         bytes32 before = _state();
         vm.expectRevert(
             abi.encodeWithSelector(
-                IStaticsBasketErrors.InsufficientTransferReceived.selector, address(bad), fees[1] + 1, fees[1]
+                LibLoanSettlement.InexactLoanPayment.selector, address(bad), fees[1] + 1, fees[1]
             )
         );
         vm.prank(alice);
@@ -192,6 +201,7 @@ contract CreditBackingFlowFV is BasketImpairmentTestBase {
         assertEq(received[0], fees[0]);
         assertEq(received[1], fees[1] + 1);
         opened[0].maturity += 30 days;
+        opened[0].recoverableAt += 30 days;
         _recordCreditRevenue(0, received[0]);
         _recordCreditRevenue(1, received[1]);
         _reconcile(7, false);
@@ -201,8 +211,12 @@ contract CreditBackingFlowFV is BasketImpairmentTestBase {
         uint256 beforeA = assetA.balanceOf(bob);
         uint256 beforeB = impaired ? 0 : bad.balanceOf(bob);
         uint256 supply = shares.totalSupply();
+        uint256[] memory payment = new uint256[](2);
+        payment[0] = opened[index].principals[0];
+        payment[1] = impaired ? 0 : opened[index].principals[1];
+        bytes memory packed = LibPackedAmounts.pack(payment);
         vm.prank(bob);
-        lending.repay(loanIds[index]);
+        lending.repay(loanIds[index], packed);
         assertEq(assetA.balanceOf(bob) + opened[index].principals[0], beforeA);
         if (!impaired) assertEq(bad.balanceOf(bob) + opened[index].principals[1], beforeB);
         assertEq(shares.totalSupply(), supply);
@@ -274,13 +288,13 @@ contract CreditBackingFlowFV is BasketImpairmentTestBase {
         uint256 loanId = loanIds[index];
         uint256 deadline = uint256(opened[index].maturity) + lending.recoveryGracePeriod();
         vm.warp(deadline);
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.LoanNotRecoverable.selector, loanId, deadline));
+        vm.expectRevert(abi.encodeWithSelector(LibLoanRecovery.LoanNotRecoverable.selector, loanId, deadline));
         vm.prank(bob);
         lending.recover(loanId);
         vm.warp(deadline + 1);
 
         uint256 supply = shares.totalSupply();
-        uint256 burned = opened[index].debtShares + opened[index].penaltyShares;
+        uint256 burned = loanLocks[index] * 9975 / 10_000;
         uint256 penaltyA = _backing(0, supply) - _backing(0, supply - burned) - opened[index].principals[0];
         uint256 bountyA = penaltyA / 5;
         uint256 priorA = assetA.balanceOf(bob);
@@ -329,9 +343,9 @@ contract CreditBackingFlowFV is BasketImpairmentTestBase {
     }
 
     function _assertTerminal(uint256 loanId) private {
-        bytes memory errorData = abi.encodeWithSelector(LibLoanSettlement.LoanNotFound.selector, loanId);
+        bytes memory errorData = abi.encodeWithSelector(LibLending.LoanNotFound.selector, loanId);
         vm.expectRevert(errorData);
-        lending.repay(loanId);
+        lending.repay(loanId, hex"010100");
         vm.expectRevert(errorData);
         lending.recover(loanId);
     }
@@ -342,8 +356,14 @@ contract CreditBackingFlowFV is BasketImpairmentTestBase {
         for (uint256 i; i < 3; ++i) {
             if (live & (1 << i) == 0) continue;
             IStaticsLending.LoanView memory loan = lending.loan(loanIds[i]);
-            assertEq(keccak256(abi.encode(loan)), keccak256(abi.encode(opened[i])));
-            locks[i < 2 ? 0 : 2] += loan.collateralShares;
+            IStaticsLending.LoanView memory original = opened[i];
+            assertEq(loan.borrower, original.borrower);
+            assertEq(loan.basketId, original.basketId);
+            assertEq(loan.maturity, original.maturity);
+            assertEq(loan.principals[0], original.principals[0]);
+            assertEq(loan.principals[1], impaired ? 0 : original.principals[1]);
+            assertEq(loan.impairedPrincipals[1], impaired ? original.principals[1] : 0);
+            locks[i < 2 ? 0 : 2] += loanLocks[i];
             principal[0] += loan.principals[0];
             principal[1] += loan.principals[1];
         }

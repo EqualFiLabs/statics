@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
-import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
+import {LibLending} from "../../src/libraries/LibLending.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {BasketRedemptionFacet} from "../../src/facets/BasketRedemptionFacet.sol";
-import {LendingFacet} from "../../src/facets/LendingFacet.sol";
+import {LibLoanRecovery} from "../../src/libraries/LibLoanRecovery.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsBasketRewardLedger} from "../../src/interfaces/IStaticsBasketRewardLedger.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
@@ -25,6 +25,7 @@ contract IsolationFlowFV is StaticsTestBase {
         MockERC20[2] assets;
         uint256[2] bundle;
         uint256 loanId;
+        uint256 loanLock;
         bool live;
         IStaticsLending.LoanView opened;
         uint256[2] funded;
@@ -186,24 +187,31 @@ contract IsolationFlowFV is StaticsTestBase {
         bytes32 passive = _basketState(1 - i);
         uint256 beforeSupply = b.token.totalSupply();
         Cash[2] memory beforeBorrow = _constituentCash(b, b.holder);
+        uint256[] memory gross = new uint256[](2);
+        gross[0] = _backing(b, 0, amount * 9500 / 10_000);
+        gross[1] = _backing(b, 1, amount * 9500 / 10_000);
+        IStaticsLending.Draw memory draw = IStaticsLending.Draw(
+            b.id, false, 0, LibPackedAmounts.pack(gross), amount, ""
+        );
         vm.prank(b.holder);
-        (uint256 loanId, uint256[] memory received) = lending.borrow(b.id, amount, b.holder);
+        (uint256 loanId, uint256[] memory received) = lending.borrow(draw, b.holder);
         b.loanId = loanId;
+        b.loanLock = amount;
         b.live = true;
         b.opened = lending.loan(loanId);
         assertEq(b.opened.borrower, b.holder);
         assertEq(b.opened.basketId, b.id);
-        assertEq(b.opened.collateralShares + b.opened.feeShares, amount);
-        assertEq(b.token.totalSupply() + b.opened.feeShares, beforeSupply);
-        assertGt(b.opened.feeShares, 0);
+        assertEq(b.opened.principals, gross);
+        assertEq(b.token.totalSupply(), beforeSupply);
         assertGt(b.token.spendableBalanceOf(b.holder), 0);
         for (uint256 leg; leg < 2; ++leg) {
             MockERC20 asset = b.assets[leg];
             assertEq(b.opened.assets[leg], address(asset));
-            assertEq(received[leg], b.opened.principals[leg]);
+            uint256 fee = (gross[leg] + 99) / 100;
+            assertEq(received[leg] + fee, gross[leg]);
             assertGt(received[leg], 0);
             _assertCashMove(asset, b.holder, beforeBorrow[leg], received[leg], true);
-            fees[address(asset)] += _backing(b, leg, beforeSupply) - _backing(b, leg, b.token.totalSupply());
+            fees[address(asset)] += fee;
         }
         _after(i, passive);
     }
@@ -260,8 +268,9 @@ contract IsolationFlowFV is StaticsTestBase {
         bytes32 passive = _basketState(1 - i);
         Cash[2] memory beforeRepay = _constituentCash(b, keeper);
         uint256 beforeSupply = b.token.totalSupply();
+        bytes memory payment = LibPackedAmounts.pack(b.opened.principals);
         vm.prank(keeper);
-        lending.repay(b.loanId);
+        lending.repay(b.loanId, payment);
         assertEq(b.token.totalSupply(), beforeSupply);
         for (uint256 leg; leg < 2; ++leg) {
             _assertCashMove(b.assets[leg], keeper, beforeRepay[leg], b.opened.principals[leg], false);
@@ -275,7 +284,7 @@ contract IsolationFlowFV is StaticsTestBase {
         uint256 boundary = uint256(b.opened.maturity) + lending.recoveryGracePeriod();
         vm.warp(boundary);
         bytes32 beforeFailure = _wholeState();
-        vm.expectRevert(abi.encodeWithSelector(LendingFacet.LoanNotRecoverable.selector, b.loanId, boundary));
+        vm.expectRevert(abi.encodeWithSelector(LibLoanRecovery.LoanNotRecoverable.selector, b.loanId, boundary));
         vm.prank(keeper);
         lending.recover(b.loanId);
         assertEq(_wholeState(), beforeFailure);
@@ -284,8 +293,8 @@ contract IsolationFlowFV is StaticsTestBase {
         bytes32 passive = _basketState(1 - i);
         Cash[2] memory beforeRecovery = _constituentCash(b, keeper);
         uint256 beforeSupply = b.token.totalSupply();
-        uint256 burned = b.opened.debtShares + b.opened.penaltyShares;
-        assertGt(b.opened.collateralShares, burned);
+        uint256 burned = b.loanLock * 9975 / 10_000;
+        assertGt(b.loanLock, burned);
         vm.prank(keeper);
         lending.recover(b.loanId);
         assertEq(b.token.totalSupply() + burned, beforeSupply);
@@ -303,7 +312,7 @@ contract IsolationFlowFV is StaticsTestBase {
 
     function _expectClosed(Basket storage b) private {
         b.live = false;
-        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.LoanNotFound.selector, b.loanId));
+        vm.expectRevert(abi.encodeWithSelector(LibLending.LoanNotFound.selector, b.loanId));
         lending.loan(b.loanId);
     }
 
@@ -403,7 +412,7 @@ contract IsolationFlowFV is StaticsTestBase {
 
     function _assertBasket(Basket storage b) private view {
         uint256 supply = b.token.totalSupply();
-        uint256 locked = b.live ? b.opened.collateralShares : 0;
+        uint256 locked = b.live ? b.loanLock : 0;
         assertEq(b.token.balanceOf(b.holder), supply);
         assertEq(b.token.lockedBalanceOf(b.holder), locked);
         assertEq(b.token.spendableBalanceOf(b.holder) + locked, supply);

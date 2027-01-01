@@ -270,7 +270,7 @@ def environment(out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new directory outside the checkout")
-    parser.add_argument("--only", choices=["cvl", "model", "evm", *EXTRA, "math", "custody", "capacity", "usd-credit", "credit-revenue"])
+    parser.add_argument("--only", choices=["cvl", "model", "evm", *EXTRA, "math", "custody", "capacity", "usd-credit", "credit-revenue", "selective-credit-model"])
     parser.add_argument("--verification-machine", required=True, action="store_true",
                         help="confirm execution on a dedicated verification machine")
     args = parser.parse_args()
@@ -294,6 +294,8 @@ def main():
         results["certora"] = certora(out, env, selection)
     elif args.only == "model":
         results["model"] = model(out, env)
+    elif args.only == "selective-credit-model":
+        results["model"] = model(out, env, ("credit",))
     elif args.only == "usd-credit":
         results["model"] = model(out, env, ("quote_credit",))
         results["evm"] = quote_credit_evm(out, env)
@@ -319,7 +321,7 @@ def main():
     print("Passed", args.only or "all required checks", flush=True)
 
 
-REACH_QUERY_MODELS = {"accrual", "claims", "isolation", "settlement", "conversion", "quote_credit", "credit_revenue"}
+REACH_QUERY_MODELS = {"credit", "accrual", "claims", "isolation", "settlement", "conversion", "quote_credit", "credit_revenue"}
 MODEL_RULES = {
     "history": {
         "empty", "claimsCovered", "indexToAggregate", "fund", "checkpoint", "claim", "takeDust",
@@ -343,13 +345,17 @@ MODEL_RULES = {
         "maskPartitionComposition", "maskRepeatDoesNotPay", "maskCustodyAndDustIsolation", "maskAtomicCommit",
     },
     "credit": {
-        "creditEmpty", "creditBorrow", "creditExtend", "creditRepay", "creditRecover", "creditTransfer",
-        "creditSingleClose", "creditRepayThenRecover", "creditRecoverThenRepay",
-        "creditBackingRepayThenRecover", "creditBackingRecoverThenRepay",
-        "backingEmpty", "backingMint", "backingBorrow", "backingExtend", "backingRepay", "backingRecover",
-        "backingRedeem", "backingImpair", "backingImpairedRepay", "backingImpairedRecover", "backingImpairedRedeem",
-        "custodyFund", "custodyClaim", "custodyRouteDust", "custodyWithdrawFee", "custodyDonate",
-        "custodySharedReservation",
+        "creditPartition", "creditDrawCash", "creditRepayCash", "creditClaimCashAndLock",
+        "creditOffsetCashAndLock", "creditRepayReleasesCoverage", "creditDefaultCostCovered",
+        "creditRecoveryPreservesCoverage", "creditRecoveryCash", "creditRecoveryWithoutBurn",
+        "creditMaximumFold", "creditCeilingMinimality", "creditImpairmentLock",
+        "backingUnlocked", "backingExactBurn", "creditWalletReserveIsolation", "creditFrozenCash",
+        "creditRecoveryHistoryUpper", "creditRecoveryHistoryWitness", "creditZeroBurnHistoryWitness",
+        "creditWithdrawalHistory", "creditRetiredHistory", "creditBurnAndLockHistory",
+        "creditOriginationFeeCarry", "creditOriginationRemainder", "creditRecoveryRepresentable",
+        "custodyRecoveryMove", "custodyRecoveryClaim", "creditPendingFirstBurn", "creditRecoveryOrder",
+        "creditRepayRecoveryOrder", "creditIncreaseAndExtensionBoundary", "creditRecoveryGraceBoundary",
+        "creditClosedIdCannotReopen", "creditBorrowerAuthority",
     },
     "credit_revenue": {
         "creditRevenueBothEligible", "creditRevenueOnlyHolders", "creditRevenueOnlyStakers",
@@ -365,6 +371,8 @@ MODEL_RULES = {
         "quoteCreditZeroRepayPayment", "quoteCreditZeroExtendPayment", "quoteCreditBoundFoldBase",
         "quoteCreditBuyBound", "quoteCreditSellBound",
         "quoteCreditBuyInventoryFrame", "quoteCreditSellInventoryFrame",
+        "quoteCreditReleasedBackingUsage", "quoteCreditUnchangedLockStillNeedsConsent",
+        "quoteCreditOmittedConsent", "quoteCreditSkippedLeg",
     },
     "accrual": {
         "accrualProductOrder", "accrualProductAdditivity", "accrualWideComparison", "accrualWideBounds",
@@ -601,6 +609,11 @@ CREDIT_FLOWS = {
     "test/liquidity/CreditBackingFlowFV.t.sol:CreditBackingFlowFV": cases("""
         test_RepayThenRecoverWithHealthyRedemption test_RecoverThenRepayWithImpairedRedemption
     """),
+    "test/liquidity/SelectiveCreditFlowFV.t.sol:SelectiveCreditFlowFV": cases("""
+        test_SelectiveRecoveryOrdersPreserveBooks test_SelectiveConsentAndSettlement
+        test_SelectiveIncreaseMaintainsIndependentTermsAndFeeCarry
+        test_SelectiveImpairmentFreezesReserveAndReleasesStaleLock
+    """),
 }
 
 # Each required successful symbolic branch has a concrete witness using the same fixture.
@@ -609,8 +622,14 @@ CREDIT_TRANSITIONS = {
     "check_ExtensionRollback()": cases("testReachabilityExtensionRollbackAndRetry"),
     "check_LockedRedemption(bool)": cases("testReachabilityHealthyLockedRedemption testReachabilityImpairedLockedRedemption"),
 }
+SELECTIVE_MATH_TRANSITIONS = {
+    "check_ExactBackingIncrement(bool)": cases("test_WholeShareIncrement test_FractionalIncrement"),
+    "check_RoundedRequirementAndFeeCarry(bool)": cases("test_PenaltyDominates test_LtvDominates"),
+}
 CREDIT_WITNESSES = {
     ".tooling/proof/CreditBackingFV.t.sol:CreditBackingFV": set().union(*CREDIT_TRANSITIONS.values()),
+    ".tooling/proof/SelectiveCreditMathFV.t.sol:SelectiveCreditMathFV":
+        set().union(*SELECTIVE_MATH_TRANSITIONS.values()) | cases("test_FullWidthMathAndOverflowBoundary"),
 }
 
 
@@ -954,8 +973,7 @@ def flow_environment(out, env):
 def quote_credit_flows(d, forge, env):
     forge_named(d, "quote-credit-flows", QUOTE_CREDIT_FLOWS, forge, env)
     rows = {}
-    for name in ("QuoteCreditFlowFV", "LendingFacet", "BasketCreditConversionFacet",
-                 "StaticsBasketConversionZap", "PoolManager"):
+    for name in QUOTE_CREDIT_ARTIFACTS:
         obj = artifact(d / "out", name, rows)
         if name in QUOTE_CREDIT_ABI:
             check_abi(obj["abi"], QUOTE_CREDIT_ABI[name], name)
@@ -1056,14 +1074,42 @@ CREDIT_REVENUE_WITNESSES = {
     """) | {CREDIT_REVENUE_FUZZ},
 }
 
+SELECTIVE_DRAW = "(uint256,bool,uint256,bytes,uint256,bytes)"
+
 QUOTE_CREDIT_ABI = {
     "LendingFacet": {
+        f"borrow({SELECTIVE_DRAW},address)": ("uint256", "uint256[]"),
+        "repay(uint256,bytes)": (),
+        "offset(uint256,bytes)": (),
+        "extend(uint256,bytes)": ("uint256[]",),
+        "claimReleased(uint256,address,uint256)": (),
         "basketCreditFeeAllocation()": ("uint16", "uint16"),
         "setBasketCreditFeeAllocation(uint16,uint16)": (),
     },
+    "LendingRecoveryFacet": {
+        "recover(uint256)": (),
+        "closeImpaired(uint256)": (),
+        "syncCreditLock(uint256,address)": ("uint256",),
+        f"quoteBorrow(address,{SELECTIVE_DRAW})": (
+            "(address[],uint256[],uint256[],uint256[],uint256[],uint40,uint256,uint256,uint256,uint256[],uint256,uint256)",
+        ),
+        "quoteRecovery(uint256)": (
+            "(uint256,uint256,uint256,uint256,uint256,address[],uint256[],uint256[],uint256[])",
+        ),
+        "loan(uint256)": ("(uint256,address,uint256,uint40,address[],uint256[],uint256[],uint256)",),
+        "walletCredit(uint256,address)": (
+            "(uint256,uint256,uint256,uint256,address[],uint256[],uint256[],uint256[],uint256[],uint256[],uint256[])",
+        ),
+        "requiredCreditLock(uint256,address)": ("uint256",),
+        "quoteExtension(uint256)": ("address[]", "uint256[]"),
+        "outstandingPrincipal(uint256,address)": ("uint256",),
+        "recoveryGracePeriod()": ("uint256",),
+    },
     "BasketCreditConversionFacet": {
-        f"borrowToQuote(bytes32,uint256,{CONVERSION_REQUEST})": ("uint256", "uint256"),
-        f"repayWithQuote(bytes32,uint256,{CONVERSION_REQUEST})": ("uint256",),
+        f"borrowToQuote(bytes32,{SELECTIVE_DRAW},{CONVERSION_REQUEST})": ("uint256", "uint256"),
+    },
+    "BasketCreditPaymentFacet": {
+        f"repayWithQuote(bytes32,uint256,bytes,{CONVERSION_REQUEST})": ("uint256",),
         f"extendWithQuote(bytes32,uint256,{CONVERSION_REQUEST})": ("uint256",),
     },
     "StaticsBasketConversionZap": {
@@ -1072,10 +1118,13 @@ QUOTE_CREDIT_ABI = {
     },
 }
 
+QUOTE_CREDIT_ARTIFACTS = ("QuoteCreditFlowFV", *QUOTE_CREDIT_ABI, "PoolManager")
+
 QUOTE_CREDIT_FLOWS = {
     "test/liquidity/QuoteCreditFlowFV.t.sol:QuoteCreditFlowFV": cases("""
         test_BorrowToQuoteMatchesDirectAndRollsBackLateLimit
         test_ThirdPartyQuoteRepayMatchesDirectAndChargesExactCost
+        test_PartialQuoteRepayMatchesDirectAndSkipsUnselectedLeg
         test_QuoteExtensionMatchesDirectAtMaturityAndKeepsCollateral
         test_ImpairedQuoteRepayAndRetiredMarketDirectRepay
         test_CreditRevenueGovernanceAndRecovery
@@ -1312,6 +1361,7 @@ SYMBOLIC = {
     "PresetResolutionFV": {"check_DirectionalPresetPreservesIndependentLimits(bool,uint8)": 2},
     "MaskFV": {"check_selected(uint32)": 7, "check_invalid(uint32)": 2},
     "CreditBackingFV": {name: len(witnesses) for name, witnesses in CREDIT_TRANSITIONS.items()},
+    "SelectiveCreditMathFV": {name: len(witnesses) for name, witnesses in SELECTIVE_MATH_TRANSITIONS.items()},
     **REWARD_SYMBOLIC,
     **SETTLEMENT_SYMBOLIC,
     **QUOTE_CREDIT_SYMBOLIC,
@@ -1506,6 +1556,7 @@ def check_quote_credit_refinement(results):
             "test/liquidity/QuoteCreditFlowFV.t.sol:QuoteCreditFlowFV": cases("""
                 test_BorrowToQuoteMatchesDirectAndRollsBackLateLimit
                 test_ThirdPartyQuoteRepayMatchesDirectAndChargesExactCost
+                test_PartialQuoteRepayMatchesDirectAndSkipsUnselectedLeg
                 test_QuoteExtensionMatchesDirectAtMaturityAndKeepsCollateral
                 test_ImpairedQuoteRepayAndRetiredMarketDirectRepay
                 test_CreditRevenueGovernanceAndRecovery
@@ -1528,10 +1579,8 @@ def check_quote_credit_refinement(results):
 
     artifacts = evm_results.get("quoteCreditFlowBytecodes", {})
     expected_artifacts = {
-        f"{name}.{kind}" for name in ("QuoteCreditFlowFV", "LendingFacet", "BasketCreditConversionFacet",
-                                      "StaticsBasketConversionZap", "PoolManager")
-        for kind in ("bytecode", "deployedBytecode")
-    } | {"BasketCreditConversionFacet.abi", "LendingFacet.abi", "StaticsBasketConversionZap.abi"}
+        f"{name}.{kind}" for name in QUOTE_CREDIT_ARTIFACTS for kind in ("bytecode", "deployedBytecode")
+    } | {f"{name}.abi" for name in QUOTE_CREDIT_ABI}
     check_inventory(list(artifacts), expected_artifacts, "Quote credit flow artifacts")
     bounded = evm_results.get("bytecodes", {})
     bounded_artifacts = {
@@ -1603,9 +1652,9 @@ def check_credit_revenue_refinement(results):
     bindings = {
         "CreditRevenueFV.bytecode": bounded.get("CreditRevenueFV.bytecode"),
         "CreditRevenueFV.deployedBytecode": bounded.get("CreditRevenueFV.deployedBytecode"),
-        "LendingFacet.abi": flows.get("LendingFacet.abi"),
-        "LendingFacet.deployedBytecode": flows.get("LendingFacet.deployedBytecode"),
-        "BasketCreditConversionFacet.deployedBytecode": flows.get("BasketCreditConversionFacet.deployedBytecode"),
+        **{f"{name}.{kind}": flows.get(f"{name}.{kind}")
+           for name in ("LendingFacet", "LendingRecoveryFacet", "BasketCreditConversionFacet", "BasketCreditPaymentFacet")
+           for kind in ("abi", "deployedBytecode")},
     }
     require_artifact_digests(bindings, identity)
     return dict(evidence=evidence, status="passed within documented bounds", artifacts=bindings,
@@ -1675,8 +1724,10 @@ REFINEMENT_MODELS = {
         "model|accrual|accrualReserveFund", "model|accrual|accrualReserveClose",
         "model|accrual|accrualLazyEqualsEagerCredit", "model|claims|claimUnselectedPositionFrame"),
     "backingAndCredit": (
-        "model|credit|backingBorrow", "model|credit|backingRepay", "model|credit|backingRecover",
-        "model|credit|backingImpairedRecover", "model|credit|backingImpairedRedeem"),
+        "model|credit|creditDrawCash", "model|credit|creditRepayCash", "model|credit|creditRecoveryCash",
+        "model|credit|creditFrozenCash", "model|credit|backingUnlocked", "model|credit|backingExactBurn",
+        "model|credit|creditRecoveryPreservesCoverage", "model|credit|creditRecoveryOrder",
+        "model|credit|creditRepayRecoveryOrder", "model|credit|creditBurnAndLockHistory"),
     "custodyIsolation": (
         "model|isolation|isolationFundedTreasuryWithdrawal",
         "model|isolation|isolationRejectRewardsOverspend",
@@ -1707,6 +1758,14 @@ def refinement_references():
                 references[property_id].append(f"halmos|{contract}|{check}")
             references[property_id].extend(f"foundry|productionWitnesses|{suite}|{name}"
                                            for name in sorted(witnesses))
+    credit = references["backingAndCredit"]
+    credit.extend(f"model|credit|{name}" for name in sorted(MODEL_RULES["credit"]) if f"model|credit|{name}" not in credit)
+    for suite, names in CREDIT_FLOWS.items():
+        credit.extend(f"foundry|creditFlows|{suite}|{name}" for name in sorted(names))
+    for suite, names in CREDIT_WITNESSES.items():
+        credit.extend(f"foundry|creditWitnesses|{suite}|{name}" for name in sorted(names))
+    for contract in ("CreditBackingFV", "CreditFV", "SelectiveCreditMathFV"):
+        credit.extend(f"halmos|{contract}|{name}" for name in sorted(SYMBOLIC[contract]))
     for suite, names in PRODUCTION_FLOWS.items():
         for property_id in ("backingAndCredit", "custodyIsolation"):
             references[property_id].extend(f"foundry|productionFlows|{suite}|{name}" for name in sorted(names))
@@ -2033,7 +2092,7 @@ def quote_credit_evm(out, env, *, revenue=False):
             suite: sorted(names) for suite, names in CREDIT_REVENUE_WITNESSES.items()
         }
         selection.update({contract: SYMBOLIC[contract]
-                          for contract in ("CreditRevenueFV", "CreditFV", "CreditBackingFV", "PackedSettlementFV")})
+                          for contract in ("CreditRevenueFV", "CreditFV", "CreditBackingFV", "SelectiveCreditMathFV", "PackedSettlementFV")})
         for group, suites in (
             ("creditWitnesses", CREDIT_WITNESSES),
             ("basicCreditWitnesses", {suite: names for suite, names in WALLET_WITNESSES.items()

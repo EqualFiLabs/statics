@@ -6,11 +6,13 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {BasketHolderRewardsFacet} from "../../src/facets/BasketHolderRewardsFacet.sol";
 import {LendingFacet} from "../../src/facets/LendingFacet.sol";
+import {LendingRecoveryFacet} from "../../src/facets/LendingRecoveryFacet.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {LibBasket} from "../../src/libraries/LibBasket.sol";
 import {LibBasketMint} from "../../src/libraries/LibBasketMint.sol";
 import {LibCustody} from "../../src/libraries/LibCustody.sol";
+import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {LibLending} from "../../src/libraries/LibLending.sol";
 import {StaticsBasketRewardLedger} from "../../src/tokens/StaticsBasketRewardLedger.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
@@ -23,7 +25,7 @@ contract CreditFVAsset is ERC20 {
 
 /// @dev The fixture installs one active basket in the production storage namespace.
 /// Its facets share the protocol address and custody as they would behind the Diamond.
-contract CreditFVProtocol is LendingFacet, BasketHolderRewardsFacet {
+contract CreditFVProtocol is LendingFacet, LendingRecoveryFacet, BasketHolderRewardsFacet {
     StaticsBasketToken public immutable token;
     StaticsBasketRewardLedger public immutable ledger;
 
@@ -46,6 +48,7 @@ contract CreditFVProtocol is LendingFacet, BasketHolderRewardsFacet {
         basket.status = IStaticsBasket.BasketStatus.Active;
         basket.assets.push(asset);
         basket.bundleAmounts.push(1 ether);
+        basket.creditIncrement = 1;
         basket.originationFeeBps = 100;
         basket.ltvBps = 5_000;
         basket.recoveryPenaltyBps = 2_000;
@@ -56,6 +59,10 @@ contract CreditFVProtocol is LendingFacet, BasketHolderRewardsFacet {
         uint256[] memory maximum = new uint256[](1);
         maximum[0] = amount;
         LibBasketMint.mintFromPayer(0, amount, msg.sender, msg.sender, maximum);
+    }
+
+    function basketStatus(uint256 basketId) external view returns (IStaticsBasket.BasketStatus) {
+        return LibBasket.basketStorage().baskets[basketId].status;
     }
 
     function custody(address asset)
@@ -117,7 +124,7 @@ contract CreditFV is Test {
 
     function path_WarmupBorrowAndRepay(bool larger) external {
         ExpectedLoan memory opened = _borrow(larger ? 201 : 100);
-        uint256 balance = INITIAL_SHARES - opened.fee;
+        uint256 balance = INITIAL_SHARES;
         (uint256 eligible, uint256 pending, uint40 started, uint40 maturity) = ledger.walletEligibility(HOLDER);
         assert(eligible == 0 && pending == balance && started == START && maturity == MATURE);
         assert(token.balanceOf(HOLDER) == balance);
@@ -125,7 +132,7 @@ contract CreditFV is Test {
         _checkAccounting(balance, opened.principal, opened.fee, 0);
 
         vm.prank(HOLDER);
-        protocol.repay(opened.id);
+        protocol.repay(opened.id, _pack(opened.principal));
         _checkDeleted(opened.id);
         (eligible, pending, started, maturity) = ledger.walletEligibility(HOLDER);
         assert(eligible == 0 && pending == balance && started == START && maturity == MATURE);
@@ -150,9 +157,8 @@ contract CreditFV is Test {
         ExpectedLoan memory sibling = _borrow(100);
         uint256 routedRewards = _holderPart(first.fee) + _holderPart(sibling.fee);
         uint256 fees = first.fee + sibling.fee - routedRewards;
-        uint256 balance = INITIAL_SHARES - first.fee - sibling.fee;
-        uint256 scaledOwed = INITIAL_REWARD * RAY + _scaledReward(_holderPart(first.fee), INITIAL_SHARES - first.fee)
-            + _scaledReward(_holderPart(sibling.fee), balance);
+        uint256 balance = INITIAL_SHARES;
+        uint256 scaledOwed = INITIAL_REWARD * RAY + _scaledReward(routedRewards, balance);
         assert(token.lockedBalanceOf(HOLDER) == first.collateral + sibling.collateral);
         assert(token.spendableBalanceOf(HOLDER) == balance - first.collateral - sibling.collateral);
         _checkWeightAndEarned(balance, scaledOwed / RAY);
@@ -184,7 +190,7 @@ contract CreditFV is Test {
         _checkAccounting(balance, sibling.principal, fees, funded);
 
         vm.prank(HOLDER);
-        protocol.repay(sibling.id);
+        protocol.repay(sibling.id, _pack(sibling.principal));
         _checkDeleted(sibling.id);
         assert(token.lockedBalanceOf(HOLDER) == 0);
         assert(token.spendableBalanceOf(HOLDER) == balance);
@@ -213,23 +219,31 @@ contract CreditFV is Test {
         check_RecoveryAndSiblingRepaymentPreserveOwedRewards(true);
     }
 
-    function _borrow(uint256 shares) private returns (ExpectedLoan memory expected) {
-        expected.fee = (shares + 99) / 100;
-        expected.collateral = shares - expected.fee;
-        expected.principal = (expected.collateral + 1) / 2;
+    function _borrow(uint256 gross) private returns (ExpectedLoan memory expected) {
+        expected.fee = (gross + 99) / 100;
+        expected.collateral = 2 * gross;
+        expected.principal = gross;
         expected.penalty = (expected.principal + 4) / 5;
 
         uint256 holderBefore = asset.balanceOf(HOLDER);
+        uint256 previousLock = token.lockedBalanceOf(HOLDER);
+        IStaticsLending.Draw memory draw = IStaticsLending.Draw(0, false, 0, _pack(gross), INITIAL_SHARES, "");
+        IStaticsLending.BorrowQuote memory quote = protocol.quoteBorrow(HOLDER, draw);
+        assert(quote.fees[0] == expected.fee && quote.resultingLockedShares == previousLock + expected.collateral);
         vm.prank(HOLDER);
-        (uint256 id, uint256[] memory received) = protocol.borrow(0, shares, HOLDER);
+        (uint256 id, uint256[] memory received) = protocol.borrow(draw, HOLDER);
         expected.id = id;
-        assert(received.length == 1 && received[0] == expected.principal);
-        assert(asset.balanceOf(HOLDER) == holderBefore + expected.principal);
+        assert(received.length == 1 && received[0] == gross - expected.fee);
+        assert(asset.balanceOf(HOLDER) == holderBefore + received[0]);
         IStaticsLending.LoanView memory opened = protocol.loan(id);
         assert(opened.borrower == HOLDER && opened.basketId == 0);
-        assert(opened.feeShares == expected.fee && opened.collateralShares == expected.collateral);
-        assert(opened.debtShares == expected.principal && opened.penaltyShares == expected.penalty);
         assert(opened.principals.length == 1 && opened.principals[0] == expected.principal);
+    }
+
+    function _pack(uint256 amount) private pure returns (bytes memory) {
+        uint256[] memory amounts = new uint256[](1);
+        amounts[0] = amount;
+        return LibPackedAmounts.pack(amounts);
     }
 
     function _checkDeleted(uint256 loanId) private view {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {LibLending} from "../../src/libraries/LibLending.sol";
 import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
@@ -54,18 +55,14 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
         uint256 supply = IERC20(f.token).totalSupply();
         uint256 loanId = _directBorrow(f);
         IStaticsLending.LoanView memory selected = lending.loan(loanId);
-        assertGt(selected.collateralShares, 0);
-        assertGt(selected.feeShares, 0);
-        assertEq(token.lockedBalanceOf(alice), selected.collateralShares);
+        assertEq(token.lockedBalanceOf(alice), COLLATERAL);
         (uint256 eligible,,,) = token.rewardLedger().walletEligibility(alice);
-        assertEq(eligible, supply - selected.feeShares);
-
-        uint256 remaining = IERC20(f.token).totalSupply();
-        uint256[] memory bundles = baskets.basket(f.basketId).bundleAmounts;
+        assertEq(eligible, supply);
+        assertEq(IERC20(f.token).totalSupply(), supply);
         for (uint256 i; i < selected.assets.length; ++i) {
-            uint256 gross = _backing(supply, bundles[i]) - _backing(remaining, bundles[i]);
-            assertGt(gross, 0);
-            _assertRevenue(f, selected.assets[i], before[i], gross, 4500, 4500);
+            uint256 fee = (selected.principals[i] + 99) / 100;
+            assertGt(fee, 0);
+            _assertRevenue(f, selected.assets[i], before[i], fee, 4500, 4500);
         }
         _assertHealthyBacking(f);
         _recoverWithCustomAllocation(f, loanId);
@@ -110,7 +107,7 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
         vm.prank(bob);
         lending.recover(loanId);
         uint256 remaining = IERC20(f.token).totalSupply();
-        assertEq(supply - remaining, selected.debtShares + selected.penaltyShares);
+        assertEq(supply - remaining, COLLATERAL * 9975 / 10_000);
         uint256[] memory bundles = baskets.basket(f.basketId).bundleAmounts;
         for (uint256 i; i < balances.length; ++i) {
             address asset = selected.assets[i];
@@ -171,24 +168,25 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
         assertTrue(vm.revertToState(checkpoint));
 
         BasketConversionRequest memory request = _request(f, false, true);
+        IStaticsLending.Draw memory draw = _draw(f);
         checkpoint = vm.snapshotState();
         vm.prank(alice);
-        (, uint256 amount) = credit.borrowToQuote(f.poolId, COLLATERAL, request);
+        (, uint256 amount) = credit.borrowToQuote(f.poolId, draw, request);
         assertTrue(vm.revertToState(checkpoint));
-        assertGt(amount, lending.quoteBorrow(f.basketId, COLLATERAL).principals[2]);
+        assertGt(amount, lending.quoteBorrow(alice, draw).net[2]);
 
         bytes32 opening = _fullState(f, next, sibling);
         request.limit = amount + 1;
         vm.expectRevert(LibBasketConversion.ConversionBound.selector);
         vm.prank(alice);
-        credit.borrowToQuote(f.poolId, COLLATERAL, request);
+        credit.borrowToQuote(f.poolId, draw, request);
         assertEq(_fullState(f, next, sibling), opening);
         _assertTerminal(f);
 
         request.limit = amount;
         uint256 openingQuote = IERC20(quoteToken).balanceOf(alice);
         vm.prank(alice);
-        (uint256 loanId, uint256 received) = credit.borrowToQuote(f.poolId, COLLATERAL, request);
+        (uint256 loanId, uint256 received) = credit.borrowToQuote(f.poolId, draw, request);
         assertEq(received, amount);
         assertEq(IERC20(quoteToken).balanceOf(alice) - openingQuote, amount);
         assertEq(loanId, next);
@@ -196,8 +194,9 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
         _assertHealthyBacking(f);
         _assertTerminal(f);
 
+        bytes memory payment = _payment(loanId);
         vm.prank(bob);
-        lending.repay(loanId);
+        lending.repay(loanId, payment);
         _assertSiblingLock(f, sibling);
         _assertHealthyBacking(f);
     }
@@ -217,6 +216,35 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
         _assertExactBuy(f, request, loanId, cost, false);
         _assertSiblingLock(f, sibling);
         assertEq(_creditBooks(f, loanId, sibling), direct);
+        _assertHealthyBacking(f);
+        _assertTerminal(f);
+    }
+
+    function test_PartialQuoteRepayMatchesDirectAndSkipsUnselectedLeg() public {
+        Fixture memory f = _prepare(false);
+        uint256 loanId = _directBorrow(f);
+        uint256 sibling = _directBorrow(f);
+        IStaticsLending.LoanView memory opening = lending.loan(loanId);
+        uint256[] memory amounts = new uint256[](3);
+        amounts[0] = opening.principals[0] / 2;
+        bytes memory payment = LibPackedAmounts.pack(amounts);
+        uint256 cursor = vm.snapshotState();
+        vm.prank(bob);
+        lending.repay(loanId, payment);
+        bytes32 direct = _creditBooks(f, loanId, sibling);
+        assertTrue(vm.revertToState(cursor));
+
+        BasketConversionRequest memory request = _request(f, true, false);
+        _clearRoute(request, 1);
+        _clearRoute(request, 2);
+        amounts[0] = request.limit;
+        request.routeLimits = LibPackedAmounts.pack(amounts);
+        bytes32 untouched = _tradeCurrency(opening.assets[1]);
+        vm.prank(bob);
+        assertGt(credit.repayWithQuote(f.poolId, loanId, payment, request), 0);
+        assertEq(_tradeCurrency(opening.assets[1]), untouched);
+        assertEq(_creditBooks(f, loanId, sibling), direct);
+        assertEq(lending.loan(loanId).principals[0], opening.principals[0] - opening.principals[0] / 2);
         _assertHealthyBacking(f);
         _assertTerminal(f);
     }
@@ -255,7 +283,9 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
             _assertRevenue(f, selected.assets[i], before[i], fees[i], 4500, 0);
         }
         assertEq(_creditBooks(f, loanId, sibling), direct);
-        selected.maturity += baskets.basket(f.basketId).loanDuration;
+        uint40 duration = baskets.basket(f.basketId).loanDuration;
+        selected.maturity += duration;
+        selected.recoverableAt += duration;
         assertEq(keccak256(abi.encode(lending.loan(loanId))), keccak256(abi.encode(selected)));
         _assertHealthyBacking(f);
         _assertTerminal(f);
@@ -271,6 +301,7 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
         uint256[] memory limits = new uint256[](3);
         limits[0] = request.limit;
         limits[2] = request.limit;
+        _clearRoute(request, 1);
         request.routeLimits = LibPackedAmounts.pack(limits);
         bytes32 direct = _measureDirectSettlement(f, loanId, sibling, false);
         bytes32 impairedCurrency = _tradeCurrency(impaired);
@@ -281,12 +312,12 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
 
         conversion.decommissionBasketConversionMarket(f.poolId);
         bytes32 opening = _fullState(f, loanId, sibling);
-        vm.expectRevert(LibBasketConversion.ConversionUnavailable.selector);
-        _purchase(f, request, sibling, false);
+        _rejectQuoteRepayment(f.poolId, sibling, request, LibBasketConversion.ConversionUnavailable.selector);
         assertEq(_fullState(f, loanId, sibling), opening);
 
+        bytes memory payment = _payment(sibling);
         vm.prank(bob);
-        lending.repay(sibling);
+        lending.repay(sibling, payment);
         assertEq(IStaticsBasketToken(f.token).lockedBalanceOf(alice), 0);
         address[] memory assets = baskets.basket(f.basketId).assets;
         for (uint256 i; i < assets.length; ++i) {
@@ -305,8 +336,7 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
     ) private {
         bytes32 opening = _fullState(f, loanId, sibling);
         request.limit = cost - 1;
-        vm.expectRevert(LibBasketConversion.ConversionBound.selector);
-        _purchase(f, request, loanId, false);
+        _rejectQuoteRepayment(f.poolId, loanId, request, LibBasketConversion.ConversionBound.selector);
         assertEq(_fullState(f, loanId, sibling), opening);
         _assertTerminal(f);
 
@@ -318,8 +348,7 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
         limits[2] = zeroHop - 1;
         request.limit = cost;
         request.routeLimits = LibPackedAmounts.pack(limits);
-        vm.expectRevert(LibBasketConversion.ConversionBound.selector);
-        _purchase(f, request, loanId, false);
+        _rejectQuoteRepayment(f.poolId, loanId, request, LibBasketConversion.ConversionBound.selector);
         assertEq(_fullState(f, loanId, sibling), opening);
     }
 
@@ -370,6 +399,10 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
         _assertTerminal(f);
     }
 
+    function _clearRoute(BasketConversionRequest memory request, uint256 index) private pure {
+        request.routes[index] = BasketConversionRoute(new address[](0), new PoolKey[](0), new bytes[](0));
+    }
+
     function _twoHop(Fixture memory f, uint256 index, address asset) private view {
         BasketConversionRoute memory route;
         route.currencies = new address[](3);
@@ -388,19 +421,45 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
         IERC20(quoteToken).approve(address(conversionZap), amount);
     }
 
+    function _draw(Fixture memory f) private view returns (IStaticsLending.Draw memory) {
+        uint256[] memory gross = baskets.basket(f.basketId).bundleAmounts;
+        for (uint256 i; i < gross.length; ++i) {
+            gross[i] = _backing(COLLATERAL * 9500 / 10_000, gross[i]);
+        }
+        return IStaticsLending.Draw(f.basketId, false, 0, LibPackedAmounts.pack(gross),
+                                   IERC20(f.token).balanceOf(alice), "");
+    }
+
     function _directBorrow(Fixture memory f) private returns (uint256 loanId) {
+        IStaticsLending.Draw memory draw = _draw(f);
         vm.prank(alice);
-        (loanId,) = lending.borrow(f.basketId, COLLATERAL, alice);
+        (loanId,) = lending.borrow(draw, alice);
+    }
+
+    function _payment(uint256 loanId) private view returns (bytes memory) {
+        return LibPackedAmounts.pack(lending.loan(loanId).principals);
     }
 
     function _purchase(Fixture memory f, BasketConversionRequest memory request, uint256 loanId, bool extension)
         private
         returns (uint256)
     {
-        vm.prank(extension ? alice : bob);
-        return extension
-            ? credit.extendWithQuote(f.poolId, loanId, request)
-            : credit.repayWithQuote(f.poolId, loanId, request);
+        if (extension) {
+            vm.prank(alice);
+            return credit.extendWithQuote(f.poolId, loanId, request);
+        }
+        bytes memory payment = _payment(loanId);
+        vm.prank(bob);
+        return credit.repayWithQuote(f.poolId, loanId, payment, request);
+    }
+
+    function _rejectQuoteRepayment(PoolId poolId, uint256 loanId, BasketConversionRequest memory request, bytes4 reason)
+        private
+    {
+        bytes memory payment = _payment(loanId);
+        vm.expectRevert(reason);
+        vm.prank(bob);
+        credit.repayWithQuote(poolId, loanId, payment, request);
     }
 
     function _measureQuoteCost(Fixture memory f, BasketConversionRequest memory request, uint256 loanId, bool extension)
@@ -423,8 +482,9 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
             vm.prank(alice);
             lending.extend(loanId, packed);
         } else {
+            bytes memory payment = _payment(loanId);
             vm.prank(bob);
-            lending.repay(loanId);
+            lending.repay(loanId, payment);
         }
         books = _creditBooks(f, loanId, sibling);
         assertTrue(vm.revertToState(checkpoint));
@@ -442,18 +502,24 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
         IERC20 quote = IERC20(quoteToken);
         uint256 opening = quote.balanceOf(payer);
         uint256 otherOpening = quote.balanceOf(other);
-        if (!extension) {
-            vm.expectEmit(true, true, true, false, address(diamond));
-            emit IStaticsLending.LoanRepaid(loanId, alice, bob);
+        if (extension) {
+            vm.prank(alice);
+            assertEq(credit.extendWithQuote(f.poolId, loanId, request), cost);
+        } else {
+            bytes memory payment = _payment(loanId);
+            vm.expectEmit(true, true, true, true, address(diamond));
+            emit IStaticsLending.LoanRepaid(loanId, alice, f.basketId, bob);
+            vm.prank(bob);
+            assertEq(credit.repayWithQuote(f.poolId, loanId, payment, request), cost);
         }
-        assertEq(_purchase(f, request, loanId, extension), cost);
         assertEq(quote.balanceOf(payer), opening - cost);
         assertEq(quote.balanceOf(other), otherOpening);
         assertEq(quote.allowance(payer, address(conversionZap)), 0);
     }
 
     function _assertSiblingLock(Fixture memory f, uint256 sibling) private view {
-        assertEq(IStaticsBasketToken(f.token).lockedBalanceOf(alice), lending.loan(sibling).collateralShares);
+        assertEq(lending.loan(sibling).borrower, alice);
+        assertEq(IStaticsBasketToken(f.token).lockedBalanceOf(alice), COLLATERAL);
     }
 
     function _assertHealthyBacking(Fixture memory f) private view {
@@ -492,7 +558,8 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
     }
 
     function _creditBooks(Fixture memory f, uint256 loanId, uint256 sibling) private view returns (bytes32 state) {
-        state = keccak256(abi.encode(_loanState(loanId), _loanState(sibling), _shareBooks(f.token)));
+        state = keccak256(abi.encode(_loanState(loanId), _loanState(sibling), _shareBooks(f.token),
+                                    lending.walletCredit(f.basketId, alice)));
         address[] memory assets = baskets.basket(f.basketId).assets;
         for (uint256 i; i < assets.length; ++i) {
             state = keccak256(abi.encode(state, _currencyBooks(f, assets[i])));
@@ -538,7 +605,7 @@ contract QuoteCreditFlowFV is BasketConversionTestBase {
 
     function _loanState(uint256 loanId) private view returns (bytes32) {
         (bool ok, bytes memory result) = address(lending).staticcall(abi.encodeCall(IStaticsLending.loan, (loanId)));
-        if (!ok) assertEq(bytes4(result), LibLoanSettlement.LoanNotFound.selector);
+        if (!ok) assertEq(bytes4(result), LibLending.LoanNotFound.selector);
         return keccak256(abi.encode(ok, result));
     }
 

@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
-import {IStaticsBasketErrors} from "../../src/interfaces/IStaticsBasketErrors.sol";
 import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {Test} from "forge-std/Test.sol";
 import {BasketAdminFacet} from "../../src/facets/BasketAdminFacet.sol";
 import {BasketHolderRewardsFacet} from "../../src/facets/BasketHolderRewardsFacet.sol";
 import {BasketRedemptionFacet} from "../../src/facets/BasketRedemptionFacet.sol";
 import {GovernanceFacet} from "../../src/facets/GovernanceFacet.sol";
-import {LendingFacet} from "../../src/facets/LendingFacet.sol";
+import {LibLoanRecovery} from "../../src/libraries/LibLoanRecovery.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {LibBasket} from "../../src/libraries/LibBasket.sol";
@@ -27,13 +26,10 @@ contract CreditBackingHost is PackedSettlementHost, BasketAdminFacet, BasketHold
         LibBasket.Basket storage basket = LibBasket.basketStorage().baskets[0];
         basket.bundleAmounts[0] = 3.25 ether;
         basket.bundleAmounts[1] = 5.5 ether;
+        basket.creditIncrement = 4;
         basket.originationFeeBps = 100;
         delete basket.mintFeeTiers;
         delete basket.redemptionFeeTiers;
-    }
-
-    function basketStatus(uint256 basketId) external view returns (IStaticsBasket.BasketStatus) {
-        return LibBasket.basketStorage().baskets[basketId].status;
     }
 
     function loanStorageDigest(uint256 loanId) external view returns (bytes32) {
@@ -67,7 +63,6 @@ contract CreditBackingFV is Test {
         uint256 collateral;
         uint256 debt;
         uint256 penalty;
-        uint256 fee;
         uint256 maturity;
     }
 
@@ -135,7 +130,7 @@ contract CreditBackingFV is Test {
             _close(expected, 1, true);
         }
         assert(shares.lockedBalanceOf(actors[BORROWER]) == 0);
-        assert(shares.lockedBalanceOf(actors[OTHER]) == 79);
+        assert(shares.lockedBalanceOf(actors[OTHER]) == 80);
     }
 
     function check_ExtensionRollback() public {
@@ -161,7 +156,7 @@ contract CreditBackingFV is Test {
             address(host),
             abi.encodeCall(credit.extend, (0, _packed(firstFee, secondFee - 1))),
             abi.encodeWithSelector(
-                IStaticsBasketErrors.InsufficientTransferReceived.selector, address(assets[1]), secondFee, secondFee - 1
+                LibLoanSettlement.InexactLoanPayment.selector, address(assets[1]), secondFee, secondFee - 1
             )
         );
         assert(_snapshot() == before);
@@ -235,28 +230,29 @@ contract CreditBackingFV is Test {
 
     function _openLoans() private returns (Expected memory expected) {
         expected.balances = openingShares;
-        _open(expected, 0, BORROWER, 100);
-        _open(expected, 1, BORROWER, 121);
+        _open(expected, 0, BORROWER, 96);
+        _open(expected, 1, BORROWER, 120);
         _open(expected, 2, OTHER, 80);
     }
 
     function _open(Expected memory expected, uint256 id, uint256 owner, uint256 quantity) private {
-        uint256 fee = (quantity + 99) / 100;
-        uint256 collateral = quantity - fee;
-        uint256 debt = (collateral + 1) / 2;
-        Loan memory opened = Loan(owner, collateral, debt, (debt + 4) / 5, fee, MATURE + 1 hours);
+        uint256 debt = quantity / 2;
+        Loan memory opened = Loan(owner, quantity, debt, (debt + 4) / 5, MATURE + 1 hours);
         uint256[2] memory balanceBefore = _assetBalances(actors[owner]);
+        IStaticsLending.Draw memory draw = IStaticsLending.Draw(
+            0, false, 0, _packed(_principal(opened, 0), _principal(opened, 1)), expected.balances[owner], ""
+        );
         vm.prank(actors[owner]);
-        (uint256 loanId, uint256[] memory received) = credit.borrow(0, quantity, actors[owner]);
+        (uint256 loanId, uint256[] memory received) = credit.borrow(draw, actors[owner]);
         assert(loanId == id && received.length == 2);
-        uint256 priorSupply = _supply(expected);
         for (uint256 leg; leg < 2; ++leg) {
-            assert(received[leg] == _principal(opened, leg));
+            uint256 gross = _principal(opened, leg);
+            uint256 fee = (gross + 99) / 100;
+            assert(received[leg] == gross - fee);
             assert(assets[leg].balanceOf(actors[owner]) == balanceBefore[leg] + received[leg]);
-            _creditRevenue(expected, leg, _cap(leg, priorSupply) - _cap(leg, priorSupply - fee));
+            _creditRevenue(expected, leg, fee);
         }
         expected.loans[id] = opened;
-        expected.balances[owner] -= fee;
         _assertState(expected);
     }
 
@@ -273,7 +269,7 @@ contract CreditBackingFV is Test {
             actors[PAYER],
             address(host),
             abi.encodeCall(credit.recover, (1)),
-            abi.encodeWithSelector(LendingFacet.LoanNotRecoverable.selector, 1, boundary)
+            abi.encodeWithSelector(LibLoanRecovery.LoanNotRecoverable.selector, 1, boundary)
         );
         vm.warp(boundary + 1);
     }
@@ -282,12 +278,13 @@ contract CreditBackingFV is Test {
         Loan memory closed = expected.loans[id];
         uint256[2] memory balanceBefore = _assetBalances(actors[PAYER]);
         uint256 priorSupply = _supply(expected);
+        bytes memory payment = _packed(_principal(closed, 0), _principal(closed, 1));
         vm.prank(actors[PAYER]);
         if (recovery) {
             credit.recover(id);
             expected.balances[closed.owner] -= closed.debt + closed.penalty;
         } else {
-            credit.repay(id);
+            credit.repay(id, payment);
         }
         for (uint256 leg; leg < 2; ++leg) {
             uint256 principal = _principal(closed, leg);
@@ -302,8 +299,8 @@ contract CreditBackingFV is Test {
             }
         }
         delete expected.loans[id];
-        bytes memory missing = abi.encodeWithSelector(LibLoanSettlement.LoanNotFound.selector, id);
-        _mustFail(actors[PAYER], address(host), abi.encodeCall(credit.repay, (id)), missing);
+        bytes memory missing = abi.encodeWithSelector(LibLending.LoanNotFound.selector, id);
+        _mustFail(actors[PAYER], address(host), abi.encodeCall(credit.repay, (id, payment)), missing);
         _mustFail(actors[PAYER], address(host), abi.encodeCall(credit.recover, (id)), missing);
         _assertState(expected);
     }
@@ -347,7 +344,7 @@ contract CreditBackingFV is Test {
         uint256[2] memory principal;
         for (uint256 id; id < 3; ++id) {
             Loan memory current = expected.loans[id];
-            _assertLoan(id, current);
+            _assertLoan(id, current, expected.impaired);
             locks[current.owner] += current.collateral;
             principal[0] += _principal(current, 0);
             principal[1] += _principal(current, 1);
@@ -369,7 +366,7 @@ contract CreditBackingFV is Test {
         }
     }
 
-    function _assertLoan(uint256 id, Loan memory expected) private view {
+    function _assertLoan(uint256 id, Loan memory expected, bool impaired) private view {
         if (expected.collateral == 0) {
             LibLending.Loan memory cleared;
             assert(host.loanStorageDigest(id) == keccak256(abi.encode(cleared, uint256(0), uint256(0))));
@@ -377,18 +374,19 @@ contract CreditBackingFV is Test {
         }
         IStaticsLending.LoanView memory actual = credit.loan(id);
         assert(actual.borrower == actors[expected.owner] && actual.basketId == 0);
-        assert(actual.collateralShares == expected.collateral && actual.feeShares == expected.fee);
-        assert(actual.debtShares == expected.debt && actual.penaltyShares == expected.penalty);
         assert(uint256(actual.maturity) == expected.maturity);
         for (uint256 leg; leg < 2; ++leg) {
-            assert(actual.assets[leg] == address(assets[leg]) && actual.principals[leg] == _principal(expected, leg));
+            assert(actual.assets[leg] == address(assets[leg]));
+            uint256 principal = _principal(expected, leg);
+            assert(actual.principals[leg] == (impaired && leg == 1 ? 0 : principal));
+            assert(actual.impairedPrincipals[leg] == (impaired && leg == 1 ? principal : 0));
         }
     }
 
     function _assertAccount(Expected memory expected, uint256 leg, uint256 principal) private view {
         CreditFVAsset asset = assets[leg];
         CustodyState memory state = _account(leg);
-        assert(credit.outstandingPrincipal(0, address(asset)) == principal);
+        assert(credit.outstandingPrincipal(0, address(asset)) == (expected.impaired && leg == 1 ? 0 : principal));
         if (expected.impaired && leg == 1) assert(state.vault == expected.retainedImpairedVault);
         else assert(state.vault + principal == _cap(leg, _supply(expected)));
         assert(state.vault == state.backing && state.fees == expected.fees[leg] && state.treasury == state.fees);
