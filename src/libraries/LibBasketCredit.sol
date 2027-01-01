@@ -57,6 +57,20 @@ library LibBasketCredit {
         return Math.ceilDiv(positiveDifference(requirement, entitlement), unitsPerLot);
     }
 
+    /// @dev Increase in the ceiling of cumulative gross drawn times the fee rate.
+    ///      The remainder belongs to one loan leg and survives partial repayment.
+    function originationFee(uint256 gross, uint16 rateBps, uint16 priorRemainder)
+        internal
+        pure
+        returns (uint256 fee, uint16 nextRemainder)
+    {
+        fee = Math.mulDiv(gross, rateBps, LibBasket.BPS);
+        uint256 combined = priorRemainder + mulmod(gross, rateBps, LibBasket.BPS);
+        if (combined > (priorRemainder == 0 ? 0 : LibBasket.BPS)) ++fee;
+        // forge-lint: disable-next-line(unsafe-typecast)
+        nextRemainder = uint16(combined % LibBasket.BPS);
+    }
+
     function positiveDifference(uint256 first, uint256 second) internal pure returns (uint256) {
         return first > second ? first - second : 0;
     }

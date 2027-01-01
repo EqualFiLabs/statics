@@ -100,6 +100,48 @@ contract LibBasketCreditTest is Test {
         this.addLegToMaximumRequirement();
     }
 
+    function testFeeAfterRepaymentUsesCumulativeDrawRatherThanOutstandingPrincipal() public pure {
+        (uint256 firstFee, uint16 carry) = LibBasketCredit.originationFee(9, 1_000, 0);
+        uint256 remaining = 9 - 8;
+        (uint256 laterFee, uint16 nextCarry) = LibBasketCredit.originationFee(3, 1_000, carry);
+        assertEq(firstFee + laterFee, 2);
+        assertEq(nextCarry, 2_000);
+        assertEq(remaining + 3 - laterFee, 3);
+    }
+
+    function testIndependentIdsAndZeroNetDraws() public pure {
+        (uint256 firstFee, uint16 carry) = LibBasketCredit.originationFee(2, 1_000, 0);
+        (uint256 increaseFee,) = LibBasketCredit.originationFee(1, 1_000, carry);
+        (uint256 separateFee,) = LibBasketCredit.originationFee(1, 1_000, 0);
+        assertEq(firstFee, 1);
+        assertEq(increaseFee, 0);
+        assertEq(separateFee, 1);
+        assertEq(1 - separateFee, 0);
+        (uint256 maximumFee,) = LibBasketCredit.originationFee(type(uint256).max, 10_000, 0);
+        assertEq(maximumFee, type(uint256).max);
+    }
+
+    function testExactRemainderBoundaryDoesNotOvercharge() public pure {
+        (uint256 fee, uint16 carry) = LibBasketCredit.originationFee(1, 1_000, 9_000);
+        assertEq(fee, 0);
+        assertEq(carry, 0);
+        (fee, carry) = LibBasketCredit.originationFee(2, 1_000, 9_000);
+        assertEq(fee, 1);
+        assertEq(carry, 1_000);
+    }
+
+    function testFuzzSplitFeesEqualSingleDraw(uint256 first, uint256 second, uint256 rawRate) public pure {
+        first = bound(first, 1, type(uint128).max);
+        second = bound(second, 1, type(uint128).max);
+        uint16 rate = uint16(bound(rawRate, 0, 10_000));
+        (uint256 firstFee, uint16 carry) = LibBasketCredit.originationFee(first, rate, 0);
+        (uint256 secondFee, uint16 endCarry) = LibBasketCredit.originationFee(second, rate, carry);
+        (uint256 singleFee, uint16 singleCarry) = LibBasketCredit.originationFee(first + second, rate, 0);
+        assertEq(firstFee + secondFee, ((first + second) * rate + 9_999) / 10_000);
+        assertEq(firstFee + secondFee, singleFee);
+        assertEq(endCarry, singleCarry);
+    }
+
     function requiredBacking(uint256 principal, uint256 ltvBps, uint256 penaltyBps) external pure returns (uint256) {
         require(ltvBps <= 10_000 && penaltyBps <= 10_000);
         return LibBasketCredit.requiredBacking(principal, uint16(ltvBps), uint16(penaltyBps));
