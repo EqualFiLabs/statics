@@ -704,8 +704,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         uint256 positionId = _stakePosition(20 ether, true);
         _mintWalletSharesForCredit(basketId);
         vm.warp(block.timestamp + 25 hours);
-        vm.prank(alice);
-        (uint256 loanId, uint256[] memory principals) = lending.borrow(basketId, 5 ether, alice);
+        (uint256 loanId, uint256[] memory principals) = _openCredit(basketId, 5 ether, alice, alice);
         address[] memory rewards = new address[](1);
         rewards[0] = address(assetA);
         globalRewards.checkpointRewardAssets(rewards);
@@ -719,11 +718,8 @@ contract MorphoCollateralTest is StaticsTestBase {
         vm.stopPrank();
         _directLiquidate(positionId, marketId, 2 ether);
 
-        vm.startPrank(alice);
-        assetA.approve(address(diamond), principals[0]);
-        assetB.approve(address(diamond), principals[1]);
-        lending.repay(loanId);
-        vm.stopPrank();
+        _fundAndApprove(alice, principals[0], principals[1]);
+        _repayCredit(loanId, alice);
 
         assertEq(morphoApi.morphoSyncBounty(alice, address(assetA)), 0);
         assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), 0);
@@ -737,8 +733,7 @@ contract MorphoCollateralTest is StaticsTestBase {
         uint256 positionId = _stakePosition(20 ether, true);
         _mintWalletSharesForCredit(basketId);
         vm.warp(block.timestamp + 25 hours);
-        vm.prank(alice);
-        (uint256 loanId,) = lending.borrow(basketId, 5 ether, alice);
+        (uint256 loanId,) = _openCredit(basketId, 5 ether, alice, alice);
         address[] memory rewards = new address[](1);
         rewards[0] = address(assetA);
         globalRewards.checkpointRewardAssets(rewards);

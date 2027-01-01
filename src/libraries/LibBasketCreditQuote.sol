@@ -27,7 +27,7 @@ library LibBasketCreditQuote {
     error BackingCapacityOverflow(address asset);
 
     struct DrawPreview {
-        IStaticsLending.SelectiveBorrowQuote quote;
+        IStaticsLending.BorrowQuote quote;
         uint16[] feeRemainders;
     }
 
@@ -55,7 +55,7 @@ library LibBasketCreditQuote {
         uint256[] caps;
     }
 
-    function loan(uint256 loanId) internal view returns (IStaticsLending.SelectiveLoanView memory result) {
+    function loan(uint256 loanId) internal view returns (IStaticsLending.LoanView memory result) {
         LibLending.Loan storage current = LibLending.requireLoan(loanId);
         result.loanId = loanId;
         result.borrower = current.borrower;
@@ -113,7 +113,7 @@ library LibBasketCreditQuote {
     function quoteBorrow(address borrower, IStaticsLending.Draw calldata draw)
         internal
         view
-        returns (IStaticsLending.SelectiveBorrowQuote memory)
+        returns (IStaticsLending.BorrowQuote memory)
     {
         LibBasket.Basket storage configured = LibBasket.requireBasket(draw.basketId);
         return _preview(borrower, draw, configured, drawTerms(borrower, draw, configured)).quote;
@@ -146,7 +146,7 @@ library LibBasketCreditQuote {
         LibBasket.Basket storage configured,
         DrawTerms memory terms
     ) private view returns (DrawPreview memory preview) {
-        IStaticsLending.SelectiveBorrowQuote memory result = preview.quote;
+        IStaticsLending.BorrowQuote memory result = preview.quote;
         result.assets = configured.assets;
         result.gross = terms.gross;
         result.maturity = terms.maturity;

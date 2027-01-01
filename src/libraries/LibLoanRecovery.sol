@@ -22,13 +22,13 @@ library LibLoanRecovery {
     }
 
     struct RecoveryPreview {
-        IStaticsLending.SelectiveRecoveryQuote quote;
+        IStaticsLending.RecoveryQuote quote;
         uint256 previousLock;
         uint256[] released;
         uint256[] resultingEntitlement;
     }
 
-    function quoteRecovery(uint256 loanId) internal view returns (IStaticsLending.SelectiveRecoveryQuote memory) {
+    function quoteRecovery(uint256 loanId) internal view returns (IStaticsLending.RecoveryQuote memory) {
         LibLending.Loan memory current = LibLending.requireLoan(loanId);
         return _preview(loanId, current, LibBasket.requireBasket(current.basketId)).quote;
     }
@@ -62,7 +62,7 @@ library LibLoanRecovery {
         view
         returns (RecoveryPreview memory prepared)
     {
-        IStaticsLending.SelectiveRecoveryQuote memory result = prepared.quote;
+        IStaticsLending.RecoveryQuote memory result = prepared.quote;
         result.recoverableAt = uint256(current.maturity) + LibLending.RECOVERY_GRACE_PERIOD;
         result.impairmentMask = LibBasket.basketStorage().impairedAssets[current.basketId];
         result.assets = configured.assets;
@@ -107,7 +107,7 @@ library LibLoanRecovery {
         LibLending.Loan memory current,
         LibBasket.Basket storage configured,
         uint256 index,
-        IStaticsLending.SelectiveRecoveryQuote memory result
+        IStaticsLending.RecoveryQuote memory result
     ) private view returns (RecoveryLeg memory leg) {
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
         address asset = result.assets[index];
@@ -142,7 +142,7 @@ library LibLoanRecovery {
         uint256 loanId,
         address caller,
         LibLending.Loan memory current,
-        IStaticsLending.SelectiveRecoveryQuote memory quote_
+        IStaticsLending.RecoveryQuote memory quote_
     ) private {
         LibBasketHolderRewards.FeeSettlement memory fees = LibBasketHolderRewards.feeSettlement(current.basketId);
         for (uint256 i; i < quote_.assets.length; ++i) {

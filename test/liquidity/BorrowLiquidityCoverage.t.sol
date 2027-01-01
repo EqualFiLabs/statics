@@ -28,17 +28,17 @@ contract BorrowLiquidityCoverageTest is BorrowLiquidityTestBase {
         pools[0] = pools[2];
         pools[2] = first;
 
-        IStaticsLending.BorrowQuote memory loan = lending.quoteBorrow(basketId, 20 ether);
+        IStaticsLending.BorrowQuote memory loan = lending.quoteBorrow(alice, _borrowLiquidityDraw(20 ether));
         uint256 supplyBefore = IERC20(basketToken).totalSupply();
         vm.prank(alice);
-        (uint256 loanId,) = borrowLiquidity.borrowAndProvideLiquidity(basketId, 20 ether, pools, bob);
-        uint256 finalSupply = supplyBefore - loan.feeShares + mintShares;
+        (uint256 loanId,) = borrowLiquidity.borrowAndProvideLiquidity(_borrowLiquidityDraw(20 ether), pools, bob);
+        uint256 finalSupply = supplyBefore + mintShares;
         assertEq(IERC20(basketToken).totalSupply(), finalSupply);
         assertEq(lending.loan(loanId).principals, loan.principals);
         for (uint256 i; i < basketAssets.length; ++i) {
             address asset = basketAssets[i];
             // The fixture uses a one-to-one bundle and a flat mint fee of 0.2 shares.
-            uint256 refund = loan.principals[i] - mintShares - 0.2 ether - assetAmounts[i];
+            uint256 refund = loan.net[i] - mintShares - 0.2 ether - assetAmounts[i];
             assertEq(IERC20(asset).balanceOf(bob), refund);
             assertEq(baskets.vaultBalance(basketId, asset) + loan.principals[i], finalSupply);
         }
@@ -48,20 +48,20 @@ contract BorrowLiquidityCoverageTest is BorrowLiquidityTestBase {
     function testInsufficientPrincipalPrecedesMintChecksAndRollsBackOrigination() public {
         IStaticsBorrowLiquidity.LiquidityParams[] memory pools = _poolParams(4 ether);
         (uint256 mintShares, uint256[] memory assetAmounts) = _poolAmounts(pools);
-        IStaticsLending.BorrowQuote memory loan = lending.quoteBorrow(basketId, 8 ether);
+        IStaticsLending.BorrowQuote memory loan = lending.quoteBorrow(alice, _borrowLiquidityDraw(8 ether));
         uint256 required = mintShares + 0.2 ether + assetAmounts[0];
-        assertGt(required, loan.principals[0]);
+        assertGt(required, loan.net[0]);
         uint256 supplyBefore = IERC20(basketToken).totalSupply();
         uint256 nextTokenId = positionManagerContract.nextTokenId();
 
         governance.pause(LibGovernance.PAUSE_MINT);
         vm.expectRevert(
             abi.encodeWithSelector(
-                BorrowLiquidityFacet.InsufficientPrincipal.selector, basketAssets[0], required, loan.principals[0]
+                BorrowLiquidityFacet.InsufficientPrincipal.selector, basketAssets[0], required, loan.net[0]
             )
         );
         vm.prank(alice);
-        borrowLiquidity.borrowAndProvideLiquidity(basketId, 8 ether, pools, bob);
+        borrowLiquidity.borrowAndProvideLiquidity(_borrowLiquidityDraw(8 ether), pools, bob);
 
         assertEq(IERC20(basketToken).totalSupply(), supplyBefore);
         assertEq(positionManagerContract.nextTokenId(), nextTokenId);

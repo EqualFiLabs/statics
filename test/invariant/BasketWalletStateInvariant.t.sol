@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {BasketCreditTestSupport} from "../helpers/BasketCreditTestSupport.sol";
+import {LibCustody} from "../../src/libraries/LibCustody.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -172,9 +174,13 @@ contract BasketWalletHandler is Test {
         uint256 cap = Math.min(token.spendableBalanceOf(actor), 1 ether);
         if (cap < 1e12) return;
         uint256 shares = bound(rawShares, 1e12, cap);
+        IStaticsLending.Draw memory draw = BasketCreditTestSupport.drawForBacking(baskets, basketId, shares);
+        IStaticsLending.BorrowQuote memory quote = lending.quoteBorrow(actor, draw);
+        draw.maxLockedShares = quote.resultingLockedShares;
+        draw.maxReleasedBackingUsed = LibPackedAmounts.pack(quote.releasedBackingUsed);
         vm.recordLogs();
         vm.prank(actor);
-        (uint256 loanId,) = lending.borrow(basketId, shares, actor);
+        (uint256 loanId,) = lending.borrow(draw, actor);
         _recordRewards();
         openLoans.push(loanId);
     }
@@ -182,8 +188,10 @@ contract BasketWalletHandler is Test {
     function repay(uint256 loanSeed, uint256 payerSeed) external {
         if (openLoans.length == 0) return;
         uint256 index = loanSeed % openLoans.length;
+        uint256 loanId = openLoans[index];
+        bytes memory paid = LibPackedAmounts.pack(lending.loan(loanId).principals);
         vm.prank(_actor(payerSeed));
-        lending.repay(openLoans[index]);
+        lending.repay(loanId, paid);
         _forgetLoan(index);
     }
 
@@ -295,7 +303,8 @@ contract BasketWalletStateInvariantTest is CanonicalPoolTestBase {
     }
 
     function invariantWalletWeightsAndAggregateLocksReconcile() public view {
-        uint256[3] memory locks;
+        uint256[2][3] memory requirements;
+        IStaticsBasket.BasketView memory configured = baskets.basket(basketId);
         uint256 count = handler.loanCount();
         for (uint256 i; i < count; ++i) {
             IStaticsLending.LoanView memory loan = lending.loan(handler.loanAt(i));
@@ -305,7 +314,17 @@ contract BasketWalletStateInvariantTest is CanonicalPoolTestBase {
                 if (loan.borrower == actors[ownerIndex]) break;
             }
             assertLt(ownerIndex, actors.length);
-            locks[ownerIndex] += loan.collateralShares;
+            for (uint256 j; j < loan.principals.length; ++j) {
+                uint256 p = loan.principals[j];
+                requirements[
+                    ownerIndex
+                ][
+                    j
+                ] += Math.max(
+                    Math.mulDiv(p, 10_000, configured.ltvBps, Math.Rounding.Ceil),
+                    p + Math.mulDiv(p, configured.recoveryPenaltyBps, 10_000, Math.Rounding.Ceil)
+                );
+            }
         }
 
         uint256 totalEligible;
@@ -314,11 +333,26 @@ contract BasketWalletStateInvariantTest is CanonicalPoolTestBase {
             (uint256 eligible, uint256 pending,,) = ledger.walletEligibility(actor);
             uint256 balance = IERC20(address(token)).balanceOf(actor);
             assertEq(eligible + pending, balance);
-            assertEq(token.lockedBalanceOf(actor), locks[i]);
-            assertEq(token.spendableBalanceOf(actor) + locks[i], balance);
+            uint256 lock = _expectedLock(actor, requirements[i], configured.bundleAmounts);
+            assertEq(token.lockedBalanceOf(actor), lock);
+            assertEq(token.spendableBalanceOf(actor) + lock, balance);
             totalEligible += eligible;
         }
         assertEq(ledger.effectiveEligibleShares(), totalEligible);
+    }
+
+    function _expectedLock(address actor, uint256[2] memory requirements, uint256[] memory bundle)
+        private
+        view
+        returns (uint256 lock)
+    {
+        IStaticsLending.WalletCredit memory wallet = lending.walletCredit(basketId, actor);
+        for (uint256 i; i < requirements.length; ++i) {
+            assertEq(wallet.requiredBacking[i], requirements[i]);
+            uint256 shortfall = requirements[i] > wallet.entitlement[i] ? requirements[i] - wallet.entitlement[i] : 0;
+            uint256 units = bundle[i] / (1 ether / wallet.creditIncrement);
+            lock = Math.max(lock, Math.ceilDiv(shortfall, units) * wallet.creditIncrement);
+        }
     }
 
     function invariantConstituentBackingMatchesAllRecordedPrincipal() public view {
@@ -340,10 +374,24 @@ contract BasketWalletStateInvariantTest is CanonicalPoolTestBase {
             assertEq(lending.outstandingPrincipal(basketId, asset), principal[i]);
             uint256 available = baskets.vaultBalance(basketId, asset);
             assertEq(custody.reservedByAccount(backingAccount, asset), available);
-            assertEq(
-                available + principal[i], Math.mulDiv(configured.bundleAmounts[i], supply, 1 ether, Math.Rounding.Ceil)
+            _assertRecoveryCashAndReceivable(
+                i, available, Math.mulDiv(configured.bundleAmounts[i], supply, 1 ether, Math.Rounding.Ceil)
             );
         }
+    }
+
+    function _assertRecoveryCashAndReceivable(uint256 index, uint256 vault, uint256 backing) private view {
+        uint256 receivable = 0;
+        uint256 reserve = 0;
+        for (uint256 i; i < actors.length; ++i) {
+            IStaticsLending.WalletCredit memory wallet = lending.walletCredit(basketId, actors[i]);
+            uint256 principal = wallet.principals[index];
+            uint256 entitlement = wallet.entitlement[index];
+            if (principal > entitlement) receivable += principal - entitlement;
+            else reserve += entitlement - principal;
+        }
+        assertEq(vault + receivable, backing);
+        assertEq(custody.reservedByAccount(LibCustody.basketRecoveryAccount(basketId), assets[index]), reserve);
     }
 
     function invariantEveryAcceptedRewardHasAReservePayoutOrTreasuryCredit() public view {
@@ -361,7 +409,8 @@ contract BasketWalletStateInvariantTest is CanonicalPoolTestBase {
             if (supply == 0) assertEq(unpaid, reserve);
 
             uint256 expected = custody.reservedByAccount(custody.basketCustodyAccount(basketId), asset)
-                + custody.reservedByAccount(custody.feeCustodyAccount(), asset) + reserve;
+                + custody.reservedByAccount(custody.feeCustodyAccount(), asset) + reserve
+                + custody.reservedByAccount(LibCustody.basketRecoveryAccount(basketId), asset);
             for (uint256 j; j < poolIds.length; ++j) {
                 expected += custody.reservedByAccount(
                     custody.protocolPolCustodyAccount(PoolId.unwrap(poolIds[j])), asset

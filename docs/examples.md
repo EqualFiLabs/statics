@@ -59,81 +59,54 @@ pool.
 
 ## Borrowing against wallet-held BasketTokens
 
-Suppose Alice holds 100 eligible BasketTokens in her wallet. The basket's loan
-configuration is:
+Alice holds 100 eligible BasketTokens. Each BasketToken represents 1 WETH
+and 1,000 USDG. The basket sets an 80% LTV, a 1% origination fee, and a 25%
+recovery penalty. Alice opens two loans with separate maturities.
 
-```text
-LTV:                    95%
-Origination fee:         1%
-Recovery penalty:        5% of debt shares
-```
+| Loan | Gross draw | Origination fee | Net proceeds | Backing required |
+| --- | ---: | ---: | ---: | ---: |
+| A | 64 WETH | 0.64 WETH | 63.36 WETH | 80 WETH |
+| B | 40,000 USDG | 400 USDG | 39,600 USDG | 50,000 USDG |
 
-Alice asks to borrow against 20 shares:
+Alice's wallet locks 80 shares, covering both assets, and leaves 20 shares
+spendable. All 100 remain eligible for holder rewards. Alice can increase A
+before maturity. Adding 8 WETH to A would raise the total lock to 90 shares
+without moving its maturity or changing B.
 
-```text
-Input shares:                 20.00
-Origination fee shares:        0.20
-Locked collateral shares:     19.80
-Debt shares at 95% LTV:        18.81
-```
-
-The fee shares are burned. In each constituent, 45% of their represented
-backing accrues to eligible basket holders and 45% to eligible STATICS stakers
-under the default allocation. Treasury receives the remainder and any
-unavailable reward share. The loan transfers the constituent vector represented
-by 18.81 basket shares to Alice and records an independent maturity.
-
-After origination, Alice's wallet holds 99.80 shares. Of these, 19.80 are locked
-and 80 are spendable. All 99.80 shares retain their reward eligibility. The
-0.20 burned fee shares stop earning, and any accrued rewards stay with Alice.
-
-Repayment requires the stored constituent principal vector and unlocks the
-19.80 collateral shares. After maturity and the recovery grace period,
-permissionless recovery burns the debt shares plus the configured debt-relative
-penalty and makes surplus collateral spendable again in Alice's wallet.
+Consider the original two loans with no increase. After A passes maturity
+and the one-hour grace period, recovery burns 80 shares. It settles the
+64 WETH principal and its 16 WETH penalty. The caller receives 3.2 WETH of
+the penalty and the protocol allocates 12.8 WETH. The burn releases 80,000
+USDG to Alice's recovery entitlement. Of that amount, 50,000 USDG covers B
+and 30,000 USDG is immediately claimable. If B later defaults, recovery can
+use its remaining released backing with no further share burn.
 
 ## Recursively increasing basket exposure
 
-Alice can use borrowed constituents to mint more BasketTokens to her wallet
-and borrow against the new spendable shares:
+Alice can draw the constituents needed to mint additional BasketTokens,
+supply any mint-fee top-up from her wallet, and draw against the new
+capacity. She chooses whether to add to a loan before its maturity or open
+another loan with a separate maturity. Each iteration pays the applicable
+mint fee and incurs origination fees on the new gross draw.
 
-```text
-lock spendable BasketTokens to borrow proportional constituents
-    -> supply any required mint-fee top-ups
-    -> mint additional BasketTokens to the wallet
-    -> repeat using the new spendable shares
-```
-
-Each iteration creates a separate loan and pays a new origination fee. Each
-remint pays the applicable static basket mint fee. The next borrowing base is
-therefore smaller than the prior base even before operational slippage. At 95%
-LTV, a finite zero-fee loop stays below 20 times the initial collateral shares
-and 19 times the initial collateral expressed as debt shares. Fees, rounding,
-liquidity, and user-selected depth reduce those totals.
-
-New shares increase basket reward weight when their pending balance matures.
-Each loan creates its own repayment obligation and maturity, which the interface
-can show alongside the wallet's total and spendable balances.
+At 95% LTV, a finite zero-fee loop based on full-vector draws and remints
+stays below 20 times the starting collateral and 19 times the initial
+collateral in share-equivalent debt. Fees, rounding, liquidity, and the
+selected depth reduce those totals. New BasketTokens earn holder rewards
+after their pending balance matures.
 
 ## Finishing the loop with canonical liquidity
 
-On the final leg, Alice calls `borrowAndProvideLiquidity` with one liquidity
-request for every constituent and selects her wallet as `lpRecipient`. The loan
-locks spendable shares in her borrowing wallet.
+Alice uses `borrowAndProvideLiquidity` with the authorized draw, one liquidity
+request per constituent, and her choice of LP recipient. The call withholds
+the in-kind origination fees and uses the resulting net amounts to pay the
+basket mint, its fees, and each canonical pool input. Any shortfall reverts
+the full operation.
 
-The atomic call:
-
-1. opens an ordinary fee-paying constituent loan;
-2. uses part of the retained principal, plus caller-funded mint-fee top-ups, to
-   mint BasketTokens;
-3. pairs those BasketTokens with the remaining borrowed constituents;
-4. creates one v4 LP NFT per canonical pool; and
-5. transfers the LP NFTs, unused principal, and PositionManager refunds to
-   Alice's selected recipient.
-
-Alice's locked BasketTokens keep their existing reward eligibility. The v4 LP
-NFTs stay under Alice's direct control and earn the pool's configured native
-Uniswap v4 LP fee through ordinary PositionManager accounting.
+The call creates one v4 LP NFT per constituent and sends the NFTs, unused
+net proceeds, and PositionManager refunds to the chosen recipient. The
+locked BasketTokens retain their reward eligibility. The LP NFTs earn native
+Uniswap v4 LP fees under their direct owner.
 
 ## Splitting canonical swap fees
 

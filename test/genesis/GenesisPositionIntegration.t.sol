@@ -408,10 +408,9 @@ contract GenesisPositionIntegrationTest is GenesisPositionIntegrationFixture {
 
         uint256[] memory mintInputs = baskets.quoteMint(basketId, 5 ether);
         _fundAndApprove(alice, mintInputs[0], mintInputs[1]);
-        vm.startPrank(alice);
+        vm.prank(alice);
         baskets.mint(basketId, 5 ether, alice, LibPackedAmounts.pack(mintInputs));
-        (uint256 loanId,) = lending.borrow(basketId, 5 ether, alice);
-        vm.stopPrank();
+        (uint256 loanId,) = _openCredit(basketId, 5 ether, alice, alice);
 
         vm.warp(epochEnd);
         vm.prank(alice);

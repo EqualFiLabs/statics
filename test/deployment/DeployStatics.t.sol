@@ -35,6 +35,8 @@ import {StaticsDollar} from "../../src/dollar/StaticsDollar.sol";
 import {StaticsDollarRiskShares} from "../../src/dollar/StaticsDollarRiskShares.sol";
 import {CoreViewFacet} from "../../src/dollar/core/facets/CoreViewFacet.sol";
 import {StaticsTimelock} from "../../src/governance/StaticsTimelock.sol";
+import {BasketCreditConversionFacet} from "../../src/facets/BasketCreditConversionFacet.sol";
+import {BasketCreditPaymentFacet} from "../../src/facets/BasketCreditPaymentFacet.sol";
 import {MorphoFacet} from "../../src/facets/MorphoFacet.sol";
 import {MorphoRecoveryFacet} from "../../src/facets/MorphoRecoveryFacet.sol";
 import {OwnershipFacet} from "../../src/facets/OwnershipFacet.sol";
@@ -75,6 +77,8 @@ contract DeployStaticsTest is Test {
             assertGt(created.code.length, 0, "launcher creation has no runtime code");
             assertLe(created.code.length, EIP170_RUNTIME_LIMIT, "launcher created oversized runtime");
         }
+        assertLe(type(BasketCreditConversionFacet).runtimeCode.length, EIP170_RUNTIME_LIMIT);
+        assertLe(type(BasketCreditPaymentFacet).runtimeCode.length, EIP170_RUNTIME_LIMIT);
         assertLe(
             type(MorphoFacet).runtimeCode.length,
             EIP170_RUNTIME_LIMIT - MIN_MORPHO_FACET_HEADROOM,
@@ -158,7 +162,7 @@ contract DeployStaticsTest is Test {
         assertEq(OwnershipFacet(deployment.core).owner(), address(timelock));
         assertEq(timelock.getMinDelay(), 2 minutes);
         _assertManifest(deployment.core, 11, 95);
-        _assertManifest(diamond, 60, 440);
+        _assertManifest(diamond, 61, 446);
         _assertBasketRoutes(diamond);
         _assertMorphoRoutes(diamond);
         assertEq(

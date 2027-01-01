@@ -46,8 +46,7 @@ abstract contract BasketAccountingGasTest is StaticsTestBase {
         vm.warp(block.timestamp + 25 hours);
 
         // Leave an existing tranche to measure extension in a fresh test call.
-        vm.prank(alice);
-        (existingLoanId,) = lending.borrow(basketId, BORROW_SHARES, alice);
+        (existingLoanId,) = _openCredit(basketId, BORROW_SHARES, alice, alice);
         existingMaturity = lending.loan(existingLoanId).maturity;
         (, uint256[] memory quotedExtension) = lending.quoteExtension(existingLoanId);
         mintAmounts = LibPackedAmounts.pack(baskets.quoteMint(basketId, MINT_SHARES));
@@ -86,15 +85,16 @@ abstract contract BasketAccountingGasTest is StaticsTestBase {
 
     function testGasWalletBorrow() public {
         IStaticsLending target = lending;
-        uint256 id = basketId;
+        IStaticsLending.Draw memory draw = _creditDraw(basketId, BORROW_SHARES);
         address receiver = bob;
+        uint256[] memory net = target.quoteBorrow(alice, draw).net;
         vm.prank(alice);
         uint256 gasBefore = gasleft();
-        (uint256 loanId, uint256[] memory principals) = target.borrow(id, BORROW_SHARES, receiver);
+        (uint256 loanId, uint256[] memory principals) = target.borrow(draw, receiver);
         uint256 used = gasBefore - gasleft();
 
         emit log_named_uint("wallet borrow call gas", used);
-        assertEq(principals, target.quoteBorrow(id, BORROW_SHARES).principals);
+        assertEq(principals, net);
         assertEq(target.loan(loanId).borrower, alice);
     }
 

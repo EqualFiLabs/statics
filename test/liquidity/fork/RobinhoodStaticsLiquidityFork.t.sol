@@ -24,6 +24,7 @@ import {Plan, Planner} from "@uniswap/v4-periphery/test/shared/Planner.sol";
 
 import {IStaticsBasket} from "../../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsBasketLiquidity} from "../../../src/interfaces/IStaticsBasketLiquidity.sol";
+import {IStaticsLending} from "../../../src/interfaces/IStaticsLending.sol";
 import {IStaticsBorrowLiquidity} from "../../../src/interfaces/IStaticsBorrowLiquidity.sol";
 import {IStaticsProtocolPools} from "../../../src/interfaces/IStaticsProtocolPools.sol";
 import {StaticsLiquidityManager} from "../../../src/liquidity/StaticsLiquidityManager.sol";
@@ -374,9 +375,13 @@ contract RobinhoodStaticsLiquidityForkTest is StaticsTestBase, Permit2SignatureH
             amount1Max: 100 ether,
             deadline: block.timestamp + 1 hours
         });
+        uint256[] memory gross = new uint256[](1);
+        gross[0] = 19 ether;
+        IStaticsLending.Draw memory draw =
+            IStaticsLending.Draw(basketId, false, 0, LibPackedAmounts.pack(gross), 20 ether, "");
         vm.prank(alice);
         (, uint256[] memory tokenIds) =
-            IStaticsBorrowLiquidity(address(diamond)).borrowAndProvideLiquidity(basketId, 20 ether, pools, alice);
+            IStaticsBorrowLiquidity(address(diamond)).borrowAndProvideLiquidity(draw, pools, alice);
         tokenId = tokenIds[0];
     }
 

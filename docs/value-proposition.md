@@ -47,8 +47,9 @@ arbitrage graph rather than creating only one disconnected pair.
   create opportunities for ordinary and flash-loan arbitrage.
 - Wallet-held BasketTokens become eligible for routed activity fees after
   a warm-up. Each basket can pay rewards in its BasketToken and constituents.
-- Users can lock spendable BasketTokens in their wallet to borrow a proportional
-  vector of constituents. The collateral keeps its existing reward eligibility.
+- Users can borrow selected constituent amounts against BasketTokens in their
+  wallets. Shared collateral supports independent loans and keeps its reward
+  eligibility.
 - Users can recursively borrow, mint additional BasketTokens to their wallet,
   and borrow against the new spendable shares. LTV below 100%, origination fees,
   mint fees, available liquidity, independent maturities, and permissionless

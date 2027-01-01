@@ -13,7 +13,7 @@ import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientSta
 import {IStaticsBasketRewardLedger} from "../interfaces/IStaticsBasketRewardLedger.sol";
 import {IStaticsBasketToken} from "../interfaces/IStaticsBasketToken.sol";
 import {IStaticsBasket} from "../interfaces/IStaticsBasket.sol";
-import {IStaticsCreditLock, IStaticsLending} from "../interfaces/IStaticsLending.sol";
+import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {IStaticsBasketAdmin} from "../interfaces/IStaticsBasketAdmin.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {ERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol";
@@ -207,17 +207,8 @@ contract StaticsBasketToken is ERC20, ERC20Permit, IStaticsBasketToken {
             return recorded;
         }
 
-        try IStaticsCreditLock(protocol).requiredCreditLock(basketId, account) returns (uint256 required) {
-            return required < recorded ? required : recorded;
-        } catch (bytes memory reason) {
-            // The staged Diamond keeps the posted lock until the selective credit cut installs the read.
-            bytes memory missingView =
-                abi.encodeWithSignature("FunctionNotFound(bytes4)", IStaticsCreditLock.requiredCreditLock.selector);
-            if (keccak256(reason) == keccak256(missingView)) return recorded;
-            assembly ("memory-safe") {
-                revert(add(reason, 32), mload(reason))
-            }
-        }
+        uint256 required = IStaticsLending(protocol).requiredCreditLock(basketId, account);
+        return required < recorded ? required : recorded;
     }
 
     function _transferSlot(address from, address to, uint256 amount) private pure returns (bytes32) {

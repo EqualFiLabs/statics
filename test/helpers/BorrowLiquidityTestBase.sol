@@ -7,6 +7,7 @@ import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {IAllowanceTransfer} from "permit2/src/interfaces/IAllowanceTransfer.sol";
 import {IPositionManager} from "@uniswap/v4-periphery/src/interfaces/IPositionManager.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
+import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {IStaticsBorrowLiquidity} from "../../src/interfaces/IStaticsBorrowLiquidity.sol";
 import {StaticsLiquidityManager} from "../../src/liquidity/StaticsLiquidityManager.sol";
 import {MockERC20} from "../mocks/MockERC20.sol";
@@ -85,6 +86,15 @@ abstract contract BorrowLiquidityTestBase is CanonicalPoolTestBase {
         }
         baskets.mint(basketId, 100 ether, alice, LibPackedAmounts.pack(quote));
         vm.stopPrank();
+    }
+
+    function _borrowLiquidityDraw(uint256 shares) internal view returns (IStaticsLending.Draw memory) {
+        uint256[] memory gross = new uint256[](basketAssets.length);
+        uint256 amount = shares * 9_500 / 10_000;
+        for (uint256 i; i < gross.length; ++i) {
+            gross[i] = amount;
+        }
+        return IStaticsLending.Draw(basketId, false, 0, LibPackedAmounts.pack(gross), shares, "");
     }
 
     function _poolParams(uint256 liquidity)

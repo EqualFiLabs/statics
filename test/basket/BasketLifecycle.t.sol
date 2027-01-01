@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {IStaticsBasketErrors} from "../../src/interfaces/IStaticsBasketErrors.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -62,7 +63,7 @@ contract BasketLifecycleTest is StaticsTestBase {
         vm.expectRevert(notFound);
         baskets.quoteRedeem(missing, 1 ether);
         vm.expectRevert(notFound);
-        lending.quoteBorrow(missing, 1 ether);
+        lending.quoteBorrow(alice, IStaticsLending.Draw(missing, false, 0, "", 1 ether, ""));
         vm.expectRevert(notFound);
         flashLoans.quoteFlashLoan(missing, 1 ether);
 
@@ -318,25 +319,20 @@ contract BasketLifecycleTest is StaticsTestBase {
         vm.stopPrank();
     }
 
-    function testRecoveryPenaltyCannotMakeMaximumSeizureExceedCollateral() public {
+    function testRecoveryPenaltyMayRequireMoreBackingThanLtv() public {
         IStaticsBasket.CreateBasketParams memory params = _defaultParams(0, 0);
         params.ltvBps = 9_500;
-        params.recoveryPenaltyBps = 527;
-
-        vm.prank(alice);
-        vm.expectRevert(
-            abi.encodeWithSelector(BasketCreationFacet.InvalidRecoveryParameters.selector, uint16(9_500), uint16(527))
-        );
-        baskets.createBasket{value: 1 ether}(
-            params,
-            _defaultPoolLaunchParams(params.assets.length),
-            _defaultLaunchMaximums(params.assets.length),
-            type(uint256).max
-        );
-
-        params.recoveryPenaltyBps = 526;
+        params.recoveryPenaltyBps = 2_000;
         (uint256 basketId,) = _launch(params, alice, 1 ether);
-        assertEq(baskets.basket(basketId).recoveryPenaltyBps, 526);
+        assertEq(baskets.basket(basketId).recoveryPenaltyBps, 2_000);
+
+        uint256[] memory gross = new uint256[](2);
+        gross[0] = 19 ether;
+        IStaticsLending.Draw memory draw =
+            IStaticsLending.Draw(basketId, false, 0, LibPackedAmounts.pack(gross), 12 ether, "");
+        IStaticsLending.BorrowQuote memory loanQuote = lending.quoteBorrow(alice, draw);
+        assertEq(loanQuote.resultingLockedShares, 11.4 ether);
+        assertEq(loanQuote.maxRecoveryBurnShares, 11.4 ether);
     }
 
     function testCreationAllowsFullRangeCreatorFees() public {

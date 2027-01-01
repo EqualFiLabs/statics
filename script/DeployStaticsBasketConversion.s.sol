@@ -7,6 +7,7 @@ import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 import {IStaticsBasket} from "../src/interfaces/IStaticsBasket.sol";
 import {BasketCreditConversionFacet} from "../src/facets/BasketCreditConversionFacet.sol";
+import {BasketCreditPaymentFacet} from "../src/facets/BasketCreditPaymentFacet.sol";
 import {BasketConversionFacet} from "../src/facets/BasketConversionFacet.sol";
 import {StaticsBasketConversionHook} from "../src/liquidity/StaticsBasketConversionHook.sol";
 import {StaticsBasketConversionZap} from "../src/liquidity/StaticsBasketConversionZap.sol";
@@ -18,7 +19,14 @@ contract DeployStaticsBasketConversion is Script {
 
     function run()
         external
-        returns (address hook, address zap, address router, address facet, address basketCreditConversionFacet)
+        returns (
+            address hook,
+            address zap,
+            address router,
+            address facet,
+            address basketCreditConversionFacet,
+            address basketCreditPaymentFacet
+        )
     {
         IPoolManager pm = IPoolManager(vm.envAddress("STATICS_POOL_MANAGER"));
         IStaticsBasket core = IStaticsBasket(vm.envAddress("STATICS_DIAMOND"));
@@ -33,6 +41,7 @@ contract DeployStaticsBasketConversion is Script {
         router = address(new StaticsBasketConversionRouter(pm, core, hook));
         facet = address(new BasketConversionFacet(hook, zap, router, pm));
         basketCreditConversionFacet = address(new BasketCreditConversionFacet());
+        basketCreditPaymentFacet = address(new BasketCreditPaymentFacet());
         vm.stopBroadcast();
         string memory object = "basketConversionDeployment";
         vm.serializeAddress(object, "diamond", address(core));
@@ -42,7 +51,8 @@ contract DeployStaticsBasketConversion is Script {
         vm.serializeAddress(object, "router", router);
         vm.serializeBytes32(object, "hookSalt", salt);
         vm.serializeAddress(object, "facet", facet);
-        string memory result = vm.serializeAddress(object, "basketCreditConversionFacet", basketCreditConversionFacet);
+        vm.serializeAddress(object, "basketCreditConversionFacet", basketCreditConversionFacet);
+        string memory result = vm.serializeAddress(object, "basketCreditPaymentFacet", basketCreditPaymentFacet);
         vm.writeJson(
             result, vm.envOr("STATICS_CONVERSION_DEPLOYMENT_OUT", string("artifacts/basket-conversion/deployment.json"))
         );

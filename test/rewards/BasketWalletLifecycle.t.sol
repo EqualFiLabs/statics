@@ -10,7 +10,6 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
-import {SelectiveCreditTestFacet, SelectiveCreditTestTools} from "../helpers/SelectiveCreditTestFacet.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsBasketRewardLedger} from "../../src/interfaces/IStaticsBasketRewardLedger.sol";
 import {IStaticsBasketStaging} from "../../src/interfaces/IStaticsBasketStaging.sol";
@@ -88,7 +87,7 @@ contract BasketWalletLifecycleTest is CanonicalPoolTestBase {
 
     function testLockedSharesMatureAndRecoveryBurnConsumesPendingBeforeEarnedWeight() public {
         BasketFixture memory f = _launch();
-        SelectiveCreditTestFacet credit = SelectiveCreditTestTools.install(address(diamond));
+        IStaticsLending credit = lending;
         IStaticsBasketRewardLedger ledger = IStaticsBasketToken(f.token).rewardLedger();
         _mintAndCheckReceipts(f, bob, 8 ether, false);
         (,,, uint40 maturity) = ledger.walletEligibility(bob);
@@ -98,14 +97,14 @@ contract BasketWalletLifecycleTest is CanonicalPoolTestBase {
         IStaticsLending.Draw memory draw =
             IStaticsLending.Draw(f.id, false, 0, LibPackedAmounts.pack(gross), 4 ether, "");
         vm.prank(bob);
-        (uint256 loanId,) = credit.borrowSelective(draw, bob);
+        (uint256 loanId,) = credit.borrow(draw, bob);
         _assertCreditWarmup(f.token, ledger, maturity);
 
-        vm.warp(credit.quoteSelectiveRecovery(loanId).recoverableAt + 1);
+        vm.warp(credit.quoteRecovery(loanId).recoverableAt + 1);
         _mintAndCheckReceipts(f, bob, 2 ether, true);
         uint256 prior = holderRewards.basketHolderEarned(f.id, bob, f.assets[1]);
         assertGt(prior, 0);
-        credit.recoverSelective(loanId);
+        credit.recover(loanId);
         (uint256 eligible, uint256 pending,,) = ledger.walletEligibility(bob);
         assertEq(pending, 0);
         assertEq(eligible, 6.01 ether);

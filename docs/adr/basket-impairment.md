@@ -22,10 +22,9 @@ in the [packed minimums](../integration.md#packed-basket-amounts) must be zero.
 If all constituents are impaired, an explicit zero-output burn is allowed.
 Skipped constituents receive no external token calls, including balance queries.
 
-Burning permanently forfeits all rights to the impaired backing. No recovery
-claims are created. Residual impaired backing stays in its existing per-basket
-vault ledger and custody reservation; it is not reclassified as fees or treasury
-revenue and cannot be claimed through ordinary redemption later.
+Redemption permanently forfeits the burned shares' redemption rights in the
+impaired constituent. Its residual backing stays in the basket vault and
+custody reservation.
 
 The burn applies wallet credit locks and checkpoints the holder's reward balance.
 Earned rewards remain claimable after the exit. The exit uses healthy vault
@@ -42,9 +41,13 @@ asset keeps its existing credit available for a later claim.
 
 ## Existing obligations and protocol liquidity
 
-Native loans repay only healthy principal after impairment. Impaired principal
-is written off when the loan closes, reducing outstanding principal without
-crediting vault backing or transferring the impaired token. Recovery preserves
-maturity, grace, share burns, and healthy penalty rules; impaired penalties are
-zero. Protocol-owned basket-token burns likewise consume healthy backing only.
+Impairment immediately excludes the marked constituent from credit requirements
+and freezes the wallet's recovery reserve still held for it. Repayment and
+offsets continue against healthy principal. Impaired debt is written off once
+when its loan closes, and anyone can close an impaired-only loan immediately.
+Healthy recovery applies the ordinary maturity and grace conditions, any
+increment burn, and the per-asset penalty. Claims remain available for free
+backing in healthy assets. A permitted debit can refresh stale wallet locks,
+and anyone can synchronize a lock explicitly. Protocol-owned BasketToken burns
+consume healthy backing.
 External Morpho obligations retain upstream health and withdrawal restrictions.

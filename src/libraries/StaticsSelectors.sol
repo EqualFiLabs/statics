@@ -79,10 +79,14 @@ library StaticsSelectors {
     }
 
     function basketCreditConversion() internal pure returns (bytes4[] memory selectors) {
-        selectors = new bytes4[](3);
+        selectors = new bytes4[](1);
         selectors[0] = IStaticsBasketCreditConversion.borrowToQuote.selector;
-        selectors[1] = IStaticsBasketCreditConversion.repayWithQuote.selector;
-        selectors[2] = IStaticsBasketCreditConversion.extendWithQuote.selector;
+    }
+
+    function basketCreditPayment() internal pure returns (bytes4[] memory selectors) {
+        selectors = new bytes4[](2);
+        selectors[0] = IStaticsBasketCreditConversion.repayWithQuote.selector;
+        selectors[1] = IStaticsBasketCreditConversion.extendWithQuote.selector;
     }
 
     function publicHookPolicy() internal pure returns (bytes4[] memory selectors) {
@@ -834,19 +838,29 @@ library StaticsSelectors {
     }
 
     function lending() internal pure returns (bytes4[] memory selectors) {
-        selectors = new bytes4[](12);
+        selectors = new bytes4[](7);
         selectors[0] = IStaticsLending.borrow.selector;
         selectors[1] = IStaticsLending.repay.selector;
         selectors[2] = IStaticsLending.extend.selector;
-        selectors[3] = IStaticsLending.recover.selector;
-        selectors[4] = IStaticsLending.quoteBorrow.selector;
-        selectors[5] = IStaticsLending.quoteRecovery.selector;
-        selectors[6] = IStaticsLending.quoteExtension.selector;
-        selectors[7] = IStaticsLending.loan.selector;
-        selectors[8] = IStaticsLending.outstandingPrincipal.selector;
-        selectors[9] = IStaticsLending.recoveryGracePeriod.selector;
-        selectors[10] = IStaticsLending.setBasketCreditFeeAllocation.selector;
-        selectors[11] = IStaticsLending.basketCreditFeeAllocation.selector;
+        selectors[3] = IStaticsLending.offset.selector;
+        selectors[4] = IStaticsLending.claimReleased.selector;
+        selectors[5] = IStaticsLending.setBasketCreditFeeAllocation.selector;
+        selectors[6] = IStaticsLending.basketCreditFeeAllocation.selector;
+    }
+
+    function lendingRecovery() internal pure returns (bytes4[] memory selectors) {
+        selectors = new bytes4[](11);
+        selectors[0] = IStaticsLending.recover.selector;
+        selectors[1] = IStaticsLending.quoteBorrow.selector;
+        selectors[2] = IStaticsLending.quoteRecovery.selector;
+        selectors[3] = IStaticsLending.quoteExtension.selector;
+        selectors[4] = IStaticsLending.loan.selector;
+        selectors[5] = IStaticsLending.outstandingPrincipal.selector;
+        selectors[6] = IStaticsLending.recoveryGracePeriod.selector;
+        selectors[7] = IStaticsLending.closeImpaired.selector;
+        selectors[8] = IStaticsLending.syncCreditLock.selector;
+        selectors[9] = IStaticsLending.walletCredit.selector;
+        selectors[10] = IStaticsLending.requiredCreditLock.selector;
     }
 
     function borrowLiquidity() internal pure returns (bytes4[] memory selectors) {

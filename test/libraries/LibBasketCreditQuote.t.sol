@@ -118,7 +118,7 @@ contract LibBasketCreditQuoteTest is Test {
 
         IStaticsLending.Draw memory draw = _draw(false, 0, 0, 8_000e6, 0);
         draw.maxLockedShares = 80 ether;
-        IStaticsLending.SelectiveBorrowQuote memory proposed = this.quote(ALICE, draw);
+        IStaticsLending.BorrowQuote memory proposed = this.quote(ALICE, draw);
         assertEq(proposed.currentLockedShares, 80 ether);
         assertEq(proposed.resultingLockedShares, 80 ether);
         assertEq(proposed.releasedBackingUsed, _amounts(0, 10_000e6, 0));
@@ -206,7 +206,7 @@ contract LibBasketCreditQuoteTest is Test {
         LibLending.setPrincipal(loanId, USDG, 1);
         LibLending.lendingStorage().feeRemainders[loanId][USDG] = 9_000;
         IStaticsLending.Draw memory draw = _draw(true, loanId, 0, 3, 0);
-        IStaticsLending.SelectiveBorrowQuote memory result = this.quote(ALICE, draw);
+        IStaticsLending.BorrowQuote memory result = this.quote(ALICE, draw);
         assertEq(result.gross, _amounts(0, 3, 0));
         assertEq(result.fees, _amounts(0, 1, 0));
         assertEq(result.net, _amounts(0, 2, 0));
@@ -233,7 +233,7 @@ contract LibBasketCreditQuoteTest is Test {
             basket.creditIncrement = LibBasketCredit.creditIncrement(basket.bundleAmounts);
             IStaticsLending.Draw memory draw =
                 IStaticsLending.Draw(basketId, false, 0, LibPackedAmounts.pack(gross), count * 2, "");
-            IStaticsLending.SelectiveBorrowQuote memory result = this.applyDraw(ALICE, draw);
+            IStaticsLending.BorrowQuote memory result = this.applyDraw(ALICE, draw);
             assertEq(result.principals, gross);
             assertEq(result.resultingLockedShares, (count * 5 + 3) / 4);
         }
@@ -242,14 +242,14 @@ contract LibBasketCreditQuoteTest is Test {
     function quote(address borrower, IStaticsLending.Draw calldata draw)
         external
         view
-        returns (IStaticsLending.SelectiveBorrowQuote memory)
+        returns (IStaticsLending.BorrowQuote memory)
     {
         return LibBasketCreditQuote.quoteBorrow(borrower, draw);
     }
 
     function applyDraw(address borrower, IStaticsLending.Draw calldata draw)
         external
-        returns (IStaticsLending.SelectiveBorrowQuote memory result)
+        returns (IStaticsLending.BorrowQuote memory result)
     {
         result = LibBasketCreditQuote.authorizeBorrow(borrower, draw).quote;
         uint256 loanId = draw.increase ? draw.loanId : LibLending.openLoan(draw.basketId, borrower, result.maturity);

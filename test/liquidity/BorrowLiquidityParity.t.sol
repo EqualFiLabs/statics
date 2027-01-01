@@ -34,14 +34,14 @@ contract BorrowLiquidityParityTest is BorrowLiquidityTestBase {
         uint256 stateSnapshot = vm.snapshotState();
 
         vm.prank(alice);
-        (uint256 combinedLoanId,) = borrowLiquidity.borrowAndProvideLiquidity(basketId, 20 ether, params, bob);
-        IStaticsLending.LoanView memory combinedLoan = lending.loan(combinedLoanId);
-        uint256 basketShares = IERC20(basketToken).totalSupply() - (supplyBefore - combinedLoan.feeShares);
+        (uint256 combinedLoanId,) =
+            borrowLiquidity.borrowAndProvideLiquidity(_borrowLiquidityDraw(20 ether), params, bob);
+        uint256 basketShares = IERC20(basketToken).totalSupply() - supplyBefore;
         AccountingSnapshot memory combined = _accounting(combinedLoanId);
 
         assertTrue(vm.revertToState(stateSnapshot));
         vm.prank(alice);
-        (uint256 separateLoanId,) = lending.borrow(basketId, 20 ether, bob);
+        (uint256 separateLoanId,) = lending.borrow(_borrowLiquidityDraw(20 ether), bob);
         uint256[] memory mintQuote = baskets.quoteMint(basketId, basketShares);
         vm.startPrank(bob);
         for (uint256 i; i < basketAssets.length; ++i) {
@@ -53,8 +53,6 @@ contract BorrowLiquidityParityTest is BorrowLiquidityTestBase {
 
         assertEq(combined.loan.borrower, separate.loan.borrower);
         assertEq(combined.loan.basketId, separate.loan.basketId);
-        assertEq(combined.loan.collateralShares, separate.loan.collateralShares);
-        assertEq(combined.loan.feeShares, separate.loan.feeShares);
         assertEq(combined.loan.maturity, separate.loan.maturity);
         assertEq(combined.loan.principals, separate.loan.principals);
         assertEq(combined.supply, separate.supply);

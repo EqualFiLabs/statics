@@ -6,6 +6,7 @@ import {IDiamondCut} from "../src/interfaces/IDiamondCut.sol";
 import {IDiamondLoupe} from "../src/interfaces/IDiamondLoupe.sol";
 import {IERC173} from "../src/interfaces/IERC173.sol";
 import {BasketCreditConversionFacet} from "../src/facets/BasketCreditConversionFacet.sol";
+import {BasketCreditPaymentFacet} from "../src/facets/BasketCreditPaymentFacet.sol";
 import {IStaticsBasketCreditConversion} from "../src/interfaces/IStaticsBasketCreditConversion.sol";
 import {IStaticsBasketConversion} from "../src/interfaces/IStaticsBasketConversion.sol";
 import {StaticsInterfaceInit} from "../src/diamond/StaticsInterfaceInit.sol";
@@ -25,6 +26,9 @@ contract PrepareStaticsBasketConversionUpgrade is Script {
         if (facet.code.length == 0) revert InvalidConversionFacet(facet);
         if (parts.basketCreditConversion.codehash != keccak256(type(BasketCreditConversionFacet).runtimeCode)) {
             revert InvalidConversionFacet(parts.basketCreditConversion);
+        }
+        if (parts.basketCreditPayment.codehash != keccak256(type(BasketCreditPaymentFacet).runtimeCode)) {
+            revert InvalidConversionFacet(parts.basketCreditPayment);
         }
         IDiamondCut.FacetCut[] memory cut = _cut(diamond, facet, parts);
         bytes4[] memory interfaces = new bytes4[](2);
@@ -50,10 +54,12 @@ contract PrepareStaticsBasketConversionUpgrade is Script {
     {
         // Existing Phase 2 selectors are replaced in place. Conversion enters in the same cut.
         address creditFacet = parts.basketCreditConversion;
+        address paymentFacet = parts.basketCreditPayment;
         parts.basketConversion = address(0);
         parts.basketCreditConversion = address(0);
+        parts.basketCreditPayment = address(0);
         IDiamondCut.FacetCut[] memory desired = StaticsProtocolPlan.cumulative(parts, 2);
-        cut = new IDiamondCut.FacetCut[](desired.length + 2);
+        cut = new IDiamondCut.FacetCut[](desired.length + 3);
         uint256 count;
         for (uint256 i; i < desired.length; ++i) {
             bytes4[] memory selectors = new bytes4[](desired[i].functionSelectors.length);
@@ -73,6 +79,8 @@ contract PrepareStaticsBasketConversionUpgrade is Script {
         cut[count++] = IDiamondCut.FacetCut(
             creditFacet, IDiamondCut.FacetCutAction.Add, StaticsSelectors.basketCreditConversion()
         );
+        cut[count++] =
+            IDiamondCut.FacetCut(paymentFacet, IDiamondCut.FacetCutAction.Add, StaticsSelectors.basketCreditPayment());
         assembly ("memory-safe") { mstore(cut, count) }
         return cut;
     }

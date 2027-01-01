@@ -46,13 +46,16 @@ boundary; native LP and POL principal remain ETH. Forced ETH stays unallocated.
 Native transfers use exact value accounting and failure-reverting calls inside
 shared reentrancy guards. See [native ETH Phase 1](docs/adr/native-eth-phase-one.md).
 
-Owner-marked impaired basket constituents have a separate explicit
-healthy-asset redemption path. Burning permanently forfeits impaired backing;
-there are no recovery claims. Residual assets stay reserved to that basket,
-without treasury reclassification. Basket holder rewards stop accruing in an impaired constituent. Existing
-credit remains reserved per basket and asset, and an unsuccessful payout leaves
-it intact. A holder can omit the affected asset from a claim. If any selected
-payout fails, the claim reverts atomically. See [basket impairment](docs/adr/basket-impairment.md).
+Owner-marked impaired constituents have a separate healthy-asset redemption
+path. Redemption burns forfeit rights to the impaired backing. That backing
+stays reserved to the basket. Impairment also excludes the constituent from
+active loan requirements and freezes the recovery cash held for it at the
+time of marking.
+
+Basket-holder rewards stop accruing in the impaired asset. Existing reward
+credit stays reserved by basket and asset. Users can claim a healthy asset
+independently when another payout fails. Healthy credit repayments, recovery,
+and released-backing claims avoid the impaired token. See [basket impairment](docs/adr/basket-impairment.md).
 
 ## Custody and execution
 
@@ -388,16 +391,20 @@ capacity is resolved and recycled in full rather than reverting an automatic
 pool checkpoint. Capacity exhaustion therefore does not block swaps, LP
 principal exits, claims, or decommissioning.
 
-Basket loans have no price-oracle liquidation. Their debt is the proportional
-constituent vector and their LTV cannot exceed 95%. Repayment is open in every
-basket lifecycle state. Recovery becomes permissionless after maturity plus
-one hour. The recovery caller receives 20% of configured penalty backing, while
-the remaining 80% enters the protocol fee route; principal is not paid to the
-caller.
+Basket debt is denominated in the selected constituents. LTV is capped at
+95%. A draw enforces the authorized total wallet lock and the authorized
+reduction in free released backing per asset. Repayment of healthy principal
+remains available in every basket lifecycle state.
 
-`ExitOnly` preserves redemption, repayment, recovery, and treasury claims in
-the installed facets. Timelocked Diamond upgradeability means governance can
-still replace those rules.
+Permissionless recovery becomes available strictly after maturity plus one
+hour. It applies matching released backing and burns any additional credit
+increments required for that ID. The caller receives 20% of each actual
+penalty, rounded down. Healthy released backing held in custody stays in a
+dedicated recovery reserve, and surviving loan requirements remain covered.
+
+`ExitOnly` preserves healthy redemption, repayment, recovery, released-backing
+claims, and treasury claims. Timelocked Diamond upgrades retain authority
+over the installed rules.
 
 Shared Diamond kernel code built from this source recomputes the standard
 IERC-165, IDiamondCut, IDiamondLoupe, and IERC-173 declarations from final

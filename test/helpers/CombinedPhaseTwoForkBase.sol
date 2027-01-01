@@ -82,7 +82,7 @@ abstract contract CombinedPhaseTwoForkBase is PublicHookUpgradeForkBase, ForkSaf
         _executeSafe(owner, targets, new uint256[](targets.length), payloads, "combined-phase-two-cut");
         assertEq(IForkSafe(owner).nonce(), nonce + 1);
         _assertUpgrade(parts, manager);
-        _assertConversionBindings(parts.basketCreditConversion);
+        _assertConversionBindings(parts.basketCreditConversion, parts.basketCreditPayment);
     }
 
     function _deployConversionStack() private {
@@ -94,9 +94,15 @@ abstract contract CombinedPhaseTwoForkBase is PublicHookUpgradeForkBase, ForkSaf
         safeBatch = new PhaseTwoRehearsalBatch();
     }
 
-    function _assertConversionBindings(address creditFacet) private view {
+    function _assertConversionBindings(address creditFacet, address paymentFacet) private view {
         assertEq(
             IDiamondLoupe(DIAMOND).facetAddress(IStaticsBasketCreditConversion.borrowToQuote.selector), creditFacet
+        );
+        assertEq(
+            IDiamondLoupe(DIAMOND).facetAddress(IStaticsBasketCreditConversion.repayWithQuote.selector), paymentFacet
+        );
+        assertEq(
+            IDiamondLoupe(DIAMOND).facetAddress(IStaticsBasketCreditConversion.extendWithQuote.selector), paymentFacet
         );
         assertTrue(IERC165(DIAMOND).supportsInterface(type(IStaticsBasketCreditConversion).interfaceId));
         assertEq(
@@ -111,11 +117,11 @@ abstract contract CombinedPhaseTwoForkBase is PublicHookUpgradeForkBase, ForkSaf
         assertEq(config.poolManager, address(poolManager));
 
         IDiamondLoupe.Facet[] memory facets = IDiamondLoupe(DIAMOND).facets();
-        assertEq(facets.length, 52);
+        assertEq(facets.length, 54);
         uint256 selectors;
         for (uint256 i; i < facets.length; ++i) {
             selectors += facets[i].functionSelectors.length;
         }
-        assertEq(selectors, 365);
+        assertEq(selectors, 371);
     }
 }
