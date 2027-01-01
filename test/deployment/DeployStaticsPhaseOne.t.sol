@@ -15,6 +15,7 @@ import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 
+import {RobinhoodV4DeploymentConfig} from "../../script/RobinhoodV4DeploymentConfig.sol";
 import {DeployStaticsPhaseOne, StaticsPhaseOneDeployment} from "../../script/DeployStaticsPhaseOne.s.sol";
 import {StakingFacet} from "../../src/dollar/periphery/facets/StakingFacet.sol";
 import {IStaticsDollarGateway} from "../../src/dollar/interfaces/IStaticsDollarGateway.sol";
@@ -298,7 +299,7 @@ contract DeployStaticsPhaseOneTest is Test {
         MockERC20 weth = new MockERC20("Wrapped Ether", "WETH", 18);
         PhaseOnePoolManagerMock poolManager = new PhaseOnePoolManagerMock();
 
-        DeployStaticsPhaseOne.V4Config memory v4 = _v4Config(address(poolManager), address(weth));
+        RobinhoodV4DeploymentConfig.V4Config memory v4 = _v4Config(address(poolManager), address(weth));
         (StaticsPhaseOneDeployment memory deployment,) = deployer.deployWithLiquidity(
             DeployStaticsPhaseOne.Config({
                 multisig: makeAddr("multisig"),
@@ -489,7 +490,7 @@ contract DeployStaticsPhaseOneTest is Test {
             poolCreationFeeAmount: 0.01 ether,
             weeklyGaugeReleaseBps: 400
         });
-        DeployStaticsPhaseOne.V4Config memory v4 = DeployStaticsPhaseOne.V4Config({
+        RobinhoodV4DeploymentConfig.V4Config memory v4 = RobinhoodV4DeploymentConfig.V4Config({
             poolManager: address(poolManager),
             positionManager: address(wrongPoolManager),
             permit2: address(permit2),
@@ -502,7 +503,7 @@ contract DeployStaticsPhaseOneTest is Test {
 
         vm.expectRevert(
             abi.encodeWithSelector(
-                DeployStaticsPhaseOne.InvalidV4Binding.selector,
+                RobinhoodV4DeploymentConfig.InvalidV4Binding.selector,
                 address(wrongPoolManager),
                 address(poolManager),
                 wrongPoolManager.poolManager()
@@ -517,7 +518,7 @@ contract DeployStaticsPhaseOneTest is Test {
         v4.positionManagerCodeHash = address(wrongPermitManager).codehash;
         vm.expectRevert(
             abi.encodeWithSelector(
-                DeployStaticsPhaseOne.InvalidV4Binding.selector,
+                RobinhoodV4DeploymentConfig.InvalidV4Binding.selector,
                 address(wrongPermitManager),
                 address(permit2),
                 address(wrongPermit2)
@@ -674,12 +675,12 @@ contract DeployStaticsPhaseOneTest is Test {
 
     function _v4Config(address poolManager, address weth)
         private
-        returns (DeployStaticsPhaseOne.V4Config memory config)
+        returns (RobinhoodV4DeploymentConfig.V4Config memory config)
     {
         PhaseOneDependencyMock permit2 = new PhaseOneDependencyMock();
         PhaseOnePositionManagerMock positionManager =
             new PhaseOnePositionManagerMock(poolManager, address(permit2), address(weth));
-        config = DeployStaticsPhaseOne.V4Config({
+        config = RobinhoodV4DeploymentConfig.V4Config({
             poolManager: poolManager,
             positionManager: address(positionManager),
             permit2: address(permit2),

@@ -9,6 +9,7 @@ import {
     ConfigureStaticsPhaseOneLiquidity,
     StaticsPhaseOneLiquidityConfig
 } from "../../script/ConfigureStaticsPhaseOneLiquidity.s.sol";
+import {RobinhoodV4DeploymentConfig} from "../../script/RobinhoodV4DeploymentConfig.sol";
 import {DeployStaticsPhaseOne, StaticsPhaseOneDeployment} from "../../script/DeployStaticsPhaseOne.s.sol";
 import {LaunchStaticsPhaseOnePools} from "../../script/LaunchStaticsPhaseOnePools.s.sol";
 import {IDiamondCut} from "../../src/interfaces/IDiamondCut.sol";
@@ -742,7 +743,7 @@ contract ConfigureStaticsPhaseOneLiquidityTest is Test {
                 poolCreationFeeAmount: 0,
                 weeklyGaugeReleaseBps: 400
             }),
-            DeployStaticsPhaseOne.V4Config({
+            RobinhoodV4DeploymentConfig.V4Config({
                 poolManager: poolManager,
                 positionManager: address(positionManager),
                 permit2: address(permit2),

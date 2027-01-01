@@ -11,6 +11,7 @@ import {
     PhaseThreeDeployment,
     PhaseTwoDeployment
 } from "../../script/DeployStaticsPhases.s.sol";
+import {RobinhoodV4DeploymentConfig} from "../../script/RobinhoodV4DeploymentConfig.sol";
 import {DeployStaticsPhaseOne, StaticsPhaseOneDeployment} from "../../script/DeployStaticsPhaseOne.s.sol";
 import {
     CoreBootstrapConfig,
@@ -503,7 +504,7 @@ contract DeployStaticsPhasesTest is Test {
                 poolCreationFeeAmount: 0.01 ether,
                 weeklyGaugeReleaseBps: 400
             }),
-            DeployStaticsPhaseOne.V4Config({
+            RobinhoodV4DeploymentConfig.V4Config({
                 poolManager: address(fixture.poolManager),
                 positionManager: address(fixture.positionManager),
                 permit2: address(fixture.permit2),

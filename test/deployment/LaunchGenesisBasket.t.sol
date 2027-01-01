@@ -12,6 +12,7 @@ import {Test} from "forge-std/Test.sol";
 
 import {ConfigureStaticsLiquidity, StaticsLiquidityConfig} from "../../script/ConfigureStaticsLiquidity.s.sol";
 import {GenesisBasketLaunchConfig, LaunchGenesisBasket} from "../../script/LaunchGenesisBasket.s.sol";
+import {RobinhoodV4DeploymentConfig} from "../../script/RobinhoodV4DeploymentConfig.sol";
 import {DeployStatics} from "../../script/DeployStatics.s.sol";
 import {StaticsDollarStackDeployment} from "../../script/dollar/DeployStaticsDollar.s.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
@@ -186,7 +187,7 @@ contract LaunchGenesisBasketIntegrationTest is BasketFactoryTestTools {
             poolCreationFeeAmount: 0,
             singleAssetFlashFeeBps: 5
         });
-        DeployStatics.V4Config memory v4 = _v4Config();
+        RobinhoodV4DeploymentConfig.V4Config memory v4 = _v4Config();
         (deployment, timelock) = deployer.deployWithLiquidity(config, v4);
         _installLiquidity(v4);
         StaticsBasketTokenFactory factory = _deployTestBasketFactory(
@@ -274,7 +275,7 @@ contract LaunchGenesisBasketIntegrationTest is BasketFactoryTestTools {
         }
     }
 
-    function _installLiquidity(DeployStatics.V4Config memory v4) private {
+    function _installLiquidity(RobinhoodV4DeploymentConfig.V4Config memory v4) private {
         ConfigureStaticsLiquidity installer = new ConfigureStaticsLiquidity();
         StaticsLiquidityConfig memory liquidity = StaticsLiquidityConfig({
             poolManager: v4.poolManager,
@@ -370,7 +371,7 @@ contract LaunchGenesisBasketIntegrationTest is BasketFactoryTestTools {
         assertFalse(protocolPool.decommissioned);
     }
 
-    function _v4Config() private returns (DeployStatics.V4Config memory config) {
+    function _v4Config() private returns (RobinhoodV4DeploymentConfig.V4Config memory config) {
         IPoolManager poolManager =
             IPoolManager(deployCode("out/PoolManager.sol/PoolManager.json", abi.encode(address(this))));
         IAllowanceTransfer permit2Contract = IAllowanceTransfer(deployCode("out/Permit2.sol/Permit2.json"));
@@ -386,7 +387,7 @@ contract LaunchGenesisBasketIntegrationTest is BasketFactoryTestTools {
                 )
             )
         );
-        config = DeployStatics.V4Config({
+        config = RobinhoodV4DeploymentConfig.V4Config({
             poolManager: address(poolManager),
             positionManager: address(positionManager),
             permit2: address(permit2Contract),
