@@ -582,7 +582,6 @@
     {"id": "2442dde1fb318400b85fb271", "check": "unused-return", "impact": "Medium", "classification": "INTENTIONAL", "occurrences": 1},
     {"id": "490ca05594242c0cd1744828", "check": "unused-return", "impact": "Medium", "classification": "INTENTIONAL", "occurrences": 1},
     {"id": "4fa5306a8aece29f7a049214", "check": "unused-return", "impact": "Medium", "classification": "INTENTIONAL", "occurrences": 1},
-    {"id": "5b520763b1aebcee84ef888c", "check": "unused-return", "impact": "Medium", "classification": "INTENTIONAL", "occurrences": 1},
     {"id": "8bf279dddd9f884eaae0ff93", "check": "unused-return", "impact": "Medium", "classification": "INTENTIONAL", "occurrences": 1},
     {"id": "ddae0b62047552421f01737b", "check": "unused-return", "impact": "Medium", "classification": "INTENTIONAL", "occurrences": 1},
     {"id": "e1a4947351e8bde9f5ae839e", "check": "uninitialized-local", "impact": "Medium", "classification": "FALSE POSITIVE", "occurrences": 1},
