@@ -11,8 +11,9 @@ CHAIN_ID = 4663
 USDG_ALLOWANCE_ERROR = "InsufficientAllowance()"
 BLOCK_ENV = "STATICS_REHEARSAL_FORK_BLOCK"
 HASH_ENV = "STATICS_REHEARSAL_FORK_HASH"
-FACET_COUNT = 52
-SELECTOR_COUNT = 365
+FACET_COUNT = 54
+SELECTOR_COUNT = 371
+READ_SELECTOR_COUNT = 186
 MINT_REDEEM_CONVERSION_ROLES = {
     "conversionHook": "StaticsBasketConversionHook",
     "conversionZap": "StaticsBasketConversionZap",
@@ -22,6 +23,7 @@ MINT_REDEEM_CONVERSION_ROLES = {
 CONVERSION_ROLES = {
     **MINT_REDEEM_CONVERSION_ROLES,
     "basketCreditConversionFacet": "BasketCreditConversionFacet",
+    "basketCreditPaymentFacet": "BasketCreditPaymentFacet",
 }
 CANDIDATE_ROLES = {
     "generalHookV2": "StaticsSwapFeeHookV2",
@@ -33,11 +35,43 @@ CANDIDATE_ROLES = {
 }
 CONVERSION_ROUTE = "(address[],(address,address,uint24,int24,address)[],bytes[])"
 CONVERSION_REQUEST = "(uint256,uint256,bytes,bytes32," + CONVERSION_ROUTE + "[])"
-CREDIT_ARGS = "(bytes32,uint256," + CONVERSION_REQUEST + ")"
+DRAW_TYPE = "(uint256,bool,uint256,bytes,uint256,bytes)"
+BORROW_SIGNATURE = "borrow(" + DRAW_TYPE + ",address)"
+REPAY_SIGNATURE = "repay(uint256,bytes)"
+BORROW_LP_SIGNATURE = (
+    "borrowAndProvideLiquidity(" + DRAW_TYPE + ",(address,int24,int24,uint256,uint256,uint256,uint256)[],address)"
+)
+QUOTE_BORROW_TYPE = "(address[],uint256[],uint256[],uint256[],uint256[],uint40,uint256,uint256,uint256,uint256[],uint256,uint256)"
+QUOTE_RECOVERY_TYPE = "(uint256,uint256,uint256,uint256,uint256,address[],uint256[],uint256[],uint256[])"
+LOAN_TYPE = "(uint256,address,uint256,uint40,address[],uint256[],uint256[],uint256)"
+WALLET_CREDIT_TYPE = "(uint256,uint256,uint256,uint256,address[],uint256[],uint256[],uint256[],uint256[],uint256[],uint256[])"
+DRAW_EVENT = "LoanDrawn(uint256,address,uint256,address,bool,uint40)"
+CREDIT_ARGUMENTS = (
+    ("bytes32", DRAW_TYPE, CONVERSION_REQUEST),
+    ("bytes32", "uint256", "bytes", CONVERSION_REQUEST),
+    ("bytes32", "uint256", CONVERSION_REQUEST),
+)
 CREDIT_FEE_VIEW = "basketCreditFeeAllocation()"
 CREDIT_FEE_SETTER = "setBasketCreditFeeAllocation(uint16,uint16)"
+LENDING_FACET_SIGNATURES = (
+    BORROW_SIGNATURE, REPAY_SIGNATURE, "offset(uint256,bytes)", "extend(uint256,bytes)",
+    "claimReleased(uint256,address,uint256)", CREDIT_FEE_VIEW, CREDIT_FEE_SETTER,
+)
+LENDING_RECOVERY_FACET_SIGNATURES = (
+    "recover(uint256)", "closeImpaired(uint256)", "syncCreditLock(uint256,address)",
+    "quoteBorrow(address," + DRAW_TYPE + ")", "quoteRecovery(uint256)", "quoteExtension(uint256)", "loan(uint256)",
+    "walletCredit(uint256,address)", "requiredCreditLock(uint256,address)", "outstandingPrincipal(uint256,address)",
+    "recoveryGracePeriod()",
+)
 DEFAULT_CREDIT_FEE_SPLIT = (4500, 4500)
-CREDIT_SIGNATURES = tuple(name + CREDIT_ARGS for name in ("borrowToQuote", "repayWithQuote", "extendWithQuote"))
+CREDIT_SIGNATURES = tuple(
+    name + "(" + ",".join(arguments) + ")"
+    for name, arguments in zip(("borrowToQuote", "repayWithQuote", "extendWithQuote"), CREDIT_ARGUMENTS)
+)
+CREDIT_FACET_SIGNATURES = {
+    "basketCreditConversionFacet": CREDIT_SIGNATURES[:1],
+    "basketCreditPaymentFacet": CREDIT_SIGNATURES[1:],
+}
 CONVERSION_ZAP_ARGS = "(bytes32,uint256,address," + CONVERSION_REQUEST + ")"
 CONVERSION_SIGNATURES = (
     "basketConversionConfiguration()",

@@ -117,13 +117,17 @@ The three credit selectors run directly through the upgraded Diamond. The
 rehearsal checks the mined gas, quote limits, actual payer debit and bounded USDG
 allowance, balance and reserve changes, and rewards on pending and mature locked
 shares. Cases pair quote borrowing with direct repayment and direct borrowing with
-third-party quote repayment. The branches cover independent overlapping loans,
-recovery after expiry, quarantine, exit-only and impaired-asset repayment, retired
-conversion markets, swap pauses, exhausted liquidity, and reverts after preceding
-swaps. Qualification rechecks evidence on the original Diamond and requires the
+third-party quote repayment. They check partial payments and increases, selected
+routes, aggregate wallet locks, and an insufficient released-backing consent
+revert with a zero resulting lock. The four-asset branch reconciles independent
+loans in both recovery orders, verifies the zero-burn second recovery, and checks
+offsets, released-backing claims, permissionless lock refresh, and impaired-only
+closure. Other cases cover quarantine, exit-only and impaired-asset repayment,
+retired conversion markets, swap pauses, exhausted liquidity, and reverts after
+preceding swaps. Qualification rechecks evidence on the original Diamond and requires the
 post-upgrade checkpoint, transaction receipts, trace and accounting checks, and
 per-selector gas maxima for each basket size. Each credit charge reconciles the
-underlying fee with the basket holder, STATICS staker and Treasury reserves.
+in-kind fee with the basket holder, STATICS staker and treasury reserves.
 The four-asset branch stakes STATICS in two constituents before shares enter the
 basket wallets. Opening views record the complete staking eligibility vector,
 including any eligible stake already present on the target deployment. At least
@@ -145,7 +149,7 @@ to agree on the post-upgrade block number and hash. The release has one
 The combined cut setup funds ordinary local actors with real Genesis STATICS and WETH,
 deploys Phase 2 candidates with the release compiler profile, and checks their
 runtime and the basket-token creation code embedded in the factory. It then
-executes the combined Safe upgrade with 52 facets and 365 selectors,
+executes the combined Safe upgrade with 54 facets and 371 selectors,
 creates General pools on the new General V2 hook and baskets on the Basket
 hook, tests the shared distributor registry and settlement boundaries, and
 checks legacy and new accounting. The candidate export records `generalHook`
@@ -216,9 +220,9 @@ setup block and the original Diamond. The wallet cases have no standalone runner
 
 ### Selector coverage
 
-The format 3 release requires evidence for all 365 selectors on the original
-Diamond after the Phase 2 cut. Qualification requires 361 successful selectors,
-including 184 reads and 177 writes. Four one-time installers qualify through
+The format 3 release requires evidence for all 371 selectors on the original
+Diamond after the Phase 2 cut. Qualification requires 367 successful selectors,
+including 186 reads and 181 writes. Four one-time installers qualify through
 mined rejections by the existing governance Safe after the integration is
 already installed.
 
@@ -508,7 +512,7 @@ The preflight refuses placeholders, omitted cases, changed Safe
 or smoke bytes, expected failures in a mandatory lifecycle action, an outdated
 unqualified cut facets, runtime drift, wrong embedded token creation code,
 changed bindings, topology changes during smoke execution, or anything other than
-the combined 52-facet/365-selector deployment-address routing after the cut. It also recomputes
+the combined 54-facet/371-selector deployment-address routing after the cut. It also recomputes
 the release and artifact digests, binds the exact initializer arguments, and checks
 the Phase 2 deployment phase, zero basket and General creation fees, five-basis-point
 single-asset flash fee, every retained Phase 1 and activated Phase 2 ERC-165
@@ -532,8 +536,8 @@ current-head evidence; only a passing `summary.json` tied to the captured block
 hash and input digests is evidence.
 
 The production preflight requires frozen artifacts for the combined conversion
-deployment's five contracts. These are the hook, zap, router, basket conversion facet, and credit
-conversion facet. Preflight consumes all three checked combined selector
+deployment's six contracts. These are the hook, zap, router, basket conversion
+facet, credit draw facet, and credit payment facet. Preflight consumes all three checked combined selector
 inventories. Use the cut from `PrepareStaticsPublicHookUpgrade.buildCombined`.
 The standalone basket-only Forge simulation remains a separate regression.
 

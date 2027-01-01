@@ -1,6 +1,7 @@
 """Accounting outcomes exercised by the retained Phase Two lifecycle."""
 
 import coverage_markets
+from phase_two_pin import BORROW_LP_SIGNATURE
 from execution_evidence import require
 from phase_two_runtime import (
     ALLOCATIONS, DAY, FEE_ACCOUNT, GAUGE_RESERVE, LP_LEG, POSITION_STATE, Q96, RESERVED, STAKE_POSITION, ZERO,
@@ -26,7 +27,7 @@ BASKET_FLASH = "flashLoan(uint256,uint256,address,bytes)"
 CREATE_STAKE = "createAndStake(uint256,address,address[])"
 REBALANCE_LP = "rebalanceLiquidity(uint256,bytes32,(int24,int24,uint128,uint256,uint256,uint256,uint256,uint256))"
 ASSET_FLASH = "flashLoanAsset(address,uint256,address,bytes)"
-BORROW = "borrowAndProvideLiquidity(uint256,uint256,(address,int24,int24,uint256,uint256,uint256,uint256)[],address)"
+BORROW = BORROW_LP_SIGNATURE
 FUND_REWARD = "fundPoolReward(bytes32,uint8,uint256,uint40,uint16)"
 SET_ALLOCATION = "setGaugeAllocations(uint256,bytes32[],uint256[])"
 UNSTAKE = "unstake(uint256,uint256,address)"
@@ -67,7 +68,7 @@ OUTCOMES = {
     "accounting-create-stake-restricted": (CREATE_STAKE, "RewardAssetRestricted(address)"),
     "accounting-create-stake-retry": (CREATE_STAKE, None),
     "native-lp-rebalance-underfunded": (REBALANCE_LP, "InsufficientAllowance()"),
-    "accounting-borrow-zero": (BORROW, "InvalidShares()"),
+    "accounting-borrow-zero": (BORROW, "ZeroDraw()"),
     "accounting-funding-share-stale": (FUND_REWARD, "AllocatorShareChanged(uint16,uint16)"),
     "accounting-funding-duration-too-long": (FUND_REWARD, "MinimumRemainingDurationNotMet(uint40,uint40)"),
     "accounting-funding-top-up": (FUND_REWARD, None),

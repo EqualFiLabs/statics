@@ -15,7 +15,8 @@ HELPERS = ROOT / "scripts/phase-one-rehearsal/helpers"
 sys.path.insert(0, str(HELPERS))
 sys.path.append(str(Path(__file__).resolve().parent))
 from phase_two_pin import (BLOCK_ENV, HASH_ENV, CANDIDATE_ROLES, CONVERSION_ROLES, CONVERSION_FACET_SIGNATURES,
-                           CONVERSION_ZAP_ARGS, CREDIT_FEE_SETTER, CREDIT_FEE_VIEW, CREDIT_SIGNATURES, FACET_COUNT, SELECTOR_COUNT, CHAIN_ID, capture_pin, fork_pin)
+                           CONVERSION_ZAP_ARGS, CREDIT_FACET_SIGNATURES, CREDIT_SIGNATURES, LENDING_FACET_SIGNATURES,
+                           LENDING_RECOVERY_FACET_SIGNATURES, FACET_COUNT, SELECTOR_COUNT, CHAIN_ID, capture_pin, fork_pin)
 from rehearsal_rpc import loopback_port, redact, rpc_identities, upstream_url
 
 IPFS_NAMES = (
@@ -316,7 +317,7 @@ def check_conversion_immutables(artifact, values, candidate, pool_manager, role)
                         **{key: candidate[key] for key in ("conversionHook", "conversionZap", "conversionRouter")})
     elif role in ("conversionZap", "conversionRouter"):
         expected["hook"] = candidate["conversionHook"]
-    elif role == "basketCreditConversionFacet":
+    elif role in CREDIT_FACET_SIGNATURES:
         expected = {}
     check_named_immutables(artifact, values, expected)
 
@@ -370,15 +371,16 @@ def check_combined_inventory(run, destination, code_at, candidate, commit, pin):
     if (conversion["address"] != candidate["conversionFacet"].lower()
             or set(conversion["selectors"]) != {selector(signature) for signature in CONVERSION_FACET_SIGNATURES}):
         raise ValueError("combined rehearsal conversion facet or selectors drift")
-    credit = facets["BasketCreditConversionFacet"]
-    if (credit["address"] != candidate["basketCreditConversionFacet"].lower()
-            or set(credit["selectors"]) != {selector(signature) for signature in CREDIT_SIGNATURES}):
-        raise ValueError("combined rehearsal credit conversion facet or selectors drift")
-    lending = facets.get("LendingFacet", {})
-    if not {selector(signature) for signature in (CREDIT_FEE_VIEW, CREDIT_FEE_SETTER)}.issubset(
-        lending.get("selectors", [])
-    ):
-        raise ValueError("combined rehearsal credit allocation selectors drift")
+    for role, signatures in CREDIT_FACET_SIGNATURES.items():
+        credit = facets[CANDIDATE_ROLES[role]]
+        if credit["address"] != candidate[role].lower() or set(credit["selectors"]) != {
+            selector(signature) for signature in signatures
+        }:
+            raise ValueError("combined rehearsal credit conversion facet or selectors drift")
+    for name, signatures in (("LendingFacet", LENDING_FACET_SIGNATURES),
+                             ("LendingRecoveryFacet", LENDING_RECOVERY_FACET_SIGNATURES)):
+        if set(facets.get(name, {}).get("selectors", [])) != {selector(signature) for signature in signatures}:
+            raise ValueError("combined rehearsal lending selectors drift: " + name)
     for name, entry in facets.items():
         code = code_at(entry["address"])
         values = check_runtime(frozen(name), code)
@@ -410,7 +412,8 @@ def check_upgrade_evidence(run, cases, candidate, fixture):
     require(before["conversionFacet"] == ZERO and after["conversionFacet"].lower() == candidate["conversionFacet"].lower()
             and before["creditFacets"] == [ZERO] * len(CREDIT_SIGNATURES)
             and [address.lower() for address in after["creditFacets"]]
-                == [candidate["basketCreditConversionFacet"].lower()] * len(CREDIT_SIGNATURES)
+                == [candidate[role].lower() for role, signatures in CREDIT_FACET_SIGNATURES.items()
+                    for _ in signatures]
             and int(before["phaseWord"], 16) & 0xff == 1 and int(after["phaseWord"], 16) & 0xff == 2
             and int(before["safeNonce"]) + 1 == int(after["safeNonce"])
             and before["poolCreationFee"] == int(state["before"]["topology"]["fee"])

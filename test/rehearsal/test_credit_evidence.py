@@ -12,12 +12,13 @@ from eth_abi import encode
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path[:0] = [str(SCRIPTS), str(SCRIPTS / "phase-one-rehearsal/helpers")]
 from credit_evidence import (
-    CONVERSION_REQUEST, CREDIT_FEE_EVENT, CREDIT_SIGNATURES, FAILURES, GAS_CAP, SIZES, STAKER_DUST_EVENT,
+    CREDIT_FEE_EVENT, CREDIT_SIGNATURES, FAILURES, GAS_CAP, RECOVERY_ORDER, SIZES, STAKER_DUST_EVENT,
     STAKER_ELIGIBILITY_VIEW, USDG, _Evidence, _execution, _fee_execution, _matrix, _sig, _staker_baseline,
-    validate_staker_baseline,
+    _check_recovery_order, validate_staker_baseline,
     validate_credit_summary,
 )
 from packed_amounts import pack_amounts
+from phase_two_pin import CREDIT_ARGUMENTS
 
 
 class CreditEvidenceTest(unittest.TestCase):
@@ -29,25 +30,29 @@ class CreditEvidenceTest(unittest.TestCase):
         self.tx = "0x" + "05" * 32
         self.zap = "0x" + "06" * 20
         self.market = dict(core=self.core, holder=self.payer, buyer=self.borrower, zap=self.zap,
-                           conversionPool="0x" + self.pool.hex(), assets=[USDG])
+                           conversionPool="0x" + self.pool.hex(), assets=[USDG], basketId=0,
+                           basket="0x" + "f0" * 20, bundleAmounts=[10**18])
         self.request = (100, 200, pack_amounts([200]), bytes(32), [([USDG], [], [])])
         calldata = _sig(CREDIT_SIGNATURES[1])[:10] + encode(
-            ["bytes32", "uint256", CONVERSION_REQUEST], [self.pool, 7, self.request]).hex()
+            CREDIT_ARGUMENTS[1], [self.pool, 7, pack_amounts([170]), self.request]).hex()
         word = lambda value: "0x" + f"{value:064x}"
         event = dict(address=self.core, topics=[
             _sig("LoanRepaidWithQuote(uint256,bytes32,address,address,uint256)"), word(7),
             self.market["conversionPool"], word(int(self.payer, 16))],
             data="0x" + encode(["address", "uint256"], [USDG, 170]).hex())
+        principal = dict(address=self.core, topics=[
+            _sig("LoanPrincipalChanged(uint256,address,uint256,address,uint256,uint256)"), word(7),
+            word(int(self.borrower, 16)), word(0)], data="0x" + encode(["address", "uint256", "uint256"], [USDG, 200, 30]).hex())
         self.row = dict(
             receipt=dict(to=self.core, transactionHash=self.tx, status="0x1", **{"from": self.payer},
-                         gasUsed=hex(200_000), logs=[event]),
+                         gasUsed=hex(200_000), logs=[event, principal]),
             transaction=dict(input=calldata),
             trace=dict(output=word(170)),
             expected=None, block=dict(timestamp=hex(99)),
         )
         self.effect = dict(transactionHash=self.tx, actor=self.payer, operation=1, poolSwaps=[],
                            amount=170, borrower=self.borrower, collateral=3, quoteBefore=1_000, quoteAfter=830,
-                           lockedBefore=4, lockedAfter=1, loanId=7, preset=False,
+                           lockedBefore=4, lockedAfter=1, loanId=7, preset=False, selected=[170],
                            allowanceBefore=230, allowanceAfter=60)
 
     def test_zero_hop_requires_the_measured_payment_and_collateral(self):
@@ -71,7 +76,7 @@ class CreditEvidenceTest(unittest.TestCase):
         commitment = bytes.fromhex("07" * 32)
         preset_call = deepcopy(self.row)
         preset_call["transaction"]["input"] = _sig(CREDIT_SIGNATURES[1])[:10] + encode(
-            ["bytes32", "uint256", CONVERSION_REQUEST], [self.pool, 7, (*self.request[:3], commitment, [])]).hex()
+            CREDIT_ARGUMENTS[1], [self.pool, 7, pack_amounts([170]), (*self.request[:3], commitment, [])]).hex()
         effect = self.effect | {"preset": True}
         self.assertEqual(_execution(preset_call, effect, self.market, 1, None,
                                     commitment=commitment), 200_000)
@@ -120,13 +125,14 @@ class CreditEvidenceTest(unittest.TestCase):
         fees = dict(gross=111, holders=49, stakers=0, treasury=62, caller=0,
                     holderWeight=3, stakerEligible=False, loanId=7,
                     books=dict(indexed=49, holderReserve=49, stakerReserve=0, treasury=62, feeCustody=62,
-                               globalReserved=111, physical=111, vault=0, principal=0))
+                               globalReserved=111, physical=111, vault=0, recovery=0, principal=0))
         distribution = dict(address=self.core, topics=[_sig(CREDIT_FEE_EVENT), word(7), word(0), word(int(USDG, 16))],
                             data="0x" + encode(["uint8", "uint256", "uint256", "uint256", "uint256"],
                                                [1, 111, 49, 0, 62]).hex())
         payment = dict(address=self.core,
-                       topics=[_sig("LoanExtensionFeePaid(uint256,address,uint256,uint256)"), word(7), word(int(USDG, 16))],
-                       data="0x" + encode(["uint256", "uint256"], [100, 111]).hex())
+                       topics=[_sig("LoanExtensionFeePaid(uint256,address,uint256,address,uint256,uint256)"), word(7),
+                               word(int(self.borrower, 16)), word(0)],
+                       data="0x" + encode(["address", "uint256", "uint256"], [USDG, 111, 111]).hex())
         row = dict(kind="quote-extend", receipt=dict(to=self.core, status="0x1", logs=[distribution, payment]),
                    transaction=dict(input=_sig(CREDIT_SIGNATURES[2])[:10]),
                    creditFees=dict(kind=1, allocation=[4500, 4500], assets={USDG: fees}))
@@ -148,9 +154,30 @@ class CreditEvidenceTest(unittest.TestCase):
             _fee_execution(row, market, (4500, 4500))
         fees["books"].update(stakerReserve=-2, treasury=64)
         self.assertEqual(_fee_execution(row, market, (4500, 4500)), 1)
-        payment["data"] = "0x" + encode(["uint256", "uint256"], [100, 110]).hex()
+        payment["data"] = "0x" + encode(["address", "uint256", "uint256"], [USDG, 111, 110]).hex()
         with self.assertRaisesRegex(ValueError, "full payment"):
             _fee_execution(row, market, (4500, 4500))
+
+    def test_recovery_order_requires_matching_close_and_token_burn(self):
+        word = lambda value: "0x" + f"{int(value, 16) if isinstance(value, str) else value:064x}"
+        receipts = {}
+        for i, (label, burn) in enumerate(zip(RECOVERY_ORDER, (80, 0, 50, 30))):
+            owner, caller = (self.borrower, self.payer) if i < 2 else (self.payer, self.borrower)
+            indexed = [word(i), word(owner), word(0)]
+            recovered = dict(address=self.core,
+                             topics=[_sig("LoanRecovered(uint256,address,uint256,address,uint256,uint256)"), *indexed],
+                             data="0x" + encode(["address", "uint256", "uint256"], [caller, burn, 0]).hex())
+            closed = dict(address=self.core,
+                          topics=[_sig("LoanClosed(uint256,address,uint256)"), *indexed], data="0x")
+            logs = [recovered, closed]
+            if burn:
+                logs.append(dict(address=self.market["basket"],
+                                 topics=[_sig("Transfer(address,address,uint256)"), word(owner), word(0)], data=word(burn)))
+            receipts[label] = dict(logs=logs)
+        _check_recovery_order(receipts, self.market)
+        receipts[RECOVERY_ORDER[0]]["logs"][-1]["data"] = word(79)
+        with self.assertRaisesRegex(ValueError, "token receipt"):
+            _check_recovery_order(receipts, self.market)
 
     def test_credit_staker_eligibility_includes_inherited_stake_in_candidate_books(self):
         assets = ["0x" + f"{index:02x}" * 20 for index in range(11, 15)]

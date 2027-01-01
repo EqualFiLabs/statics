@@ -5,13 +5,17 @@ import json
 import time
 from collections import Counter
 from functools import lru_cache
+from math import gcd
 
 import execution as e
 from credit_evidence import CREDIT_FEE_EVENT, CREDIT_FEE_OPERATIONS, FEE_CUSTODY, STAKER_DUST_EVENT
 from eth_abi import decode, encode
 from eth_utils import keccak
 from packed_amounts import pack_amounts
-from phase_two_pin import CONVERSION_REQUEST, CREDIT_FEE_VIEW
+from phase_two_pin import (
+    BORROW_SIGNATURE, CONVERSION_REQUEST, CREDIT_FEE_VIEW, DRAW_EVENT, LOAN_TYPE,
+    QUOTE_RECOVERY_TYPE, REPAY_SIGNATURE, WALLET_CREDIT_TYPE,
+)
 
 from .local import ViewRecorder, mined_evidence
 
@@ -42,11 +46,34 @@ def selector(sig):
 @lru_cache(8000)
 def cd(sig, *args):
     types = sig.split("(", 1)[1][:-1]
-    return selector(sig) + (encode(types.split(","), args).hex() if types else "")
+    parts, depth, start = [], 0, 0
+    for i, char in enumerate(types):
+        if char == "," and depth == 0:
+            parts.append(types[start:i])
+            start = i + 1
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+    if types:
+        parts.append(types[start:])
+    return selector(sig) + (encode(parts, args).hex() if parts else "")
 
 
 def words(raw):
     return tuple(int(raw[i : i + 64], 16) for i in range(2, len(raw), 64))
+
+
+def decode_words(abi_type, values):
+    return decode([abi_type], b"".join(value.to_bytes(32, "big") for value in values))[0]
+
+
+def ceil_div(value, divisor):
+    return (value + divisor - 1) // divisor
+
+
+def credit_requirement(amount):
+    return max(ceil_div(amount * 10_000, 9_500), amount + ceil_div(amount * 500, 10_000))
 
 
 def addr(x):
@@ -118,7 +145,8 @@ class WalletModel:
         self.assets = [t.lower() for t in self.fixture["assets"]]
         self.reward_assets = self.assets + [self.share]
         assert 1 <= len(self.assets) <= 16
-        assert len(set(self.reward_assets)) == len(self.assets) + 1 and self.fixture["basketId"] == 0
+        assert len(set(self.reward_assets)) == len(self.assets) + 1
+        self.basket_id = int(self.fixture["basketId"])
         if "hookData" in self.fixture:
             assert len(self.reward_assets) == 17 and self.quote not in self.reward_assets
             self.pool_key = decode(ET, bytes.fromhex(self.fixture["hookData"][10:]))[1][1][0]
@@ -143,6 +171,8 @@ class WalletModel:
                 ("shares", "spendableBalanceOf"),
             ]:
                 q[k, u] = (self.share, cd(fn + "(address)", u))
+            q["walletCredit", u] = (self.core, cd("walletCredit(uint256,address)", self.basket_id, u))
+            q["requiredLock", u] = (self.core, cd("requiredCreditLock(uint256,address)", self.basket_id, u))
             q["usd", u] = (self.quote, cd("balanceOf(address)", u))
             for a in self.reward_assets:
                 q["earn", u, a] = (self.ledger, cd("earned(address,address)", u, a))
@@ -159,7 +189,7 @@ class WalletModel:
         for a in self.reward_assets:
             q["dust", a] = (self.ledger, cd("treasuryDust(address)", a))
             q["index", a] = (self.ledger, cd("rewardIndexState(address)", a))
-            q["reward_reserve", a] = (self.core, cd("basketHolderRewardReserve(uint256,address)", 0, a))
+            q["reward_reserve", a] = (self.core, cd("basketHolderRewardReserve(uint256,address)", self.basket_id, a))
             q["physical", a] = (a, cd("balanceOf(address)", self.core))
             q["reserved", a] = (self.core, cd("globalReservedByToken(address)", a))
             q["treasury", a] = (self.core, cd("treasuryAccrued(address)", a))
@@ -167,19 +197,31 @@ class WalletModel:
                 q["feeCustody", a] = (self.core, cd("reservedByAccount(bytes32,address)", FEE_CUSTODY, a))
                 q["stakerEligible", a] = (self.core, cd("canAccrueStakerRewards(address)", a))
                 q["globalBook", a] = (self.core, cd("rewardAsset(address)", a))
-                q["principal", a] = (self.core, cd("outstandingPrincipal(uint256,address)", 0, a))
-                q["vault", a] = (self.core, cd("vaultBalance(uint256,address)", 0, a))
+                q["principal", a] = (self.core, cd("outstandingPrincipal(uint256,address)", self.basket_id, a))
+                q["vault", a] = (self.core, cd("vaultBalance(uint256,address)", self.basket_id, a))
                 q["custody", a] = (self.core, cd("reservedByAccount(bytes32,address)", self.backing, a))
+                q["recovery", a] = (self.core, cd("reservedByAccount(bytes32,address)", self.recovery, a))
+                q["impaired", a] = (self.core, cd("isBasketAssetImpaired(uint256,address)", self.basket_id, a))
         for i in self.loans:
             q["loan", i] = (self.core, cd("loan(uint256)", i))
         state = {k: v[0] if len(v) == 1 else v for k, v in self.batch(q).items()}
         for asset in self.assets:
             state["globalBook", asset] = state["globalBook", asset][4:7]
+        for i in self.loans:
+            state["loan", i] = decode_words(LOAN_TYPE, state["loan", i])
+        for wallet in self.wallets:
+            state["walletCredit", wallet] = decode_words(WALLET_CREDIT_TYPE, state["walletCredit", wallet])
         return state
 
     def initialize(self):
         self.loans = {}
         self.written_off = Counter()
+        self.recorded_locks = Counter()
+        self.entitlements = Counter()
+        self.frozen_reserves = {}
+        self.frozen_vaults = {}
+        self.fee_remainders = Counter()
+        self.increment = U // gcd(U, *self.fixture["bundleAmounts"])
         self.counts = Counter()
         self.errors = Counter()
         self.peaks = Counter()
@@ -187,7 +229,8 @@ class WalletModel:
         self.amounts = Counter()
         self.checks = 0
         self.seq = 0
-        self.backing = bytes.fromhex(self.call(self.core, "basketCustodyAccount(uint256)", 0)[2:])
+        self.backing = bytes.fromhex(self.call(self.core, "basketCustodyAccount(uint256)", self.basket_id)[2:])
+        self.recovery = keccak(encode(["bytes32", "uint256"], [keccak(text="statics.custody.account.basket.recovery"), self.basket_id]))
         self.state = self.snapshot()
         assert self.state["eligible",] == 0
         self.wallet = {u: self.state["eligibility", u] for u in self.wallets}
@@ -234,6 +277,18 @@ class WalletModel:
         # Apply logs in receipt order, using the eligible weight at each individual credit.
         ev = Counter()
         for row in receipt["logs"]:
+            t = row["topics"]
+            if t and row["address"].lower() == self.core and t[0] == topic(DRAW_EVENT):
+                i, owner, basket = int(t[1], 16), addr(t[2]), int(t[3], 16)
+                _, increase, maturity = words(row["data"])
+                assert basket == self.basket_id
+                if increase:
+                    assert self.loans[i][0] == owner and self.loans[i][2] == maturity
+                    assert self.stamp < maturity
+                else:
+                    assert i not in self.loans and maturity == self.stamp + 30 * DAY
+                    self.loans[i] = [owner, (0,) * len(self.assets), maturity]
+        for row in receipt["logs"]:
             emitter = row["address"].lower()
             t = row["topics"]
             x = words(row["data"])
@@ -254,6 +309,14 @@ class WalletModel:
                     self.settle[a] += v
                 for u in self.wallets:
                     self.owed[u, a] += self.wallet[u][0] * increase
+            if emitter in (self.core, self.share) and t[0] == topic("WalletCreditLockChanged(uint256,address,uint256,uint256,uint256)"):
+                wallet = addr(t[2])
+                previous, locked, burned = x
+                assert int(t[1], 16) == self.basket_id
+                assert self.recorded_locks[wallet] == previous and burned <= previous
+                if emitter == self.share:
+                    assert burned == 0 and locked < previous
+                self.recorded_locks[wallet] = locked
             if emitter != self.core:
                 continue
             if t[0] == topic("BasketHolderRewardClaimed(uint256,address,address,uint256)"):
@@ -266,40 +329,37 @@ class WalletModel:
             if t[0] == topic("BasketHolderRewardDustRouted(uint256,address,uint256)"):
                 self.reserve[addr(t[2])] -= x[0]
                 self.amounts["dust"] += 1
-            if t[0] == topic(
-                "LoanOriginated(uint256,address,uint256,address,uint256,uint256,uint256,uint256,uint256,uint40)"
-            ):
+            if t[0] == topic("LoanPrincipalChanged(uint256,address,uint256,address,uint256,uint256)"):
+                i, owner, basket = int(t[1], 16), addr(t[2]), int(t[3], 16)
+                asset, previous, principal = x
+                index = self.assets.index(f"0x{asset:040x}")
+                assert basket == self.basket_id and self.loans[i][0] == owner
+                debt = self.loans[i][1]
+                assert debt[index] == previous and previous != principal
+                self.loans[i][1] = (*debt[:index], principal, *debt[index + 1:])
+            if t[0] == topic("LoanImpairedPrincipalWrittenOff(uint256,address,uint256,address,uint256)"):
+                i, owner, basket = int(t[1], 16), addr(t[2]), int(t[3], 16)
+                asset, principal = f"0x{x[0]:040x}", x[1]
+                index = self.assets.index(asset)
+                assert basket == self.basket_id and self.loans[i][0] == owner
+                debt = self.loans[i][1]
+                assert principal == debt[index] > 0
+                self.written_off[asset] += principal
+                self.loans[i][1] = (*debt[:index], 0, *debt[index + 1:])
+            if t[0] == topic("LoanExtended(uint256,address,uint256,uint40)"):
                 i = int(t[1], 16)
-                owner = addr(t[2])
-                _, size, fee, lock, debt, penalty, end = x
-                assert (
-                    fee == (size + 99) // 100
-                    and lock == size - fee
-                    and (debt == (lock * 95 + 99) // 100)
-                    and (penalty == (debt + 19) // 20)
-                    and (end == self.stamp + 30 * DAY)
-                )
-                assert i not in self.loans
-                self.loans[i] = [owner, lock, fee, debt, penalty, end]
-            if t[0] == topic("LoanImpairedPrincipalWrittenOff(uint256,uint256,address,uint256)"):
-                asset = addr(t[3])
-                assert int(t[2], 16) == self.fixture["basketId"]
-                principal = self.loans[int(t[1], 16)][3]
-                assert x == (self.fixture["bundleAmounts"][self.assets.index(asset)] * principal // U,)
-                self.written_off[asset] += x[0]
-            if t[0] == topic("LoanExtended(uint256,uint40)"):
+                assert self.loans[i][0] == addr(t[2]) and int(t[3], 16) == self.basket_id
+                self.loans[i][2] += 30 * DAY
+                assert self.loans[i][2] == x[0]
+            if t[0] == topic("ReleasedBackingChanged(uint256,address,address,uint256,uint256,uint256,uint256)"):
+                wallet, asset = addr(t[2]), addr(t[3])
+                assert int(t[1], 16) == self.basket_id
+                assert self.entitlements[wallet, asset] == x[0]
+                self.entitlements[wallet, asset] = x[1]
+            if t[0] == topic("LoanClosed(uint256,address,uint256)"):
                 i = int(t[1], 16)
-                self.loans[i][-1] += 30 * DAY
-                assert self.loans[i][-1] == x[0]
-            if t[0] in (
-                topic("LoanRepaid(uint256,address,address)"),
-                topic("LoanRecovered(uint256,address,address,uint256,uint256)"),
-            ):
-                i = int(t[1], 16)
-                u, lock, fee, debt, penalty, end = self.loans.pop(i)
-                assert u == addr(t[2])
-                if len(x) == 2:
-                    assert x == (debt + penalty, lock - debt - penalty)
+                owner, debts, _ = self.loans.pop(i)
+                assert owner == addr(t[2]) and not any(debts) and int(t[3], 16) == self.basket_id
         return ev
 
     def check_state(self, s):
@@ -318,28 +378,57 @@ class WalletModel:
                 s["eligibility", u],
                 self.wallet[u],
             )
-            assert s["balance", u] == sum(self.wallet[u][:2]) == s["shares", u] + s["locked", u]
-            assert s["locked", u] == sum(entry[1] for entry in self.loans.values() if entry[0] == u)
-        for i, (u, lock, fee, debt, penalty, end) in self.loans.items():
-            entry = s["loan", i]
-            assert entry[1:8] == (int(u, 16), 0, lock, fee, debt, penalty, end)
-            assert entry[10] == len(self.assets)
-            assert entry[11:11 + len(self.assets)] == tuple(int(a, 16) for a in self.assets)
-            assert entry[12 + len(self.assets):] == tuple(b * debt // U for b in self.fixture["bundleAmounts"])
-        for a, b in zip(self.assets, self.fixture["bundleAmounts"]):
-            assert s["principal", a] == sum(b * entry[3] // U for entry in self.loans.values()), (
-                "debt",
-                a,
-                s["principal", a],
-                self.loans,
+            record, required, spendable, increment, assets, principal, backing, entitlement, committed, free, frozen = (
+                s["walletCredit", u]
             )
-            assert s["custody", a] == s["vault", a] == (supply * b + U - 1) // U - s["principal", a] - self.written_off[a], (
-                "backing",
-                a,
-                s["vault", a],
-                s["principal", a],
-                supply,
+            totals, needs, balances, held, available, retired = [], [], [], [], [], []
+            lots = 0
+            for i, asset in enumerate(self.assets):
+                debts = [row[1][i] for row in self.loans.values() if row[0] == u]
+                e = self.entitlements[u, asset]
+                if s["impaired", asset]:
+                    self.frozen_reserves.setdefault((u, asset), max(e - sum(debts), 0))
+                    totals.append(0)
+                    needs.append(0)
+                    balances.append(e)
+                    held.append(0)
+                    available.append(0)
+                    retired.append(self.frozen_reserves[u, asset])
+                else:
+                    p, r = sum(debts), sum(map(credit_requirement, debts))
+                    totals.append(p)
+                    needs.append(r)
+                    balances.append(e)
+                    held.append(min(e, r))
+                    available.append(max(e - r, 0))
+                    retired.append(0)
+                    per_lot = self.fixture["bundleAmounts"][i] * self.increment // U
+                    lots = max(lots, ceil_div(max(r - e, 0), per_lot))
+            assert (principal, backing, entitlement, committed, free, frozen) == tuple(
+                map(tuple, (totals, needs, balances, held, available, retired))
             )
+            assert tuple(assets) == tuple(self.assets) and increment == self.increment
+            assert record == s["locked", u] == self.recorded_locks[u] >= required == s["requiredLock", u] == lots * self.increment
+            assert s["balance", u] == sum(self.wallet[u][:2]) == spendable + required
+            assert s["shares", u] == spendable
+        grace = 3600
+        for i, (owner, debts, end) in self.loans.items():
+            healthy = tuple(amount if not s["impaired", asset] else 0 for asset, amount in zip(self.assets, debts))
+            impaired = tuple(amount if s["impaired", asset] else 0 for asset, amount in zip(self.assets, debts))
+            assert s["loan", i] == (i, owner, self.basket_id, end, tuple(self.assets), healthy, impaired, end + grace)
+        for index, (asset, bundle) in enumerate(zip(self.assets, self.fixture["bundleAmounts"])):
+            assert s["custody", asset] == s["vault", asset]
+            if s["impaired", asset]:
+                self.frozen_vaults.setdefault(asset, s["vault", asset])
+                assert s["vault", asset] == self.frozen_vaults[asset] and s["principal", asset] == 0
+                assert s["recovery", asset] == sum(self.frozen_reserves[u, asset] for u in self.wallets)
+                continue
+            per_wallet = [sum(row[1][index] for row in self.loans.values() if row[0] == u) for u in self.wallets]
+            receivable = sum(max(p - self.entitlements[u, asset], 0) for u, p in zip(self.wallets, per_wallet))
+            assert s["principal", asset] == sum(per_wallet)
+            assert s["vault", asset] + receivable == ceil_div(supply * bundle, U)
+            assert s["recovery", asset] == sum(max(self.entitlements[u, asset] - p, 0)
+                                               for u, p in zip(self.wallets, per_wallet))
         for a in self.reward_assets:
             assert s["physical", a] >= s["reserved", a] >= self.reserve[a] + s.get(("vault", a), 0), (
                 "solvency",
@@ -384,13 +473,20 @@ class WalletModel:
         allocation = self.state["creditPolicy",]
         assert allocation == previous["creditPolicy",]
         burned = previous["shares",] - self.state["shares",]
-        if kind != 1:
+        if kind == 2 and burned:
             burns = [
                 index for index, row in enumerate(receipt["logs"])
                 if row["address"].lower() == self.share and row["topics"][0] == topic("Transfer(address,address,uint256)")
                 and int(row["topics"][2], 16) == 0 and words(row["data"]) == (burned,)
             ]
             assert len(burns) == 1 and all(index > burns[0] for index, _ in events), "fee precedes collateral burn"
+        if kind != 2:
+            assert burned == 0, "credit draws and extensions preserve share supply"
+        loan_id = None
+        if kind == 0:
+            draw, = [row for row in receipt["logs"] if row["address"].lower() == self.core
+                     and row["topics"][0] == topic(DRAW_EVENT)]
+            loan_id = int(draw["topics"][1], 16)
         staker_dust = Counter()
         for log in receipt["logs"]:
             if log["address"].lower() == self.core and log["topics"][0] == topic(STAKER_DUST_EVENT):
@@ -405,17 +501,24 @@ class WalletModel:
             physical = self.state["physical", asset] - previous["physical", asset]
             vault = self.state["vault", asset] - previous["vault", asset]
             caller = 0
+            reserve = self.state["recovery", asset] - previous["recovery", asset]
             if kind == 0:
-                gross = backing_removed
-                assert principal >= 0 and physical == -principal and vault == -gross - principal
+                remainder = self.fee_remainders[loan_id, asset]
+                numerator = remainder + principal * 100
+                gross = ceil_div(numerator, 10_000) - ceil_div(remainder, 10_000)
+                self.fee_remainders[loan_id, asset] = numerator % 10_000
+                assert principal >= 0 and physical == gross - principal and vault + reserve == -principal
             elif kind == 1:
                 gross = physical
-                assert principal == vault == burned == 0 and gross >= 0
+                assert principal == vault == reserve == burned == 0 and gross >= 0
             else:
-                penalty = backing_removed + principal
+                penalty = ceil_div(-principal * 500, 10_000)
                 caller = penalty * 2_000 // 10_000
                 gross = penalty - caller
-                assert principal <= 0 and physical == -caller and vault == -penalty
+                assert principal <= 0 and physical == -caller
+                prior_entitlement = sum(previous["walletCredit", u][7][self.assets.index(asset)] for u in self.wallets)
+                next_entitlement = sum(self.state["walletCredit", u][7][self.assets.index(asset)] for u in self.wallets)
+                assert vault + reserve == -backing_removed - principal + next_entitlement - prior_entitlement
             assert gross >= 0
             staker_eligible = bool(self.state["stakerEligible", asset])
             # These fixtures use healthy, unrestricted reward assets for all positive fees.
@@ -429,7 +532,7 @@ class WalletModel:
                 treasury=self.state["treasury", asset] - previous["treasury", asset],
                 feeCustody=self.state["feeCustody", asset] - previous["feeCustody", asset],
                 globalReserved=self.state["reserved", asset] - previous["reserved", asset],
-                physical=physical, vault=vault, principal=principal,
+                physical=physical, vault=vault, recovery=reserve, principal=principal,
             )
             assert (books["indexed"], books["holderReserve"], books["stakerReserve"], books["treasury"],
                     books["feeCustody"], books["globalReserved"]) == (
@@ -447,7 +550,7 @@ class WalletModel:
         for _, event in events:
             _, loan, basket, asset = event["topics"]
             asset = addr(asset)
-            assert int(basket, 16) == self.fixture["basketId"] and asset not in observed
+            assert int(basket, 16) == self.basket_id and asset not in observed
             observed[asset] = (int(loan, 16), *words(event["data"]))
         assert set(observed) == set(fee_rows), "credit fee event omits an underlying"
         for asset, fee in fee_rows.items():
@@ -548,7 +651,7 @@ class WalletModel:
 
     def direct(self, u, mint, size, err=None, bad=False, at=None):
         quote = self.call(
-            self.core, "quoteMint(uint256,uint256)" if mint else "quoteRedeem(uint256,uint256)", 0, size
+            self.core, "quoteMint(uint256,uint256)" if mint else "quoteRedeem(uint256,uint256)", self.basket_id, size
         )
         vals = list(decode(["uint256[]"], bytes.fromhex(quote[2:]))[0])
         if bad:
@@ -559,7 +662,7 @@ class WalletModel:
             name,
             u,
             self.core,
-            cd(name + "(uint256,uint256,address,bytes)", 0, size, u, pack_amounts(vals)),
+            cd(name + "(uint256,uint256,address,bytes)", self.basket_id, size, u, pack_amounts(vals)),
             err=err,
             at=at,
         )
@@ -572,7 +675,7 @@ class WalletModel:
             "fund",
             u,
             self.core,
-            cd("fundBasketHolderRewards(uint256,address,uint256)", 0, a, v),
+            cd("fundBasketHolderRewards(uint256,address,uint256)", self.basket_id, a, v),
             at=at,
             amount=(a, v),
             err=err,
@@ -585,7 +688,7 @@ class WalletModel:
                 "claim-direct",
                 u,
                 self.core,
-                cd("claimBasketHolderRewards(uint256,uint32)", 0, 1 << index),
+                cd("claimBasketHolderRewards(uint256,uint32)", self.basket_id, 1 << index),
                 amount=(a, [u]),
             )
         else:
@@ -593,7 +696,7 @@ class WalletModel:
                 "claim-for",
                 caller,
                 self.core,
-                cd("claimBasketHolderRewardFor(uint256,address,address)", 0, u, a),
+                cd("claimBasketHolderRewardFor(uint256,address,address)", self.basket_id, u, a),
                 amount=(a, [u]),
             )
 
@@ -602,28 +705,40 @@ class WalletModel:
             "claim-batch",
             self.wallets[-1],
             self.core,
-            cd("claimForMany(uint256,address,address[])", 0, a, tuple(self.wallets + self.wallets[:2])),
+            cd("claimForMany(uint256,address,address[])", self.basket_id, a, tuple(self.wallets + self.wallets[:2])),
             amount=(a, self.wallets),
         )
+
+    def draw(self, shares, *, loan_id=None, gross=None, caps=b"", max_lock=MAX):
+        if gross is None:
+            gross = [shares * bundle * 9_500 // (U * 10_000) for bundle in self.fixture["bundleAmounts"]]
+        return (self.basket_id, loan_id is not None, loan_id or 0, pack_amounts(gross), max_lock, caps)
+
+    def healthy_amounts(self, loan_id):
+        if loan_id not in self.loans:
+            return (0,) * len(self.assets)
+        return tuple(amount if not self.state["impaired", asset] else 0
+                     for asset, amount in zip(self.assets, self.loans[loan_id][1]))
 
     def borrow(self, u, n, err=None):
         before = set(self.loans)
         prev = self.state
-        self.send("borrow", u, self.core, cd("borrow(uint256,uint256,address)", 0, n, u), err)
+        caps = pack_amounts(prev["walletCredit", u][9])
+        self.send("borrow", u, self.core, cd(BORROW_SIGNATURE, self.draw(n, caps=caps), u), err)
         if not err:
             (i,) = set(self.loans) - before
-            for a, b in zip(self.assets, self.fixture["bundleAmounts"]):
-                assert self.state["balance", u, a] - prev["balance", u, a] == b * self.loans[i][3] // U
+            for a, p in zip(self.assets, self.loans[i][1]):
+                assert self.state["balance", u, a] - prev["balance", u, a] == p - ceil_div(p * 100, 10_000)
             return i
 
     def repay(self, i, u, err=None):
         prev = self.state
-        princ = self.loans[i][3] if i in self.loans else 0
-        self.send("repay", u, self.core, cd("repay(uint256)", i), err)
+        principal = self.healthy_amounts(i)
+        self.send("repay", u, self.core, cd(REPAY_SIGNATURE, i, pack_amounts(principal)), err)
         if not err:
             assert i not in self.loans
-            for a, b in zip(self.assets, self.fixture["bundleAmounts"]):
-                assert prev["balance", u, a] - self.state["balance", u, a] == b * princ // U
+            for a, p in zip(self.assets, principal):
+                assert prev["balance", u, a] - self.state["balance", u, a] == p
 
     def extend(self, i, u, err=None, at=None, bad=False):
         pay = decode(
@@ -634,14 +749,14 @@ class WalletModel:
             pay = (*pay[:-1], pay[-1] - 1)
         self.send("extend", u, self.core, cd("extend(uint256,bytes)", i, pack_amounts(pay)), err, at=at)
 
-    def recover(self, i, u, err=None, at=None):
+    def recover(self, i, u, err=None, at=None, label="recover"):
         prev = self.state
         if i in self.loans:
-            _boundary, burn, _returned, _assets, payouts, _protocol = decode(
-                ["(uint256,uint256,uint256,address[],uint256[],uint256[])"],
+            _boundary, _mask, burn, _locked, _returned, _assets, payouts, _protocol, _free = decode(
+                [QUOTE_RECOVERY_TYPE],
                 bytes.fromhex(self.call(self.core, "quoteRecovery(uint256)", i)[2:]),
             )[0]
-        self.send("recover", u, self.core, cd("recover(uint256)", i), err, at=at)
+        self.send(label, u, self.core, cd("recover(uint256)", i), err, at=at)
         if not err:
             assert i not in self.loans and prev["shares",] - self.state["shares",] == burn
             for a, p in zip(self.assets, payouts):

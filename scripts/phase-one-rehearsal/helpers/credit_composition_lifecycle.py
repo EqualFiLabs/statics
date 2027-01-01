@@ -6,6 +6,7 @@ from eth_abi import decode, encode
 
 from accounting_outcomes import ASSET_FLASH, BORROW, REWARD_BOOK, TRANSFER_FROM, successful_call
 from execution_evidence import calls, read_inside, require
+from phase_two_pin import DRAW_TYPE, LOAN_TYPE, QUOTE_BORROW_TYPE, REPAY_SIGNATURE
 from phase_two_runtime import BASKET, KEY, LAUNCH, MAX, Q96, RESERVED, UNIT, data, keccak, pack_amounts_hex, selector
 
 BALANCE = "balanceOf(address)(uint256)"
@@ -21,8 +22,8 @@ FLASH = "flashLoan(uint256,uint256,address,bytes)"
 FLASH_QUOTE = "quoteFlashLoan(uint256,uint256)(address[],uint256[],uint256[])"
 FLASH_CALLBACK = "onStaticsFlashLoan(address,uint256,address[],uint256[],uint256[],bytes)"
 FLASH_SHORTFALL = "ERC20InsufficientBalance(address,uint256,uint256)"
-BORROW_QUOTE = "quoteBorrow(uint256,uint256)((uint256,uint256,uint256,uint256,address[],uint256[]))"
-LOAN = "loan(uint256)((address,uint256,uint256,uint256,uint256,uint256,uint40,address[],uint256[]))"
+BORROW_QUOTE = "quoteBorrow(address," + DRAW_TYPE + ")(" + QUOTE_BORROW_TYPE + ")"
+LOAN = "loan(uint256)(" + LOAN_TYPE + ")"
 DEPLOY = "deployBasketArbitrageReceiver()"
 CALLBACKS = {
     "begin": "beginBasketArbitrage(uint256,uint256,address)",
@@ -72,12 +73,10 @@ def _transfer(receipt, token, sender, receiver, amount):
     require(any(words == (amount,) for _, words in observed), "missing exact composition token transfer")
 
 
-def borrowed_inputs(shares, bundles):
-    fee = ceil_bps(shares, 100)
-    collateral = shares - fee
-    debt = ceil_bps(collateral, 9_500)
-    penalty = ceil_bps(debt, 500)
-    return fee, collateral, debt, penalty, tuple(debt * amount // UNIT for amount in bundles)
+def liquidity_draw_amounts(shares, bundles):
+    principal = tuple(shares * amount * 9_500 // (UNIT * 10_000) for amount in bundles)
+    fees = tuple(ceil_bps(amount, 100) for amount in principal)
+    return principal, fees, tuple(amount - fee for amount, fee in zip(principal, fees))
 
 
 def _trace(run, receipt):
@@ -355,11 +354,13 @@ class CreditComposition:
     def borrow(self, basket, token, keys, bundles):
         run = self.run
         shares = 20 * UNIT
-        fee, collateral, debt, penalty, principals = borrowed_inputs(shares, bundles)
-        quote = self.view(BORROW_QUOTE, basket, shares)
-        require(tuple(map(int, quote[:4])) == (fee, collateral, debt, penalty)
-                and tuple(map(str.lower, quote[4])) == tuple(a.lower() for a in self.assets)
-                and tuple(map(int, quote[5])) == principals, "borrow quote differs from configured basket economics")
+        principals, fees, net = liquidity_draw_amounts(shares, bundles)
+        draw = (basket, False, 0, pack_amounts_hex(principals), shares, "0x")
+        quote = self.view(BORROW_QUOTE, run.alice, draw)
+        require(tuple(map(str.lower, quote[0])) == tuple(a.lower() for a in self.assets)
+                and tuple(tuple(map(int, row)) for row in quote[1:5]) == (principals, fees, net, principals),
+                "borrow quote differs from configured basket economics")
+        resulting_lock = int(quote[8])
         manager = run.scalar(self.manager, "positionManager()(address)")
         supply = self.num(token, SUPPLY)
         opening_holder = self.balance(token, run.alice)
@@ -386,32 +387,33 @@ class CreditComposition:
                         liquidity=[self.num(run.state_view, "getLiquidity(bytes32)(uint128)", run.pool_id(key))
                                    for key in keys])
 
-        run.send("accounting-borrow-zero", self.core, data(BORROW, basket, 0, params, run.bob),
-                 error="InvalidShares()", exact_error=True, rollback_state=rollback)
-        self.send("borrow-pool-count", BORROW, basket, shares, params[:1], run.bob,
+        empty = (*draw[:3], pack_amounts_hex([0] * len(bundles)), *draw[4:])
+        run.send("accounting-borrow-zero", self.core, data(BORROW, empty, params, run.bob),
+                 error="ZeroDraw()", exact_error=True, rollback_state=rollback)
+        self.send("borrow-pool-count", BORROW, draw, params[:1], run.bob,
                   error=data("InvalidPoolCount(uint256,uint256)", 1, len(keys)))
         require(books() == starting and self.num(token, SUPPLY) == supply
                 and self.num(token, LOCKED, run.alice) == opening_lock, "rejected borrow changed debt or backing")
 
-        receipt = self.send("borrow-and-provide", BORROW, basket, shares, params, run.bob)
+        receipt = self.send("borrow-and-provide", BORROW, draw, params, run.bob)
         event = "BorrowedLiquidityProvided(uint256,address,uint256,address,uint256,uint256,uint256[])"
-        topics, (recipient, paid_shares, minted, ids) = _event(
+        topics, (recipient, locked_shares, minted, ids) = _event(
             receipt, self.core, event, fields=("address", "uint256", "uint256", "uint256[]"))
         loan = int(topics[0], 16)
         require(list(topics[1:]) == [_word(run.alice), _word(basket)] and recipient == run.bob.lower()
-                and paid_shares == shares and len(ids) == len(keys) and len(set(ids)) == len(ids),
+                and locked_shares == resulting_lock and len(ids) == len(keys) and len(set(ids)) == len(ids),
                 "borrow event position identities mismatch")
-        borrower, basket_id, locked, fee_shares, debt_shares, penalty_shares, maturity, assets, amounts = self.view(LOAN, loan)
-        require(borrower.lower() == run.alice.lower() and int(basket_id) == basket and int(maturity) > 0
-                and tuple(map(int, (locked, fee_shares, debt_shares, penalty_shares))) == (collateral, fee, debt, penalty)
+        current_id, borrower, basket_id, maturity, assets, amounts, impaired, _ = self.view(LOAN, loan)
+        require(int(current_id) == loan and borrower.lower() == run.alice.lower() and int(basket_id) == basket
+                and int(maturity) > 0 and not any(map(int, impaired))
                 and tuple(map(str.lower, assets)) == tuple(a.lower() for a in self.assets)
                 and tuple(map(int, amounts)) == principals, "live loan differs from quote")
-        require(self.num(token, SUPPLY) == supply - fee + minted and self.num(token, LOCKED, run.alice) == opening_lock + collateral
-                and self.balance(token, run.alice) == opening_holder - fee, "borrow altered holder shares or supply incorrectly")
+        require(self.num(token, SUPPLY) == supply + minted and self.num(token, LOCKED, run.alice) == resulting_lock
+                and self.balance(token, run.alice) == opening_holder, "borrow altered holder shares or supply incorrectly")
 
         current = books()
         minted_to_pools, basket_refunds = 0, 0
-        for i, (asset, key, nft, principal, bundle) in enumerate(zip(self.assets, keys, ids, principals, bundles)):
+        for i, (asset, key, nft, principal, proceeds, bundle) in enumerate(zip(self.assets, keys, ids, principals, net, bundles)):
             event = "BorrowedLiquidityPositionMinted(uint256,uint256,address,uint256,address,uint256,uint256,uint256,uint256,uint256)"
             _, values = _event(receipt, self.core, event, (loan, basket, asset),
                                ("uint256", "address", "uint256", "uint256", "uint256", "uint256", "uint256"))
@@ -426,12 +428,11 @@ class CreditComposition:
             require(self.num(run.state_view, "getLiquidity(bytes32)(uint128)", run.pool_id(key)) == initial_liquidity[i] + liquidity,
                     "borrowed liquidity absent from PoolManager")
             mint_input = minted * bundle // UNIT
-            fee_underlying = fee * bundle // UNIT
             old_diamond, old_bob, old_pool, old_vault, old_debt = starting[i]
             require(current[i] == (
-                old_diamond - principal + mint_input, old_bob + principal - mint_input - asset_paid,
-                old_pool + asset_paid, old_vault - fee_underlying - principal + mint_input, old_debt + principal,
-            ) and principal - mint_input - asset_paid >= asset_refund
+                old_diamond - proceeds + mint_input, old_bob + proceeds - mint_input - asset_paid,
+                old_pool + asset_paid, old_vault - principal + mint_input, old_debt + principal,
+            ) and proceeds - mint_input - asset_paid >= asset_refund
                     and self.balance(asset, self.manager) == 0, "borrowed principal and gross LP payment do not reconcile")
         require(minted_to_pools + basket_refunds == minted
                 and self.balance(token, run.pool_manager) == pool_basket_before + minted_to_pools
@@ -439,8 +440,8 @@ class CreditComposition:
                 and self.balance(token, self.manager) == 0, "borrowed basket shares did not reach user LPs")
 
         repayment_wallet = [self.balance(asset, run.alice) for asset in self.assets]
-        receipt = self.send("borrow-repay", "repay(uint256)", loan)
-        _event(receipt, self.core, "LoanRepaid(uint256,address,address)", (loan, run.alice, run.alice))
+        receipt = self.send("borrow-repay", REPAY_SIGNATURE, loan, pack_amounts_hex(principals))
+        _event(receipt, self.core, "LoanRepaid(uint256,address,uint256,address)", (loan, run.alice, basket), ("address",))
         require(self.num(token, LOCKED, run.alice) == opening_lock, "repayment did not unlock borrower shares")
         ending = books()
         for i, (asset, principal, nft, key) in enumerate(zip(self.assets, principals, ids, keys)):

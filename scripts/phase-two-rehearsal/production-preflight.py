@@ -15,9 +15,11 @@ sys.path.insert(0, str(HELPERS))
 from chain_gas_policy import transaction_limit
 from execution_evidence import append, capture, local_rpc, require, save  # noqa: E402
 from phase_two_pin import (CANDIDATE_ROLES as ROLES, CONVERSION_FACET_SIGNATURES, CONVERSION_SIGNATURES, CONVERSION_ZAP_ARGS,
-                           CREDIT_FEE_SETTER,
+                           CREDIT_FACET_SIGNATURES, CREDIT_FEE_SETTER,
                            CREDIT_FEE_VIEW, CREDIT_SIGNATURES, DEFAULT_CREDIT_FEE_SPLIT,
-                           FACET_COUNT, SELECTOR_COUNT, BLOCK_ENV, HASH_ENV, CHAIN_ID, fork_pin)
+                           BORROW_LP_SIGNATURE, LENDING_FACET_SIGNATURES, LENDING_RECOVERY_FACET_SIGNATURES,
+                           FACET_COUNT, SELECTOR_COUNT,
+                           BLOCK_ENV, HASH_ENV, CHAIN_ID, fork_pin)
 from coverage_baskets import validate_execution_state
 from wallet_evidence import validate_wallet_summary
 from selector_evidence import validate_coverage
@@ -272,11 +274,17 @@ def selector_inventory(simulated):
     require({selected for selected, name in result.items() if name == "BasketConversionFacet"} ==
             {selector(signature) for signature in CONVERSION_FACET_SIGNATURES},
             "frozen conversion selector routing differs")
-    require({selected for selected, name in result.items() if name == "BasketCreditConversionFacet"} ==
-            {selector(signature) for signature in CREDIT_SIGNATURES},
-            "frozen credit conversion selector routing differs")
-    require(all(result.get(selector(signature)) == "LendingFacet" for signature in (CREDIT_FEE_VIEW, CREDIT_FEE_SETTER)),
-            "frozen credit allocation routing differs")
+    for role, signatures in CREDIT_FACET_SIGNATURES.items():
+        require({selected for selected, name in result.items() if name == ROLES[role]} ==
+                {selector(signature) for signature in signatures}, "frozen credit conversion selector routing differs")
+    require({selected for selected, name in result.items() if name == "LendingFacet"} ==
+            {selector(signature) for signature in LENDING_FACET_SIGNATURES},
+            "frozen lending selector routing differs")
+    require({selected for selected, name in result.items() if name == "LendingRecoveryFacet"} ==
+            {selector(signature) for signature in LENDING_RECOVERY_FACET_SIGNATURES},
+            "frozen lending recovery selector routing differs")
+    require({selected for selected, name in result.items() if name == "BorrowLiquidityFacet"} ==
+            {selector(BORROW_LP_SIGNATURE)}, "frozen borrow liquidity selector routing differs")
     return result
 
 

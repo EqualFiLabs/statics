@@ -59,7 +59,7 @@ class Scenarios(WalletModel):
             "InsufficientSpendableBalance(address,uint256,uint256)",
         )
         self.extend(i, self.holder, "UnauthorizedBorrower(uint256,address)")
-        self.extend(i, self.buyer, "InsufficientTransferReceived(address,uint256,uint256)", bad=True)
+        self.extend(i, self.buyer, "InexactLoanPayment(address,uint256,uint256)", bad=True)
         self.repay(i, self.holder)
         self.repay(i, self.holder, "LoanNotFound(uint256)")
         self.extend(j, self.buyer, at=self.loans[j][-1])
@@ -167,7 +167,7 @@ class Scenarios(WalletModel):
                         "InsufficientSpendableBalance(address,uint256,uint256)",
                     )
             elif op == 18:
-                self.send("sync", u, self.core, cd("syncBasketHolderRewardDust(uint256,address)", 0, a))
+                self.send("sync", u, self.core, cd("syncBasketHolderRewardDust(uint256,address)", self.basket_id, a))
             else:
                 self.fund(u, self.share, n // 1000)
             for w in self.wallets:
@@ -191,7 +191,7 @@ class Scenarios(WalletModel):
         for a in self.reward_assets:
             for _ in range(2):
                 self.send(
-                    "sync", self.holder, self.core, cd("syncBasketHolderRewardDust(uint256,address)", 0, a)
+                    "sync", self.holder, self.core, cd("syncBasketHolderRewardDust(uint256,address)", self.basket_id, a)
                 )
             self.claim_all(a)
             self.claim_all(a)
@@ -272,9 +272,9 @@ class Scenarios(WalletModel):
         self.direct(y, False, 5 * u)
         i = self.borrow(y, 3 * u + 391)
         j = self.borrow(y, 4 * u + 17)
-        self.borrow(y, 1, "InvalidShares()")
-        self.borrow(y, 100, "InvalidShares()")
-        self.borrow(y, 1000, "ZeroPrincipal()")
+        self.borrow(y, 1, "ZeroDraw()")
+        self.borrow(y, 100, "ZeroDraw()")
+        self.borrow(y, 1000, "ZeroDraw()")
         self.send(
             "unowned-close",
             h,
@@ -313,9 +313,9 @@ class Scenarios(WalletModel):
         self.claim(y, a, h)
         self.claim(y, a, h)
         self.repay(i, y)
-        assert self.state["locked", y] == self.loans[j][1]
+        assert self.state["locked", y] == self.state["walletCredit", y][1] > 0
         # Repayment remains valid during the recovery grace window.
-        end = self.loans[j][5]
+        end = self.loans[j][-1]
         grace = self.num(c, "recoveryGracePeriod()")
         self.recover(j, h, "LoanNotRecoverable(uint256,uint256)", at=end + grace - 1)
         self.repay(j, y)

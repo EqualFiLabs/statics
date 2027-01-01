@@ -7,7 +7,9 @@ from pathlib import Path
 from execution_evidence import at_path, calls, read_inside, require, validate_transaction, validate_view
 from coverage_configuration import INSTALLERS
 from phase_two_runtime import FIELDS, keccak
-from phase_two_pin import SELECTOR_COUNT
+from phase_two_pin import (
+    BORROW_LP_SIGNATURE, BORROW_SIGNATURE, CREDIT_SIGNATURES, READ_SELECTOR_COUNT, REPAY_SIGNATURE, SELECTOR_COUNT,
+)
 
 
 # Signatures with post-cut reverting frames in the previous qualification.
@@ -21,10 +23,9 @@ RETAINED_REVERTED_SIGNATURES = (
     "batchClaimRewardsAggregated((uint256,address[],uint256[])[],(uint256,bytes32,uint8[],uint256[])[],"
     "(uint256,bytes32,uint8[],uint256[])[],address)",
     "beginBasketArbitrage(uint256,uint256,address)",
-    "borrow(uint256,uint256,address)",
-    "borrowAndProvideLiquidity(uint256,uint256,(address,int24,int24,uint256,uint256,uint256,uint256)[],address)",
-    "borrowToQuote(bytes32,uint256,(uint256,uint256,bytes,bytes32,(address[],(address,address,uint24,"
-    "int24,address)[],bytes[])[]))",
+    BORROW_SIGNATURE,
+    BORROW_LP_SIGNATURE,
+    CREDIT_SIGNATURES[0],
     "checkpointGaugeSchedule(uint16)",
     "claimAllGenesisRewards(uint256[],address)",
     "claimBasketHolderRewardFor(uint256,address,address)",
@@ -42,8 +43,7 @@ RETAINED_REVERTED_SIGNATURES = (
     "createPool((address,address,uint24,int24,uint160,(uint16,uint16),address,bool,uint256,uint256),bytes)",
     "endBasketArbitrage()",
     "extend(uint256,bytes)",
-    "extendWithQuote(bytes32,uint256,(uint256,uint256,bytes,bytes32,(address[],(address,address,uint24,"
-    "int24,address)[],bytes[])[]))",
+    CREDIT_SIGNATURES[2],
     "flashLoanAsset(address,uint256,address,bytes)",
     "fundBasketHolderRewards(uint256,address,uint256)",
     "increaseLiquidity(uint256,bytes32,(uint128,uint256,uint256,uint256))",
@@ -63,9 +63,8 @@ RETAINED_REVERTED_SIGNATURES = (
     "recover(uint256)",
     "redeem(uint256,uint256,address,bytes)",
     "redeemImpaired(uint256,uint256,address,bytes)",
-    "repay(uint256)",
-    "repayWithQuote(bytes32,uint256,(uint256,uint256,bytes,bytes32,(address[],(address,address,uint24,"
-    "int24,address)[],bytes[])[]))",
+    REPAY_SIGNATURE,
+    CREDIT_SIGNATURES[1],
     "setBasketCreditFeeAllocation(uint16,uint16)",
     "setBasketDistributor(uint256,address,bool)",
     "setBasketFeeAllocation((uint16,uint16,uint16,uint16))",
@@ -332,10 +331,12 @@ def _qualified_references(coverage):
     counts = totals(rows)
     installers = {selector(signature): (name, signature, selector(error)) for name, signature, error in INSTALLERS}
     require(counts == coverage["counts"], "selector coverage counts drift")
-    expected = {"installed": SELECTOR_COUNT, "reads": 184, "writes": 181, "successful": 361,
-                "successfulReads": 184, "successfulWrites": 177, "revertOnly": 4, "unobserved": 0}
+    writes = SELECTOR_COUNT - READ_SELECTOR_COUNT
+    expected = {"installed": SELECTOR_COUNT, "reads": READ_SELECTOR_COUNT, "writes": writes,
+                "successful": SELECTOR_COUNT - len(installers), "successfulReads": READ_SELECTOR_COUNT,
+                "successfulWrites": writes - len(installers), "revertOnly": len(installers), "unobserved": 0}
     require(all(counts.get(key) == value for key, value in expected.items()),
-            "selector coverage must qualify 361 executions and exactly four installed-state rejections")
+            "selector coverage must qualify each installed selector and isolate the installed-state rejections")
     references = {}
     for selected, item in rows.items():
         observed = item["evidence"]

@@ -42,9 +42,9 @@ class CreditCompositionTest(unittest.TestCase):
         self.assertEqual(self.cycle.run.assets, [self.asset, self.second])
         self.assertIn("composition-case", self.run.required)
 
-    def test_borrow_quote_uses_ceil_for_shares_and_floor_for_constituents(self):
-        self.assertEqual(composition.borrowed_inputs(1003, (composition.UNIT, composition.UNIT // 2)),
-                         (11, 992, 943, 48, (943, 471)))
+    def test_borrow_quote_floors_gross_principal_and_rounds_up_in_kind_fees(self):
+        self.assertEqual(composition.liquidity_draw_amounts(1003, (composition.UNIT, composition.UNIT // 2)),
+                         ((952, 476), (10, 5), (942, 471)))
         self.assertEqual(composition.ceil_bps(composition.UNIT + 1, 17), 1_700_000_000_000_001)
 
     def test_flash_requires_principal_repayment_and_matching_fee_reserves(self):
