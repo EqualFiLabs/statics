@@ -93,7 +93,7 @@ library LibBasketCreditQuote {
         result.frozenBacking = new uint256[](count);
         uint256 mask = LibBasket.basketStorage().impairedAssets[basketId];
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
-        uint256 lots;
+        uint256 lots = 0;
         for (uint256 i; i < count; ++i) {
             LibLending.WalletAsset storage wallet = ls.walletAssets[basketId][borrower][result.assets[i]];
             uint256 entitlement = wallet.entitlement;
