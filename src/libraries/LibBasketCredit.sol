@@ -154,7 +154,8 @@ library LibBasketCredit {
     }
 
     function pushExact(bytes32 account, address asset, address receiver, uint256 amount) internal {
-        (, uint256 received) = LibCustody.pushReserved(account, asset, receiver, amount, amount);
+        (uint256 spent, uint256 received) = LibCustody.pushReserved(account, asset, receiver, amount, amount);
+        if (spent != amount) revert InexactCreditDebit(asset, amount, spent);
         if (received != amount) revert InexactCreditTransfer(asset, amount, received);
     }
 

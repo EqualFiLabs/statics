@@ -71,7 +71,7 @@ library LibLending {
         LibBasket.Basket storage configured = LibBasket.requireBasket(basketId);
         uint256 mask = LibBasket.basketStorage().impairedAssets[basketId];
         LendingStorage storage ls = lendingStorage();
-        uint256 lots;
+        uint256 lots = 0;
         for (uint256 i; i < configured.assets.length; ++i) {
             if (mask & (1 << i) != 0) continue;
             WalletAsset storage wallet = ls.walletAssets[basketId][borrower][configured.assets[i]];
