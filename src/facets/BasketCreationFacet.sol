@@ -16,6 +16,7 @@ import {IStaticsBasketLaunchModule} from "../interfaces/IStaticsBasketLaunchModu
 import {IStaticsBasketStaging} from "../interfaces/IStaticsBasketStaging.sol";
 import {LibBasketDeployment} from "../libraries/LibBasketDeployment.sol";
 import {LibBasket} from "../libraries/LibBasket.sol";
+import {LibBasketCredit} from "../libraries/LibBasketCredit.sol";
 import {LibBasketLiquidity} from "../libraries/LibBasketLiquidity.sol";
 import {LibProtocolPools} from "../libraries/LibProtocolPools.sol";
 import {LibDiamond} from "../libraries/LibDiamond.sol";
@@ -195,6 +196,7 @@ contract BasketCreationFacet is ReentrancyGuard, IStaticsBasketStaging {
             created.creator = msg.sender;
             created.assets = params.assets;
             created.bundleAmounts = params.bundleAmounts;
+            created.creditIncrement = LibBasketCredit.creditIncrement(params.bundleAmounts);
             _copyFeeTiers(created.mintFeeTiers, params.mintFeeTiers);
             _copyFeeTiers(created.redemptionFeeTiers, params.redemptionFeeTiers);
             created.flashFeeBps = params.flashFeeBps;

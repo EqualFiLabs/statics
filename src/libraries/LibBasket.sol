@@ -33,6 +33,7 @@ library LibBasket {
         uint16 ltvBps;
         uint16 recoveryPenaltyBps;
         uint40 loanDuration;
+        uint256 creditIncrement;
     }
 
     struct BasketStorage {
