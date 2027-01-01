@@ -2,11 +2,16 @@
 pragma solidity 0.8.33;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IStaticsBasketToken} from "../interfaces/IStaticsBasketToken.sol";
+import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {LibBasket} from "./LibBasket.sol";
 import {LibCustody} from "./LibCustody.sol";
 
 library LibBasketCredit {
     error CreditDisabled();
+    error InexactCreditTransfer(address asset, uint256 required, uint256 received);
+    error InvalidWalletLockChange(uint256 previous, uint256 locked, uint256 burned);
+    error CreditImpairmentChanged(uint256 basketId);
     error InsufficientVaultBalance(address asset, uint256 required, uint256 available);
 
     struct WalletCustody {
@@ -118,6 +123,33 @@ library LibBasketCredit {
     function _subtractVault(address asset, uint256 vault, uint256 removed) private pure returns (uint256) {
         if (removed > vault) revert InsufficientVaultBalance(asset, removed, vault);
         return vault - removed;
+    }
+
+    function applyWalletLock(
+        uint256 basketId,
+        address borrower,
+        address token,
+        uint256 previous,
+        uint256 locked,
+        uint256 burned
+    ) internal {
+        if (locked >= previous) {
+            if (burned != 0) revert InvalidWalletLockChange(previous, locked, burned);
+            if (locked == previous) return;
+            IStaticsBasketToken(token).lockCredit(borrower, locked - previous);
+        } else {
+            IStaticsBasketToken(token).closeCredit(borrower, previous - locked, burned);
+        }
+        emit IStaticsLending.WalletCreditLockChanged(basketId, borrower, previous, locked, burned);
+    }
+
+    function pushExact(bytes32 account, address asset, address receiver, uint256 amount) internal {
+        (, uint256 received) = LibCustody.pushReserved(account, asset, receiver, amount, amount);
+        if (received != amount) revert InexactCreditTransfer(asset, amount, received);
+    }
+
+    function enforceImpairmentUnchanged(uint256 basketId, uint256 previous) internal view {
+        if (LibBasket.basketStorage().impairedAssets[basketId] != previous) revert CreditImpairmentChanged(basketId);
     }
 
     function positiveDifference(uint256 first, uint256 second) internal pure returns (uint256) {

@@ -13,6 +13,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 import {LibBasket} from "../libraries/LibBasket.sol";
+import {LibBasketCreditQuote} from "../libraries/LibBasketCreditQuote.sol";
 import {LibBasketCreditRevenue} from "../libraries/LibBasketCreditRevenue.sol";
 import {LibBasketHolderRewards} from "../libraries/LibBasketHolderRewards.sol";
 import {LibCustody} from "../libraries/LibCustody.sol";
@@ -56,6 +57,23 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
             principalReceiver: receiver
         });
         return LibLoanOrigination.originate(request);
+    }
+
+    function _borrowSelective(Draw calldata draw, address receiver)
+        internal
+        returns (uint256 loanId, uint256[] memory net)
+    {
+        return LibLoanOrigination.originateSelective(
+            draw, LibLoanOrigination.DrawRecipients(msg.sender, receiver, receiver)
+        );
+    }
+
+    function _quoteSelectiveBorrow(address borrower, Draw calldata draw)
+        internal
+        view
+        returns (SelectiveBorrowQuote memory)
+    {
+        return LibBasketCreditQuote.quoteBorrow(borrower, draw);
     }
 
     function repay(uint256 loanId) external nonReentrant {
