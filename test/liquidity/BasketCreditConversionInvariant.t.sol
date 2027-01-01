@@ -5,12 +5,17 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {IStaticsBasketCreditConversion} from "../../src/interfaces/IStaticsBasketCreditConversion.sol";
+import {
+    BasketConversionRequest, BasketConversionRoute
+} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
 import {IStaticsCustody} from "../../src/interfaces/IStaticsCustody.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
+import {SelectiveCreditInvariantOracle} from "../helpers/SelectiveCreditInvariantOracle.sol";
 import {BasketConversionTestBase} from "../helpers/BasketConversionTestBase.sol";
 import {MockERC20} from "../mocks/MockERC20.sol";
 
@@ -34,11 +39,12 @@ contract BasketCreditConversionInvariantTest is BasketConversionTestBase {
         markets[0] = abi.encode(_funded(false));
         markets[1] = abi.encode(_funded(true));
 
-        bytes4[] memory selectors = new bytes4[](4);
+        bytes4[] memory selectors = new bytes4[](5);
         selectors[0] = this.borrow.selector;
         selectors[1] = this.extend.selector;
         selectors[2] = this.repay.selector;
         selectors[3] = this.donate.selector;
+        selectors[4] = this.comparePartialRepayment.selector;
         targetSelector(FuzzSelector(address(this), selectors));
         targetContract(address(this));
     }
@@ -91,6 +97,64 @@ contract BasketCreditConversionInvariantTest is BasketConversionTestBase {
             lending.repay(tranche.loanId, packed);
         }
         delete loans[pick][rank % loans[pick].length];
+    }
+
+    function comparePartialRepayment(uint256 pick, uint256 rank, uint256 legSeed, uint256 rawAmount) external {
+        pick %= markets.length;
+        Tranche memory tranche = loans[pick][rank % loans[pick].length];
+        if (!tranche.active) return;
+        IStaticsLending.LoanView memory current = lending.loan(tranche.loanId);
+        uint256 leg = legSeed % current.assets.length;
+        uint256 principal = current.principals[leg];
+        if (principal < 2e6) return;
+        uint256 amount = bound(rawAmount, 1e6, principal / 2);
+        uint256[] memory amounts = new uint256[](current.assets.length);
+        amounts[leg] = amount;
+        bytes memory payment = LibPackedAmounts.pack(amounts);
+
+        Fixture memory f = abi.decode(markets[pick], (Fixture));
+        bytes32 expected = _measureDirect(f, tranche.loanId, current.assets[leg], amount, payment);
+        _paySelectedWithQuote(f, tranche.loanId, leg, payment);
+        assertEq(_creditAndCustody(f, tranche.loanId), expected);
+    }
+
+    function _measureDirect(Fixture memory f, uint256 loanId, address asset, uint256 amount, bytes memory payment)
+        private returns (bytes32 expected)
+    {
+        uint256 cursor = vm.snapshotState();
+        MockERC20(asset).mint(bob, amount);
+        vm.startPrank(bob);
+        IERC20(asset).approve(address(diamond), amount);
+        lending.repay(loanId, payment);
+        vm.stopPrank();
+        expected = _creditAndCustody(f, loanId);
+        assertTrue(vm.revertToState(cursor));
+    }
+
+    function _paySelectedWithQuote(Fixture memory f, uint256 loanId, uint256 leg, bytes memory payment) private {
+        BasketConversionRequest memory request = _request(f, true, false);
+        uint256[] memory limits = new uint256[](request.routes.length);
+        limits[leg] = request.limit;
+        for (uint256 i; i < limits.length; ++i) {
+            if (i == leg) continue;
+            request.routes[i] = BasketConversionRoute(new address[](0), new PoolKey[](0), new bytes[](0));
+        }
+        request.routeLimits = LibPackedAmounts.pack(limits);
+        vm.prank(alice);
+        credit.repayWithQuote(f.poolId, loanId, payment, request);
+    }
+
+    function _creditAndCustody(Fixture memory f, uint256 loanId) private view returns (bytes32 digest) {
+        IStaticsLending.LoanView memory loan = lending.loan(loanId);
+        digest = keccak256(abi.encode(loan, lending.walletCredit(f.basketId, alice), IERC20(f.token).totalSupply()));
+        IStaticsCustody custody = IStaticsCustody(address(diamond));
+        for (uint256 i; i < loan.assets.length; ++i) {
+            address asset = loan.assets[i];
+            digest = keccak256(abi.encode(
+                digest, baskets.vaultBalance(f.basketId, asset), custody.globalReservedByToken(asset),
+                IERC20(asset).balanceOf(address(diamond)), holderRewards.basketHolderRewardReserve(f.basketId, asset)
+            ));
+        }
     }
 
     function donate(uint256 amount) external {
@@ -147,6 +211,23 @@ contract BasketCreditConversionInvariantTest is BasketConversionTestBase {
         }
         assertEq(StaticsBasketToken(f.token).lockedBalanceOf(alice), locked);
         assertEq(IERC20(f.token).balanceOf(address(conversionZap)), 0);
+    }
+
+    function invariantSelectiveBooksReconcileInBothMarkets() public view {
+        address[] memory owners = new address[](1);
+        owners[0] = alice;
+        for (uint256 pick; pick < markets.length; ++pick) {
+            Fixture memory f = abi.decode(markets[pick], (Fixture));
+            uint256 count;
+            for (uint256 i; i < loans[pick].length; ++i) if (loans[pick][i].active) ++count;
+            uint256[] memory ids = new uint256[](count);
+            uint256 next;
+            for (uint256 i; i < loans[pick].length; ++i) {
+                if (!loans[pick][i].active) continue;
+                ids[next++] = loans[pick][i].loanId;
+            }
+            SelectiveCreditInvariantOracle.assertBasket(address(diamond), f.basketId, owners, ids);
+        }
     }
 
     function _funded(bool includeQuote) private returns (Fixture memory f) {

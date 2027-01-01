@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
+import {SelectiveCreditInvariantOracle} from "../helpers/SelectiveCreditInvariantOracle.sol";
+import {StaticsTestBase} from "../helpers/StaticsTestBase.sol";
 import {BasketCreditTestSupport} from "../helpers/BasketCreditTestSupport.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -104,6 +106,8 @@ contract UnifiedProtocolHandler is Test, IERC721Receiver, IERC1155Receiver {
 
     uint256 internal sharedPositionId;
     uint256[] internal activeLoanIds;
+    mapping(uint256 basketId => uint256 shares) public creditBurnedShares;
+    mapping(uint256 basketId => mapping(address asset => uint256 cost)) public creditDefaultCost;
     mapping(uint256 basketId => mapping(address asset => uint256 credit)) public priorPeriodCredit;
 
     bool public crossModuleReservationChanged;
@@ -440,12 +444,25 @@ contract UnifiedProtocolHandler is Test, IERC721Receiver, IERC1155Receiver {
         (,, bytes32 otherAccount) = _basket(current.basketId == FIRST_BASKET_ID ? 0 : 1);
         bytes32 dollarReservationsBefore = _dollarReservationsHash();
         bytes32 siblingBefore = _accountReservationsHash(otherAccount);
-        vm.warp(uint256(current.maturity) + RECOVERY_GRACE_PERIOD + 1);
+        address token = current.basketId == FIRST_BASKET_ID ? FIRST_BASKET_TOKEN : SECOND_BASKET_TOKEN;
+        uint256 supplyBefore = IERC20(token).totalSupply();
+        uint256 recoverableAt = uint256(current.maturity) + RECOVERY_GRACE_PERIOD;
+        if (block.timestamp <= recoverableAt) vm.warp(recoverableAt + 1);
         try LENDING.recover(loanId) {
+            _recordCreditRecovery(current, supplyBefore - IERC20(token).totalSupply());
             _removeLoan(index);
             _recordWalletExit(current.basketId);
         } catch {}
         _observeBasketIsolation(dollarReservationsBefore, siblingBefore, otherAccount);
+    }
+
+    function _recordCreditRecovery(IStaticsLending.LoanView memory loan, uint256 burnedShares) private {
+        creditBurnedShares[loan.basketId] += burnedShares;
+        uint256 penaltyBps = BASKETS.basket(loan.basketId).recoveryPenaltyBps;
+        for (uint256 i; i < loan.assets.length; ++i) {
+            creditDefaultCost[loan.basketId][loan.assets[i]] +=
+                SelectiveCreditInvariantOracle.recoveryCost(loan.principals[i], penaltyBps);
+        }
     }
 
     // The handler is the only eligible wallet. At a full exit all its remaining
@@ -554,13 +571,23 @@ contract UnifiedProtocolHandler is Test, IERC721Receiver, IERC1155Receiver {
     }
 
     function _accountReservationsHash(bytes32 account) private view returns (bytes32) {
+        uint256 basketId = account == FIRST_BASKET_ACCOUNT ? FIRST_BASKET_ID : SECOND_BASKET_ID;
+        bytes32 recovery = SelectiveCreditInvariantOracle.recoveryAccount(basketId);
+        bytes32 recovering = keccak256(abi.encode(
+            CUSTODY.reservedByAccount(recovery, address(WETH)),
+            CUSTODY.reservedByAccount(recovery, address(SENDER_EXTRA)),
+            CUSTODY.reservedByAccount(recovery, address(REENTRANT)),
+            CUSTODY.reservedByAccount(recovery, FIRST_BASKET_TOKEN),
+            CUSTODY.reservedByAccount(recovery, SECOND_BASKET_TOKEN)
+        ));
         return keccak256(
             abi.encode(
                 CUSTODY.reservedByAccount(account, address(WETH)),
                 CUSTODY.reservedByAccount(account, address(SENDER_EXTRA)),
                 CUSTODY.reservedByAccount(account, address(REENTRANT)),
                 CUSTODY.reservedByAccount(account, FIRST_BASKET_TOKEN),
-                CUSTODY.reservedByAccount(account, SECOND_BASKET_TOKEN)
+                CUSTODY.reservedByAccount(account, SECOND_BASKET_TOKEN),
+                recovering
             )
         );
     }
@@ -793,8 +820,8 @@ contract UnifiedProtocolInvariantTest is StdInvariant, BasketFactoryTestTools {
     }
 
     function _recoveryReservations(address asset) private view returns (uint256) {
-        return custody.reservedByAccount(LibCustody.basketRecoveryAccount(firstBasketId), asset)
-            + custody.reservedByAccount(LibCustody.basketRecoveryAccount(secondBasketId), asset);
+        return custody.reservedByAccount(SelectiveCreditInvariantOracle.recoveryAccount(firstBasketId), asset)
+            + custody.reservedByAccount(SelectiveCreditInvariantOracle.recoveryAccount(secondBasketId), asset);
     }
 
     function _holderRewardReservations(address asset) private view returns (uint256) {
@@ -833,18 +860,40 @@ contract UnifiedProtocolInvariantTest is StdInvariant, BasketFactoryTestTools {
     }
 
     function invariantWalletLocksCoverEachLiveLoan() public view {
-        uint256 firstLocked = lending.requiredCreditLock(firstBasketId, address(handler));
-        uint256 secondLocked = lending.requiredCreditLock(secondBasketId, address(handler));
-        uint256 length = handler.loanCount();
-        for (uint256 i; i < length; ++i) {
-            IStaticsLending.LoanView memory current = lending.loan(handler.loanIdAt(i));
+        uint256[] memory loanIds = new uint256[](handler.loanCount());
+        for (uint256 i; i < loanIds.length; ++i) {
+            uint256 loanId = handler.loanIdAt(i);
+            IStaticsLending.LoanView memory current = lending.loan(loanId);
             assertEq(current.borrower, address(handler));
             assertTrue(current.basketId == firstBasketId || current.basketId == secondBasketId);
+            loanIds[i] = loanId;
         }
-        assertEq(IStaticsBasketToken(firstBasketToken).lockedBalanceOf(address(handler)), firstLocked);
-        assertEq(IStaticsBasketToken(secondBasketToken).lockedBalanceOf(address(handler)), secondLocked);
-        assertGe(IERC20(firstBasketToken).balanceOf(address(handler)), firstLocked);
-        assertGe(IERC20(secondBasketToken).balanceOf(address(handler)), secondLocked);
+        address[] memory owner = new address[](1);
+        owner[0] = address(handler);
+        SelectiveCreditInvariantOracle.assertBasket(deployment.diamond, firstBasketId, owner, loanIds);
+        SelectiveCreditInvariantOracle.assertBasket(deployment.diamond, secondBasketId, owner, loanIds);
+    }
+
+    function invariantRecoveryBurnsReconcileAcrossModules() public view {
+        _assertCreditHistory(firstBasketId);
+        _assertCreditHistory(secondBasketId);
+    }
+
+    function _assertCreditHistory(uint256 basketId) private view {
+        IStaticsBasket.BasketView memory configured = baskets.basket(basketId);
+        IStaticsLending.WalletCredit memory wallet = lending.walletCredit(basketId, address(handler));
+        uint256 burned = handler.creditBurnedShares(basketId);
+        uint256 step = SelectiveCreditInvariantOracle.increment(configured.bundleAmounts);
+        uint256 expected;
+        for (uint256 i; i < configured.assets.length; ++i) {
+            uint256 cost = handler.creditDefaultCost(basketId, configured.assets[i]);
+            uint256 bundle = configured.bundleAmounts[i];
+            uint256 units = step * bundle / 1 ether;
+            assertEq(wallet.entitlement[i] + cost, burned * bundle / 1 ether);
+            uint256 lots = SelectiveCreditInvariantOracle.ceil(cost, units);
+            if (lots > expected) expected = lots;
+        }
+        assertEq(burned, expected * step);
     }
 
     function invariantRecursiveBorrowingRemainsBoundedAtNinetyFivePercent() public view {
@@ -1021,4 +1070,130 @@ contract UnifiedProtocolInvariantTest is StdInvariant, BasketFactoryTestTools {
     }
 
     receive() external payable {}
+}
+
+/// @dev Nested shares remain ordinary units in the parent reserve. Settlement
+/// in either basket must leave the other basket's debt and supply intact.
+contract NestedSelectiveCreditInvariantTest is StaticsTestBase {
+    uint256[2] private ids;
+    address[2] private shares;
+    uint256[2] private openLoans;
+    bool[2] private live;
+
+    function setUp() public override {
+        super.setUp();
+        _fundAndApprove(alice, 1_000 ether, 1_000 ether);
+        _fundAndApprove(bob, 1_000 ether, 1_000 ether);
+        IStaticsBasket.CreateBasketParams memory params = _defaultParams(0, 0);
+        params.ltvBps = 5000;
+        params.recoveryPenaltyBps = 2000;
+        (ids[0], shares[0]) = _launchNestedFixture(params);
+        _mintShares(ids[0], alice, 40 ether);
+        _mintShares(ids[0], bob, 10 ether);
+
+        params.assets[0] = shares[0];
+        params.bundleAmounts[0] = 1 ether;
+        (ids[1], shares[1]) = _launchNestedFixture(params);
+        vm.prank(alice);
+        IERC20(shares[0]).approve(address(diamond), type(uint256).max);
+        vm.prank(bob);
+        IERC20(shares[0]).approve(address(diamond), type(uint256).max);
+        _mintShares(ids[1], alice, 10 ether);
+        vm.warp(block.timestamp + 25 hours);
+
+        _draw(0, 0);
+        _draw(1, 0);
+        bytes4[] memory actions = new bytes4[](3);
+        actions[0] = this.nestedDraw.selector;
+        actions[1] = this.nestedSettle.selector;
+        actions[2] = this.nestedExit.selector;
+        targetSelector(FuzzSelector(address(this), actions));
+        targetContract(address(this));
+    }
+
+    function _launchNestedFixture(IStaticsBasket.CreateBasketParams memory params)
+        private returns (uint256 basketId, address token)
+    {
+        IStaticsBasket.PoolLaunchParams[] memory pools = new IStaticsBasket.PoolLaunchParams[](2);
+        for (uint256 i; i < 2; ++i) {
+            pools[i] = IStaticsBasket.PoolLaunchParams(3000, 10, DEFAULT_LAUNCH_SQRT_PRICE, 0, false);
+        }
+        return baskets.createBasket{value: basketAdmin.creationFee()}(
+            params, pools, new uint256[](2), block.timestamp
+        );
+    }
+
+    function _mintShares(uint256 basketId, address receiver, uint256 amount) private {
+        bytes memory maximums = LibPackedAmounts.pack(baskets.quoteMint(basketId, amount));
+        vm.prank(receiver);
+        baskets.mint(basketId, amount, receiver, maximums);
+    }
+
+    function nestedDraw(uint256 selection, uint256 leg) external {
+        _draw(selection % 2, leg % 2);
+    }
+
+    function _draw(uint256 basket, uint256 leg) private {
+        if (live[basket]) return;
+        uint256[] memory gross = new uint256[](2);
+        gross[leg] = 1 ether;
+        IStaticsLending.Draw memory draw = IStaticsLending.Draw(
+            ids[basket], false, 0, LibPackedAmounts.pack(gross), IERC20(shares[basket]).balanceOf(alice), ""
+        );
+        if (draw.maxLockedShares < 2 ether) return;
+        IStaticsLending.BorrowQuote memory quote = lending.quoteBorrow(alice, draw);
+        draw.maxReleasedBackingUsed = LibPackedAmounts.pack(quote.releasedBackingUsed);
+        vm.prank(alice);
+        (openLoans[basket],) = lending.borrow(draw, alice);
+        live[basket] = true;
+    }
+
+    function nestedSettle(uint256 selection, bool recoverLoan) external {
+        uint256 basket = selection % 2;
+        if (!live[basket]) return;
+        uint256 loanId = openLoans[basket];
+        IStaticsLending.LoanView memory selected = lending.loan(loanId);
+        bytes32 sibling = _siblingState(1 - basket);
+        if (recoverLoan) {
+            if (block.timestamp <= selected.recoverableAt) vm.warp(selected.recoverableAt + 1);
+            vm.prank(bob);
+            lending.recover(loanId);
+        } else {
+            for (uint256 i; i < selected.assets.length; ++i) {
+                if (IERC20(selected.assets[i]).balanceOf(bob) < selected.principals[i]) return;
+            }
+            bytes memory payment = LibPackedAmounts.pack(selected.principals);
+            vm.prank(bob);
+            lending.repay(loanId, payment);
+        }
+        live[basket] = false;
+        assertEq(_siblingState(1 - basket), sibling);
+    }
+
+    function nestedExit(uint256 selection) external {
+        uint256 basket = selection % 2;
+        uint256 quantity = IStaticsBasketToken(shares[basket]).spendableBalanceOf(alice);
+        if (quantity < 1e12) return;
+        bytes memory minimums = LibPackedAmounts.pack(baskets.quoteRedeem(ids[basket], quantity));
+        vm.prank(alice);
+        baskets.redeem(ids[basket], quantity, alice, minimums);
+    }
+
+    function _siblingState(uint256 basket) private view returns (bytes32) {
+        bytes32 loan = live[basket] ? keccak256(abi.encode(lending.loan(openLoans[basket]))) : bytes32(0);
+        return keccak256(abi.encode(loan, IERC20(shares[basket]).totalSupply()));
+    }
+
+    function invariantNestedCustodyPreservesBothCreditBooks() public view {
+        address[] memory owners = new address[](1);
+        owners[0] = alice;
+        for (uint256 i; i < ids.length; ++i) {
+            uint256[] memory active = new uint256[](live[i] ? 1 : 0);
+            if (live[i]) active[0] = openLoans[i];
+            SelectiveCreditInvariantOracle.assertBasket(address(diamond), ids[i], owners, active);
+        }
+        assertEq(IERC20(shares[0]).balanceOf(address(diamond)), custody.globalReservedByToken(shares[0]));
+        bytes32 parentBacking = custody.basketCustodyAccount(ids[1]);
+        assertEq(custody.reservedByAccount(parentBacking, shares[0]), baskets.vaultBalance(ids[1], shares[0]));
+    }
 }
