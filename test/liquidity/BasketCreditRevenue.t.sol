@@ -212,13 +212,41 @@ contract BasketCreditRevenueTest is StaticsTestBase {
     ) public pure {
         uint16 holderBps = uint16(bound(rawHolderBps, 0, 10_000));
         uint16 staticsBps = uint16(bound(rawStaticsBps, 0, 10_000 - holderBps));
+        uint256 nominalHolder = LibBasketCreditRevenue.nominalHolderAmount(grossFee, holderBps, staticsBps);
         (uint256 holder, uint256 staker, uint256 remainder) =
-            LibBasketCreditRevenue.split(grossFee, holderBps, staticsBps, holdersAvailable, stakersAvailable);
+            LibBasketCreditRevenue.split(grossFee, nominalHolder, staticsBps, holdersAvailable, stakersAvailable);
         uint256 whole = grossFee / 10_000;
         uint256 fraction = grossFee % 10_000;
         assertEq(holder, holdersAvailable ? whole * holderBps + fraction * holderBps / 10_000 : 0);
         assertEq(staker, stakersAvailable ? whole * staticsBps + fraction * staticsBps / 10_000 : 0);
         assertEq(holder + staker + remainder, grossFee);
+    }
+
+    function testExtensionRoundsEachRewardShareAndFallsBackPerAsset() public {
+        (uint256 basketId,) = _createDefaultBasket(0, 0);
+        _mintBorrowerShares(basketId);
+        address[] memory selected = new address[](1);
+        selected[0] = address(assetA);
+        _stake(selected);
+        vm.warp(block.timestamp + 25 hours);
+        lending.setBasketCreditFeeAllocation(3_500, 4_500);
+
+        vm.prank(alice);
+        (uint256 loanId,) = lending.borrow(basketId, 5 ether, alice);
+        (address[] memory assets, uint256[] memory fees) = lending.quoteExtension(loanId);
+        fees[0] += 3;
+        fees[1] += 7;
+        Revenue memory beforeA = _revenue(basketId, assets[0]);
+        Revenue memory beforeB = _revenue(basketId, assets[1]);
+
+        vm.prank(alice);
+        assertEq(lending.extend(loanId, LibPackedAmounts.pack(fees)), fees);
+
+        uint256 holderA = fees[0] * 35 / 100;
+        uint256 staticsA = fees[0] * 45 / 100;
+        uint256 holderB = fees[1] * 35 / 100;
+        _assertRevenue(basketId, assets[0], beforeA, holderA, staticsA, fees[0] - holderA - staticsA);
+        _assertRevenue(basketId, assets[1], beforeB, holderB, 0, fees[1] - holderB);
     }
 
     function _assertConfiguredAllocation(uint256 expectedHolderBps, uint256 expectedStaticsBps) private view {

@@ -14,6 +14,7 @@ import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 import {LibBasket} from "./LibBasket.sol";
 import {LibBasketCreditRevenue} from "./LibBasketCreditRevenue.sol";
+import {LibBasketHolderRewards} from "./LibBasketHolderRewards.sol";
 import {LibCustody} from "./LibCustody.sol";
 import {LibGovernance} from "./LibGovernance.sol";
 import {LibLending} from "./LibLending.sol";
@@ -34,7 +35,7 @@ library LibLoanOrigination {
         uint256 loanId;
         uint40 maturity;
         uint256 supplyBeforeFee;
-        bytes32 custodyAccount;
+        LibBasketHolderRewards.FeeSettlement fees;
     }
 
     function originate(OriginationRequest memory request)
@@ -53,7 +54,7 @@ library LibLoanOrigination {
         principals = quoted.principals;
 
         OriginationState memory state;
-        state.custodyAccount = LibCustody.basketAccount(request.basketId);
+        state.fees = LibBasketHolderRewards.feeSettlement(request.basketId);
         state.supplyBeforeFee = IERC20(configured.token).totalSupply();
         StaticsBasketToken token = StaticsBasketToken(configured.token);
         token.lockCredit(request.borrower, quoted.collateralShares);
@@ -123,7 +124,7 @@ library LibLoanOrigination {
             if (required > available) revert InsufficientVaultBalance(asset, required, available);
             bs.vaultBalances[request.basketId][asset] = available - required;
             LibBasketCreditRevenue.accrue(
-                state.loanId, request.basketId, asset, IStaticsLending.BasketCreditFeeKind.Origination, feeUnderlying
+                state.fees, state.loanId, asset, IStaticsLending.BasketCreditFeeKind.Origination, feeUnderlying
             );
             ls.principals[state.loanId][asset] = principal;
             ls.outstandingPrincipal[request.basketId][asset] += principal;
@@ -141,7 +142,7 @@ library LibLoanOrigination {
             uint256 principal = principals[i];
             if (principal != 0) {
                 LibCustody.pushReserved(
-                    state.custodyAccount, configured.assets[i], request.principalReceiver, principal, principal
+                    state.fees.sourceAccount, configured.assets[i], request.principalReceiver, principal, principal
                 );
             }
         }

@@ -19,6 +19,17 @@ import {LibRewardPolicy} from "./LibRewardPolicy.sol";
 library LibBasketHolderRewards {
     error BasketHolderRewardLedgerMissing(uint256 basketId);
 
+    struct FeeSettlement {
+        uint256 basketId;
+        bytes32 sourceAccount;
+        IStaticsBasketRewardLedger ledger;
+    }
+
+    function feeSettlement(uint256 basketId) internal pure returns (FeeSettlement memory settlement) {
+        settlement.basketId = basketId;
+        settlement.sourceAccount = LibCustody.basketAccount(basketId);
+    }
+
     function ledgerFor(uint256 basketId) internal view returns (IStaticsBasketRewardLedger ledger) {
         address token = LibBasket.requireBasket(basketId).token;
         ledger = IStaticsBasketToken(token).rewardLedger();
@@ -42,36 +53,39 @@ library LibBasketHolderRewards {
         return _canAllocate(ledgerFor(basketId), basketId, asset, amount);
     }
 
-    function allocatePrimaryFee(uint256 basketId, uint256 assetIndex, uint256 grossFee) internal {
+    function allocatePrimaryFee(FeeSettlement memory settlement, address asset, uint256 assetIndex, uint256 grossFee)
+        internal
+    {
         if (grossFee == 0) return;
-        address asset = LibBasket.basketStorage().baskets[basketId].assets[assetIndex];
-        bytes32 sourceAccount = LibCustody.basketAccount(basketId);
-        uint256 holderAmount =
-            LibBasketRewardTerms.eligibleFeeShare(grossFee, LibBasket.mintRedemptionStakerShareBps(basketId));
-        if (!_tryAllocatePrimaryFee(basketId, sourceAccount, asset, assetIndex, holderAmount)) holderAmount = 0;
+        uint256 holderAmount = LibBasketRewardTerms.eligibleFeeShare(
+            grossFee, LibBasket.mintRedemptionStakerShareBps(settlement.basketId)
+        );
+        if (!_tryAllocatePrimaryFee(settlement, asset, assetIndex, holderAmount)) holderAmount = 0;
 
         uint256 treasuryAmount = grossFee - holderAmount;
-        LibCustody.moveReservation(sourceAccount, LibCustody.feeAccount(), asset, treasuryAmount);
+        LibCustody.moveReservation(settlement.sourceAccount, LibCustody.feeAccount(), asset, treasuryAmount);
         LibGlobalRewards.accrueReservedTreasuryFee(asset, treasuryAmount);
     }
 
-    function _tryAllocatePrimaryFee(
-        uint256 basketId,
-        bytes32 sourceAccount,
-        address asset,
-        uint256 assetIndex,
-        uint256 amount
-    ) private returns (bool) {
+    function _tryAllocatePrimaryFee(FeeSettlement memory settlement, address asset, uint256 assetIndex, uint256 amount)
+        private
+        returns (bool)
+    {
         if (amount == 0) return false;
-        IStaticsBasketRewardLedger ledger = ledgerFor(basketId);
+        IStaticsBasketRewardLedger ledger = _settlementLedger(settlement);
         if (
             LibRewardPolicy.isRestricted(asset)
-                || (LibBasket.basketStorage().impairedAssets[basketId] & (uint256(1) << assetIndex)) != 0
+                || (LibBasket.basketStorage().impairedAssets[settlement.basketId] & (uint256(1) << assetIndex)) != 0
                 || !ledger.canAccrueReserved(asset, amount)
         ) return false;
 
-        _accrueReserved(basketId, sourceAccount, asset, amount, ledger);
+        _accrueReserved(settlement.basketId, settlement.sourceAccount, asset, amount, ledger);
         return true;
+    }
+
+    function tryAllocate(FeeSettlement memory settlement, address asset, uint256 amount) internal returns (bool) {
+        if (amount == 0) return false;
+        return _tryAllocate(_settlementLedger(settlement), settlement.basketId, settlement.sourceAccount, asset, amount);
     }
 
     function tryAllocate(uint256 basketId, bytes32 sourceAccount, address asset, uint256 amount)
@@ -79,11 +93,33 @@ library LibBasketHolderRewards {
         returns (bool)
     {
         if (amount == 0) return false;
-        IStaticsBasketRewardLedger ledger = ledgerFor(basketId);
+        return _tryAllocate(ledgerFor(basketId), basketId, sourceAccount, asset, amount);
+    }
+
+    function _tryAllocate(
+        IStaticsBasketRewardLedger ledger,
+        uint256 basketId,
+        bytes32 sourceAccount,
+        address asset,
+        uint256 amount
+    ) private returns (bool) {
         if (!_canAllocate(ledger, basketId, asset, amount)) return false;
 
         _accrueReserved(basketId, sourceAccount, asset, amount, ledger);
         return true;
+    }
+
+    /// @dev Each BasketToken binds its ledger once. Eligibility and capacity are checked per asset.
+    function _settlementLedger(FeeSettlement memory settlement)
+        private
+        view
+        returns (IStaticsBasketRewardLedger ledger)
+    {
+        ledger = settlement.ledger;
+        if (address(ledger) == address(0)) {
+            ledger = ledgerFor(settlement.basketId);
+            settlement.ledger = ledger;
+        }
     }
 
     function _canAllocate(IStaticsBasketRewardLedger ledger, uint256 basketId, address asset, uint256 amount)

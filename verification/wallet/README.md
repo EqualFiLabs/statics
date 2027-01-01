@@ -27,7 +27,8 @@ python -B verification/wallet/replay.py --verification-machine --only credit-rev
   reconciles origination, measured extension, recovery after the caller
   bounty, healthy repayment surplus and impaired writeoff. Each obligation
   requires a positive premise in both solvers.
-- Two Halmos checks execute the production `LibBasketCreditRevenue.split`.
+- Two Halmos checks execute the production `LibBasketCreditRevenue.nominalHolderAmount`
+  and `LibBasketCreditRevenue.split`.
   The configurable case covers amounts through 65,535 with every valid
   basis-point pair. The default case covers amounts through `uint64` maximum
   at 4,500/4,500. Each requires all four eligibility paths and checks the

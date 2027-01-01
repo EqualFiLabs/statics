@@ -59,8 +59,9 @@ contract CreditRevenueFV is Test {
         uint256 expectedHolder,
         uint256 expectedStaker
     ) private pure {
+        uint256 nominalHolder = LibBasketCreditRevenue.nominalHolderAmount(gross, holderBps, stakerBps);
         (uint256 holder, uint256 staker, uint256 treasury) =
-            LibBasketCreditRevenue.split(gross, holderBps, stakerBps, holdersAvailable, stakersAvailable);
+            LibBasketCreditRevenue.split(gross, nominalHolder, stakerBps, holdersAvailable, stakersAvailable);
 
         assert(holder == expectedHolder);
         assert(staker == expectedStaker);
@@ -116,7 +117,9 @@ contract CreditRevenueFV is Test {
 
     function test_FullWidthAmount() public pure {
         uint256 gross = type(uint256).max;
-        (uint256 holder, uint256 staker, uint256 treasury) = LibBasketCreditRevenue.split(gross, 3333, 6667, true, true);
+        uint256 nominalHolder = LibBasketCreditRevenue.nominalHolderAmount(gross, 3333, 6667);
+        (uint256 holder, uint256 staker, uint256 treasury) =
+            LibBasketCreditRevenue.split(gross, nominalHolder, 6667, true, true);
         assert(holder == _fullWidthReference(gross, 3333));
         assert(staker == _fullWidthReference(gross, 6667));
         assert(treasury == 1);

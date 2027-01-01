@@ -23,9 +23,8 @@ library LibBasketMint {
     error InputDebitExceedsMaximum(address asset, uint256 debit, uint256 maximum);
 
     struct MintSettlement {
-        uint256 basketId;
         address payer;
-        bytes32 custodyAccount;
+        LibBasketHolderRewards.FeeSettlement fees;
     }
 
     struct MintQuote {
@@ -82,7 +81,7 @@ library LibBasketMint {
     ) private returns (uint256[] memory amountsIn) {
         uint256 length = configured.assets.length;
         MintQuote memory quoted = quote(configured, shares, IERC20(configured.token).totalSupply(), true);
-        MintSettlement memory settlement = MintSettlement(basketId, payer, LibCustody.basketAccount(basketId));
+        MintSettlement memory settlement = MintSettlement(payer, LibBasketHolderRewards.feeSettlement(basketId));
 
         for (uint256 i; i < length; ++i) {
             _pullAsset(configured, settlement, quoted, maxAmountsIn[i], i);
@@ -104,14 +103,14 @@ library LibBasketMint {
         if (required > maximum) revert MaximumInputExceeded(asset, required, maximum);
         uint256 baseIn = quoted.backing[index];
         uint256 payerBefore = IERC20(asset).balanceOf(settlement.payer);
-        uint256 received = LibCustody.pullAndReserve(settlement.custodyAccount, asset, settlement.payer, required);
+        uint256 received = LibCustody.pullAndReserve(settlement.fees.sourceAccount, asset, settlement.payer, required);
         uint256 payerAfter = IERC20(asset).balanceOf(settlement.payer);
         uint256 debit = payerBefore > payerAfter ? payerBefore - payerAfter : 0;
         if (debit > maximum) revert InputDebitExceedsMaximum(asset, debit, maximum);
         if (received < baseIn) revert IStaticsBasketErrors.InsufficientTransferReceived(asset, baseIn, received);
         quoted.amountsIn[index] = received;
-        LibBasket.basketStorage().vaultBalances[settlement.basketId][asset] += baseIn;
-        LibBasketHolderRewards.allocatePrimaryFee(settlement.basketId, index, received - baseIn);
+        LibBasket.basketStorage().vaultBalances[settlement.fees.basketId][asset] += baseIn;
+        LibBasketHolderRewards.allocatePrimaryFee(settlement.fees, asset, index, received - baseIn);
     }
 
     function validateRetainedMint(uint256 basketId, uint256 shares, address receiver)
@@ -148,11 +147,13 @@ library LibBasketMint {
         MintQuote memory quoted
     ) internal {
         LibBasket.BasketStorage storage bs = LibBasket.basketStorage();
+        LibBasketHolderRewards.FeeSettlement memory fees = LibBasketHolderRewards.feeSettlement(basketId);
         uint256 length = configured.assets.length;
         for (uint256 i; i < length; ++i) {
+            address asset = configured.assets[i];
             uint256 baseIn = quoted.backing[i];
-            bs.vaultBalances[basketId][configured.assets[i]] += baseIn;
-            LibBasketHolderRewards.allocatePrimaryFee(basketId, i, quoted.amountsIn[i] - baseIn);
+            bs.vaultBalances[basketId][asset] += baseIn;
+            LibBasketHolderRewards.allocatePrimaryFee(fees, asset, i, quoted.amountsIn[i] - baseIn);
         }
         StaticsBasketToken(configured.token).mint(receiver, shares);
         emit IStaticsBasket.BasketMinted(basketId, payer, receiver, shares);

@@ -40,17 +40,24 @@ library LibBasketCreditRevenue {
         );
     }
 
+    function nominalHolderAmount(uint256 grossFee, uint16 basketHolderShareBps, uint16 staticsStakerShareBps)
+        internal
+        pure
+        returns (uint256)
+    {
+        _validateAllocation(basketHolderShareBps, staticsStakerShareBps);
+        return LibBasketRewardTerms.eligibleFeeShare(grossFee, basketHolderShareBps);
+    }
+
+    /// @dev The nominal amount comes from the validated allocation passed to nominalHolderAmount.
     function split(
         uint256 grossFee,
-        uint16 basketHolderShareBps,
+        uint256 nominalHolder,
         uint16 staticsStakerShareBps,
         bool basketHoldersAvailable,
         bool staticsStakersAvailable
     ) internal pure returns (uint256 basketHolderAmount, uint256 staticsStakerAmount, uint256 treasuryAmount) {
-        _validateAllocation(basketHolderShareBps, staticsStakerShareBps);
-        if (basketHoldersAvailable) {
-            basketHolderAmount = LibBasketRewardTerms.eligibleFeeShare(grossFee, basketHolderShareBps);
-        }
+        if (basketHoldersAvailable) basketHolderAmount = nominalHolder;
         if (staticsStakersAvailable) {
             staticsStakerAmount = LibBasketRewardTerms.eligibleFeeShare(grossFee, staticsStakerShareBps);
         }
@@ -59,27 +66,28 @@ library LibBasketCreditRevenue {
 
     /// @dev The caller reserves grossFee in the basket's custody account before allocation.
     function accrue(
+        LibBasketHolderRewards.FeeSettlement memory settlement,
         uint256 loanId,
-        uint256 basketId,
         address asset,
         IStaticsLending.BasketCreditFeeKind kind,
         uint256 grossFee
     ) internal {
         if (grossFee == 0) return;
         (uint16 holderBps, uint16 staticsBps) = allocation();
-        bytes32 account = LibCustody.basketAccount(basketId);
-        uint256 nominalHolderAmount = LibBasketRewardTerms.eligibleFeeShare(grossFee, holderBps);
-        bool holdersAvailable = LibBasketHolderRewards.tryAllocate(basketId, account, asset, nominalHolderAmount);
+        uint256 nominalHolder = nominalHolderAmount(grossFee, holderBps, staticsBps);
+        bool holdersAvailable = LibBasketHolderRewards.tryAllocate(settlement, asset, nominalHolder);
         bool stakersAvailable = staticsBps != 0 && !LibRewardPolicy.isRestricted(asset)
             && LibGlobalRewards.effectiveEligibleWeight(LibGlobalRewards.rewardStorage().books[asset]) != 0;
         (uint256 holderAmount, uint256 staticsAmount, uint256 treasuryAmount) =
-            split(grossFee, holderBps, staticsBps, holdersAvailable, stakersAvailable);
+            split(grossFee, nominalHolder, staticsBps, holdersAvailable, stakersAvailable);
 
-        LibCustody.moveReservation(account, LibCustody.feeAccount(), asset, staticsAmount + treasuryAmount);
+        LibCustody.moveReservation(
+            settlement.sourceAccount, LibCustody.feeAccount(), asset, staticsAmount + treasuryAmount
+        );
         LibGlobalRewards.accrueReservedSwapStakerFee(asset, staticsAmount);
         LibGlobalRewards.accrueReservedTreasuryFee(asset, treasuryAmount);
         emit IStaticsLending.BasketCreditFeeDistributed(
-            loanId, basketId, asset, kind, grossFee, holderAmount, staticsAmount, treasuryAmount
+            loanId, settlement.basketId, asset, kind, grossFee, holderAmount, staticsAmount, treasuryAmount
         );
     }
 
