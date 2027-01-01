@@ -163,7 +163,7 @@ library LibLoanSettlement {
             uint256 amount = amounts[i];
             if (amount == 0) continue;
             address asset = configured.assets[i];
-            LibBasketCreditRevenue.accrue(fees, loanId, asset, IStaticsLending.BasketCreditFeeKind.Extension, amount);
+            LibBasketCreditRevenue.accrue(fees, loanId, asset, i, IStaticsLending.BasketCreditFeeKind.Extension, amount);
             emit IStaticsLending.LoanExtensionFeePaid(loanId, payer, current.basketId, asset, amount, amount);
         }
         emit IStaticsLending.LoanExtended(loanId, payer, current.basketId, current.maturity);

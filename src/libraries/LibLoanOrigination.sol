@@ -115,7 +115,7 @@ library LibLoanOrigination {
             if (quote_.gross[i] == 0) continue;
             address asset = quote_.assets[i];
             LibBasketCreditRevenue.accrue(
-                fees, loanId, asset, IStaticsLending.BasketCreditFeeKind.Origination, quote_.fees[i]
+                fees, loanId, asset, i, IStaticsLending.BasketCreditFeeKind.Origination, quote_.fees[i]
             );
             if (receiver != address(0)) LibBasketCredit.pushExact(fees.sourceAccount, asset, receiver, quote_.net[i]);
         }

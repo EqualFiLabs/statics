@@ -153,7 +153,7 @@ library LibLoanRecovery {
             address asset = quote_.assets[i];
             if (callerAmount != 0) LibBasketCredit.pushExact(fees.sourceAccount, asset, caller, callerAmount);
             LibBasketCreditRevenue.accrue(
-                fees, loanId, asset, IStaticsLending.BasketCreditFeeKind.Recovery, protocolAmount
+                fees, loanId, asset, i, IStaticsLending.BasketCreditFeeKind.Recovery, protocolAmount
             );
             emit IStaticsLending.RecoveryPenaltyDistributed(
                 loanId, current.borrower, current.basketId, asset, callerAmount, callerAmount, protocolAmount

@@ -64,18 +64,20 @@ library LibBasketCreditRevenue {
         treasuryAmount = grossFee - basketHolderAmount - staticsStakerAmount;
     }
 
-    /// @dev The caller reserves grossFee in the basket's custody account before allocation.
+    /// @dev The caller supplies the constituent index and reserves grossFee in the basket's custody account.
     function accrue(
         LibBasketHolderRewards.FeeSettlement memory settlement,
         uint256 loanId,
         address asset,
+        uint256 assetIndex,
         IStaticsLending.BasketCreditFeeKind kind,
         uint256 grossFee
     ) internal {
         if (grossFee == 0) return;
         (uint16 holderBps, uint16 staticsBps) = allocation();
         uint256 nominalHolder = nominalHolderAmount(grossFee, holderBps, staticsBps);
-        bool holdersAvailable = LibBasketHolderRewards.tryAllocate(settlement, asset, nominalHolder);
+        bool holdersAvailable =
+            LibBasketHolderRewards.tryAllocateConstituent(settlement, asset, assetIndex, nominalHolder);
         bool stakersAvailable = staticsBps != 0 && !LibRewardPolicy.isRestricted(asset)
             && LibGlobalRewards.effectiveEligibleWeight(LibGlobalRewards.rewardStorage().books[asset]) != 0;
         (uint256 holderAmount, uint256 staticsAmount, uint256 treasuryAmount) =
