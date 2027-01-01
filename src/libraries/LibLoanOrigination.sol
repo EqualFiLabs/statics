@@ -15,6 +15,7 @@ import {LibBasketCreditQuote} from "./LibBasketCreditQuote.sol";
 import {LibBasketCreditRevenue} from "./LibBasketCreditRevenue.sol";
 import {LibBasketHolderRewards} from "./LibBasketHolderRewards.sol";
 import {LibLending} from "./LibLending.sol";
+import {LibLoanSettlement} from "./LibLoanSettlement.sol";
 
 library LibLoanOrigination {
     struct DrawRecipients {
@@ -37,9 +38,7 @@ library LibLoanOrigination {
             ? draw.loanId
             : LibLending.openLoan(draw.basketId, recipients.borrower, preview.quote.maturity);
 
-        for (uint256 i; i < preview.quote.assets.length; ++i) {
-            if (preview.quote.gross[i] != 0) _recordDraw(loanId, preview, i);
-        }
+        _recordDraw(loanId, preview);
         LibBasketCredit.applyWalletLock(
             draw.basketId,
             recipients.borrower,
@@ -56,32 +55,17 @@ library LibLoanOrigination {
         return (loanId, preview.quote.net);
     }
 
-    function _recordDraw(uint256 loanId, LibBasketCreditQuote.DrawPreview memory preview, uint256 index) private {
+    function _recordDraw(uint256 loanId, LibBasketCreditQuote.DrawPreview memory preview) private {
         LibLending.LendingStorage storage ls = LibLending.lendingStorage();
-        LibLending.Loan storage current = ls.loans[loanId];
-        address asset = preview.quote.assets[index];
-        uint256 principal = preview.quote.principals[index];
-        LibLending.WalletAsset storage wallet = ls.walletAssets[current.basketId][current.borrower][asset];
-        uint256 entitlement = wallet.entitlement;
-        LibBasketCredit.WalletCustody memory beforeBook = LibBasketCredit.walletCustody(wallet.principal, entitlement);
-        uint256 previous = LibLending.setPrincipal(loanId, asset, principal);
-        ls.feeRemainders[loanId][asset] = preview.feeRemainders[index];
-
-        LibBasketCredit.WalletCustody memory afterBook = LibBasketCredit.walletCustody(wallet.principal, entitlement);
-        LibBasketCredit.reconcileCustody(current.basketId, asset, beforeBook, afterBook, 0);
-        emit IStaticsLending.LoanPrincipalChanged(
-            loanId, current.borrower, current.basketId, asset, previous, principal
-        );
-        if (beforeBook.reserve != afterBook.reserve) {
-            emit IStaticsLending.ReleasedBackingChanged(
-                current.basketId,
-                current.borrower,
-                asset,
-                entitlement,
-                entitlement,
-                beforeBook.reserve,
-                afterBook.reserve
+        LibLending.Loan memory current = LibLending.requireLoan(loanId);
+        for (uint256 i; i < preview.quote.assets.length; ++i) {
+            if (preview.quote.gross[i] == 0) continue;
+            address asset = preview.quote.assets[i];
+            LibLending.WalletAsset storage wallet = ls.walletAssets[current.basketId][current.borrower][asset];
+            LibLoanSettlement.settlePrincipal(
+                loanId, current, wallet, asset, preview.quote.principals[i], wallet.entitlement, 0
             );
+            ls.feeRemainders[loanId][asset] = preview.feeRemainders[i];
         }
     }
 

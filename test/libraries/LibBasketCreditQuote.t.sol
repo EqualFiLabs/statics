@@ -11,6 +11,7 @@ import {LibBasketCreditQuote} from "../../src/libraries/LibBasketCreditQuote.sol
 import {LibGovernance} from "../../src/libraries/LibGovernance.sol";
 import {LibLending} from "../../src/libraries/LibLending.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
+import {BasketCreditTestSupport} from "../helpers/BasketCreditTestSupport.sol";
 
 contract LibBasketCreditQuoteTest is Test {
     address private constant ALICE = address(0xA11CE);
@@ -111,8 +112,8 @@ contract LibBasketCreditQuoteTest is Test {
     }
 
     function testSharedLockAndExactPerAssetConsent() public {
-        LibLending.setPrincipal(LibLending.openLoan(0, ALICE, 2 days), ETH, 64 ether);
-        LibLending.setPrincipal(LibLending.openLoan(0, ALICE, 2 days), USDG, 40_000e6);
+        BasketCreditTestSupport.setPrincipal(LibLending.openLoan(0, ALICE, 2 days), ETH, 64 ether);
+        BasketCreditTestSupport.setPrincipal(LibLending.openLoan(0, ALICE, 2 days), USDG, 40_000e6);
         LibLending.lendingStorage().walletAssets[0][ALICE][USDG].entitlement = 80_000e6;
         lockedBalanceOf[ALICE] = 80 ether;
 
@@ -203,7 +204,7 @@ contract LibBasketCreditQuoteTest is Test {
     function testDiffersBetweenGrossFeesAndNetOnAnIncrease() public {
         LibBasket.basketStorage().baskets[0].originationFeeBps = 1_000;
         uint256 loanId = LibLending.openLoan(0, ALICE, 2 days);
-        LibLending.setPrincipal(loanId, USDG, 1);
+        BasketCreditTestSupport.setPrincipal(loanId, USDG, 1);
         LibLending.lendingStorage().feeRemainders[loanId][USDG] = 9_000;
         IStaticsLending.Draw memory draw = _draw(true, loanId, 0, 3, 0);
         IStaticsLending.BorrowQuote memory result = this.quote(ALICE, draw);
@@ -216,7 +217,7 @@ contract LibBasketCreditQuoteTest is Test {
 
     function testQuotesOneToSixteenConstituentsWithUnrelatedLoans() public {
         for (uint256 i; i < 32; ++i) {
-            LibLending.setPrincipal(LibLending.openLoan(0, BOB, 2 days), ETH, 64 ether);
+            BasketCreditTestSupport.setPrincipal(LibLending.openLoan(0, BOB, 2 days), ETH, 64 ether);
         }
         for (uint256 count = 1; count <= LibBasket.MAX_ASSETS; ++count) {
             uint256 basketId = 1 + count;
@@ -254,7 +255,9 @@ contract LibBasketCreditQuoteTest is Test {
         result = LibBasketCreditQuote.authorizeBorrow(borrower, draw).quote;
         uint256 loanId = draw.increase ? draw.loanId : LibLending.openLoan(draw.basketId, borrower, result.maturity);
         for (uint256 i; i < result.assets.length; ++i) {
-            if (result.gross[i] != 0) LibLending.setPrincipal(loanId, result.assets[i], result.principals[i]);
+            if (result.gross[i] != 0) {
+                BasketCreditTestSupport.setPrincipal(loanId, result.assets[i], result.principals[i]);
+            }
         }
         lockedBalanceOf[borrower] = result.resultingLockedShares;
     }

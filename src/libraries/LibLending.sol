@@ -86,16 +86,20 @@ library LibLending {
         return lots * configured.creditIncrement;
     }
 
-    /// @dev Only for healthy legs. An impaired write-off must leave wallet history intact.
-    function setPrincipal(uint256 loanId, address asset, uint256 principal) internal returns (uint256 previous) {
+    /// @dev The wallet and basket must match the validated loan and healthy asset.
+    ///      An impaired write-off must leave wallet history intact.
+    function setPrincipal(
+        uint256 loanId,
+        uint256 basketId,
+        WalletAsset storage wallet,
+        address asset,
+        uint256 principal
+    ) internal returns (uint256 previous) {
         LendingStorage storage ls = lendingStorage();
-        Loan storage current = requireLoan(loanId);
         previous = ls.principals[loanId][asset];
         if (previous == principal) return previous;
 
-        uint256 basketId = current.basketId;
         LibBasket.Basket storage configured = LibBasket.basketStorage().baskets[basketId];
-        WalletAsset storage wallet = ls.walletAssets[basketId][current.borrower][asset];
         wallet.requiredBacking = LibBasketCredit.requiredBackingAfter(
             wallet.requiredBacking, previous, principal, configured.ltvBps, configured.recoveryPenaltyBps
         );
