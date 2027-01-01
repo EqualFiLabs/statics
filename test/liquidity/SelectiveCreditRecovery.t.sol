@@ -2,6 +2,10 @@
 pragma solidity 0.8.33;
 
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
+import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
+import {LibBasketCreditQuote} from "../../src/libraries/LibBasketCreditQuote.sol";
+import {LibLending} from "../../src/libraries/LibLending.sol";
+import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {LibBasket} from "../../src/libraries/LibBasket.sol";
 import {LibCustody} from "../../src/libraries/LibCustody.sol";
@@ -107,6 +111,78 @@ contract SelectiveCreditRecoveryTest is StaticsTestBase {
         assertEq(assetB.balanceOf(bob) - callerBefore, 2_000e6);
         assertEq(credit.walletCredit(basketId, alice).freeBacking[1], 0);
         assertEq(token.totalSupply(), 20 ether);
+    }
+
+    function testImpairmentFreezesCashInsteadOfTheEntireHistoricalEntitlement() public {
+        _recover(ethLoan, 80 ether);
+        _assertAfterEthRecovery();
+        MockRevertingERC20(address(assetB)).setTransfersRevert(true);
+        IStaticsBasketImpairment(address(diamond)).markBasketAssetImpaired(basketId, address(assetB));
+        uint256 supply = token.totalSupply();
+        IStaticsLending.WalletCredit memory wallet = credit.walletCredit(basketId, alice);
+        assertEq(wallet.entitlement[1], 80_000e6);
+        assertEq(wallet.frozenBacking[1], 40_000e6);
+        assertEq(wallet.freeBacking[1], 0);
+        assertEq(wallet.principals[1], 0);
+        assertEq(credit.activeOutstandingPrincipal(basketId, address(assetB)), 0);
+        assertEq(credit.selectiveLoan(usdgLoan).impairedPrincipals[1], 40_000e6);
+        vm.prank(bob);
+        credit.closeImpaired(usdgLoan);
+        assertEq(token.totalSupply(), supply);
+        assertEq(credit.walletCredit(basketId, alice).frozenBacking[1], 40_000e6);
+        assertEq(custody.reservedByAccount(LibCustody.basketRecoveryAccount(basketId), address(assetB)), 40_000e6);
+        vm.expectRevert(abi.encodeWithSelector(LibLending.LoanNotFound.selector, usdgLoan));
+        credit.closeImpaired(usdgLoan);
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(LibBasketCreditQuote.ImpairedCreditAsset.selector, address(assetB)));
+        credit.claimReleased(basketId, address(assetB), 1);
+        _claim(address(link), 800 ether);
+    }
+
+    function testHealthyRepaymentClearsMixedLoanInExitOnlyMode() public {
+        uint40 maturity = credit.selectiveLoan(usdgLoan).maturity;
+        vm.warp(maturity - 1);
+        IStaticsLending.Draw memory draw = IStaticsLending.Draw(
+            basketId, true, usdgLoan, LibPackedAmounts.pack(_amounts(4 ether, 0, 0)), 100 ether, ""
+        );
+        vm.prank(alice);
+        credit.borrowSelective(draw, alice);
+        MockRevertingERC20(address(assetB)).setTransfersRevert(true);
+        IStaticsBasketImpairment(address(diamond)).markBasketAssetImpaired(basketId, address(assetB));
+
+        vm.expectRevert(abi.encodeWithSelector(LibLoanSettlement.LoanHasHealthyPrincipal.selector, usdgLoan));
+        credit.closeImpaired(usdgLoan);
+        vm.prank(alice);
+        vm.expectPartialRevert(LibBasket.BasketNotActive.selector);
+        credit.borrowSelective(draw, alice);
+        vm.prank(alice);
+        vm.expectPartialRevert(LibBasket.BasketNotActive.selector);
+        credit.extendSelective(usdgLoan, LibPackedAmounts.zeros(3));
+        vm.prank(alice);
+        vm.expectPartialRevert(LibBasket.BasketNotActive.selector);
+        baskets.mint(basketId, 1 ether, alice, LibPackedAmounts.zeros(3));
+
+        vm.prank(alice);
+        assetA.approve(address(diamond), 4 ether);
+        vm.prank(alice);
+        credit.repaySelective(usdgLoan, LibPackedAmounts.pack(_amounts(4 ether, 0, 0)));
+        vm.expectRevert(abi.encodeWithSelector(LibLending.LoanNotFound.selector, usdgLoan));
+        credit.selectiveLoan(usdgLoan);
+        assertEq(lending.outstandingPrincipal(basketId, address(assetB)), 0);
+        assertEq(credit.selectiveLoan(ethLoan).principals[0], 64 ether);
+        assertEq(credit.selectiveLoan(ethLoan).maturity, maturity);
+        assertEq(token.lockedBalanceOf(alice), 80 ether);
+    }
+
+    function testFullyImpairedLoanMayCloseBeforeMaturityWithoutPenaltyOrBurn() public {
+        vm.warp(credit.selectiveLoan(ethLoan).maturity - 1);
+        IStaticsBasketImpairment(address(diamond)).markBasketAssetImpaired(basketId, address(assetA));
+        vm.prank(bob);
+        credit.closeImpaired(ethLoan);
+        assertEq(token.totalSupply(), 100 ether);
+        assertEq(token.lockedBalanceOf(alice), 50 ether);
+        assertEq(credit.selectiveLoan(usdgLoan).principals[1], 40_000e6);
+        assertEq(assetA.balanceOf(bob), 0);
     }
 
     function _recoverEthAndClaimFree() private {

@@ -129,9 +129,8 @@ library LibLoanRecovery {
         for (uint256 i; i < prepared.quote.assets.length; ++i) {
             address asset = prepared.quote.assets[i];
             uint256 principal = ls.principals[loanId][asset];
-            if (prepared.quote.impairmentMask & (1 << i) != 0) {
-                if (principal != 0) LibLoanSettlement.writeOffSelectivePrincipal(loanId, asset);
-            } else if (principal != 0 || prepared.released[i] != 0) {
+            if (prepared.quote.impairmentMask & (1 << i) != 0) continue;
+            if (principal != 0 || prepared.released[i] != 0) {
                 LibLoanSettlement.settlePrincipal(
                     loanId, asset, 0, prepared.resultingEntitlement[i], prepared.released[i]
                 );
