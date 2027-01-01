@@ -11,9 +11,9 @@ from execution_evidence import block, isolated, save
 from credit_evidence import (
     CUSTOM_CREDIT_FEE_SPLIT, STAKER_ELIGIBILITY_VIEW, UNAUTHORIZED_SETTER, validate_staker_baseline,
 )
-from packed_amounts import pack_amounts
+from packed_amounts import pack_amounts, unpack_amounts
 from phase_two_pin import (
-    CONVERSION_REQUEST, CONVERSION_ROUTE, CREDIT_FEE_SETTER, CREDIT_SIGNATURES, DEFAULT_CREDIT_FEE_SPLIT,
+    BORROW_SIGNATURE, CONVERSION_ROUTE, CREDIT_ARGUMENTS, CREDIT_FEE_SETTER, CREDIT_SIGNATURES, DEFAULT_CREDIT_FEE_SPLIT,
     USDG_ALLOWANCE_ERROR, conversion_route_bytes,
 )
 from phase_two_runtime import Q96, ZERO, data
@@ -57,7 +57,9 @@ def fixture_for(run, size):
         run.rpc("anvil_setBalance", [wallet, hex(100 * U)])
         market.fund_quote(run, wallet, 10_000 * QUOTE_BUNDLE)
         run.approve(market.USDG, zap, sender=wallet, amount=10_000 * QUOTE_BUNDLE)
-        shares = (32 if size == 4 and wallet == holder else 10) * U
+        # The four-asset buyer must fund the later parallel draws after redeeming and recovering twice.
+        seed_shares = (32 if wallet == holder else 11) if size == 4 else 10
+        shares = seed_shares * U
         purchase = market.zap_data(pool, shares, wallet, market.request(paths, run.deadline(), True), True)
         run.send("credit-seed-" + label, zap, purchase, sender=wallet)
     run.govern("credit-revoke-distributor", "setBasketDistributor(uint256,address,bool)", basket, zap, False)
@@ -150,18 +152,31 @@ class CreditScenarios(WalletModel):
         assert value == liquidity
 
     def credit(self, label, operation, actor, value, *, paths=None, limit=None, limits=None, preset=NULL_HASH,
-               error=None, at=None, expired=False, swaps=None):
+               error=None, swaps=None, expired=False, at=None, gross=None, loan_id=None, payments=None, caps=b"",
+               max_lock=MAX):
         buying = operation != 0
         pool = self.fixture["conversionPool"]
         routes = self.fixture["routes"] if paths is None else paths
         self.bind_pools(routes)
+        pool_arg = bytes.fromhex(pool[2:])
+        if operation == 0:
+            draw = self.draw(value, loan_id=loan_id, gross=gross, caps=caps, max_lock=max_lock)
+            prefix = (pool_arg, draw)
+            selected = unpack_amounts(draw[3], len(self.assets))
+        elif operation == 1:
+            selected = self.healthy_amounts(value) if payments is None else payments
+            prefix = (pool_arg, value, pack_amounts(selected))
+        else:
+            selected = self.healthy_amounts(value)
+            prefix = (pool_arg, value)
         limit = (MAX_QUOTE if buying else 1) if limit is None else limit
         if limits is None:
-            limits = [MAX_QUOTE if buying else 0] * len(self.assets)
+            limits = [MAX_QUOTE if buying and amount else 0 for amount in selected]
+        routes = [route if amount else ([], [], []) for route, amount in zip(routes, selected)]
         deadline = self.stamp if expired else (at or self.stamp + 1) + 3600
         request = (deadline, limit, pack_amounts(limits), preset, () if preset != NULL_HASH else conversion_route_bytes(routes))
-        args = (bytes.fromhex(pool[2:]), value, request)
-        payload = selector(CREDIT_SIGNATURES[operation]) + encode(["bytes32", "uint256", CONVERSION_REQUEST], args).hex()
+        args = (*prefix, request)
+        payload = selector(CREDIT_SIGNATURES[operation]) + encode(CREDIT_ARGUMENTS[operation], args).hex()
         before = self.state
         books = self.financial()
         open_before = {loan_id: tuple(loan) for loan_id, loan in self.loans.items()}
@@ -183,13 +198,14 @@ class CreditScenarios(WalletModel):
                           bookAfter=self.book_rows(after), financialBefore=invariant(before),
                           financialAfter=invariant(self.state))
             return None
-        return self.settlement(operation, actor, value, limit, routes, preset, before, books, after, open_before,
+        return self.settlement(operation, actor, value if operation else loan_id, selected,
+                               limit, routes, preset, before, books, after, open_before,
                                trace, actual_swaps, result)
 
-    def settlement(self, operation, actor, value, limit, routes, preset, before, books, after, open_before,
+    def settlement(self, operation, actor, value, selected, limit, routes, preset, before, books, after, open_before,
                    trace, actual_swaps, result):
         buying = operation != 0
-        if operation == 0:
+        if operation == 0 and value is None:
             (loan_id,) = self.loans.keys() - open_before.keys()
         else:
             loan_id = value
@@ -209,36 +225,39 @@ class CreditScenarios(WalletModel):
         assert int(log["topics"][1], 16) == loan_id and log["topics"][2] == self.fixture["conversionPool"]
         assert addr(log["topics"][3]) == actor and words(log["data"]) == (int(self.quote, 16), paid)
         assert words(trace["output"]) == ((paid,) if buying else (loan_id, paid))
-        assert self.state["shares",] == before["shares",] - (self.loans[loan_id][2] if not buying else 0)
+        assert self.state["shares",] == before["shares",]
         for token in self.assets:
             quote_delta = (-1 if buying else 1) * paid if token == self.quote else 0
             assert self.state["balance", actor, token] - before["balance", actor, token] == quote_delta
         uses_preset = preset != NULL_HASH
         actual_paths = self.preset_routes[buying] if uses_preset else routes
-        skipped = [asset for asset in self.assets if operation == 1
-                   and self.num(self.core, "isBasketAssetImpaired(uint256,address)", 0, asset)]
+        skipped = [asset for asset, amount in zip(self.assets, selected) if not amount]
         expected_keys = [key for asset, (_, keys, _) in zip(self.assets, actual_paths)
                          if asset not in skipped for key in reversed(keys)]
         assert actual_swaps == expected_keys, (actual_swaps, expected_keys)
         owner = self.loans[loan_id][0] if operation == 0 else open_before[loan_id][0]
-        collateral = self.loans[loan_id][1] if operation == 0 else open_before[loan_id][1]
-        assert self.state["locked", owner] - before["locked", owner] == (
-            collateral if operation == 0 else -collateral if operation == 1 else 0
-        )
+        prior = before["locked", owner]
+        final = self.state["locked", owner]
+        assert final >= prior if operation == 0 else final <= prior if operation == 1 else final == prior
         loan_before = before.get(("loan", loan_id))
         loan_after = self.state.get(("loan", loan_id))
+        if operation == 0:
+            old = loan_before[5] if loan_before else (0,) * len(self.assets)
+            assert tuple(p + d for p, d in zip(old, selected)) == loan_after[5]
+            assert loan_before is None or loan_before[3] == loan_after[3]
         if operation == 1:
-            assert loan_before and loan_after is None
+            remaining = tuple(p - d for p, d in zip(loan_before[5], selected))
+            assert (loan_after[5] if loan_after else (0,) * len(self.assets)) == remaining
         if operation == 2:
-            assert loan_before[:7] == loan_after[:7] and loan_before[8:] == loan_after[8:]
-            assert loan_after[7] > loan_before[7]
+            assert loan_before[:3] == loan_after[:3] and loan_before[4:7] == loan_after[4:7]
+            assert loan_after[3] > loan_before[3]
             assert all(before["vault", asset] == self.state["vault", asset] for asset in self.assets)
         result.update(loanId=loan_id, borrower=owner, amount=paid, quoteBefore=before["usd", actor],
-                      quoteAfter=self.state["usd", actor], collateral=collateral,
+                      quoteAfter=self.state["usd", actor], collateral=abs(final - prior),
                       allowanceBefore=books[allowance][0], allowanceAfter=after[allowance][0],
-                      lockedBefore=before["locked", owner], lockedAfter=self.state["locked", owner],
-                      maturityBefore=loan_before[7] if loan_before else None,
-                      maturityAfter=loan_after[7] if loan_after else None, preset=uses_preset, skippedAssets=skipped)
+                      lockedBefore=prior, lockedAfter=final, selected=list(selected),
+                      maturityBefore=loan_before[3] if loan_before else None,
+                      maturityAfter=loan_after[3] if loan_after else None, preset=uses_preset, skippedAssets=skipped)
         return loan_id
 
     @staticmethod
@@ -254,13 +273,14 @@ class CreditScenarios(WalletModel):
         pending = self.wallet[y][1]
         assert pending > 0 and self.wallet[y][0] == 0
         i = self.credit("quote-borrow", 0, y, 3 * U)
-        assert self.wallet[y][1] == pending - self.loans[i][2] and self.wallet[y][0] == 0
-        assert self.wallet[y][1] >= self.loans[i][1]
+        assert self.wallet[y][1] == pending and self.wallet[y][0] == 0
+        locked = self.state["locked", y]
+        assert pending >= locked > 0
         j = self.borrow(y, 2 * U)
         self.credit("quote-extend", 2, y, i, at=self.wallet[y][3])
         assert self.wallet[y][0] >= self.state["locked", y] > 0
         self.credit("third-party-repay", 1, h, j)
-        assert self.state["locked", y] == self.loans[i][1] and self.state["locked", h] == 0
+        assert self.state["locked", y] == locked and self.state["locked", h] == 0
         self.approve_assets(y, self.core)
         self.direct(y, False, 3 * U)
         if size == 4:
@@ -320,6 +340,7 @@ class CreditScenarios(WalletModel):
         grace = self.num(self.core, "recoveryGracePeriod()")
         self.recover(j, h, at=end + grace + 1)
         self.claim_staker(h, assets[0])
+        self.selective_history()
         self.restrictions()
 
     def claim_staker(self, holder, asset):
@@ -337,6 +358,69 @@ class CreditScenarios(WalletModel):
             self.call(self.core, "pendingRewards(uint256,address[])", position, assets)[2:],
         ))[0] == (0,)
 
+    def _selected_draw(self, borrower, amounts, caps=b""):
+        start = set(self.loans)
+        self.send("selective-direct-borrow", borrower, self.core,
+                  cd(BORROW_SIGNATURE, self.draw(0, gross=amounts, caps=caps), borrower))
+        (loan,) = set(self.loans) - start
+        return loan
+
+    def _claim_free(self, borrower):
+        for asset, available in zip(self.assets, self.state["walletCredit", borrower][9]):
+            if available:
+                before = self.state["balance", borrower, asset]
+                self.send("selective-claim-released", borrower, self.core,
+                          cd("claimReleased(uint256,address,uint256)", self.basket_id, asset, available))
+                assert self.state["balance", borrower, asset] - before == available
+
+    def selective_history(self):
+        """Reconcile equivalent two-ID histories under both recovery orders at one fork state."""
+        buyer, holder = self.buyer, self.holder
+        self._claim_free(buyer)
+        self._claim_free(holder)
+        bundle = self.fixture["bundleAmounts"]
+        first = [2 * bundle[0], 0, 0, 0]
+        second = [0, bundle[1], 0, 0]
+        increment = [bundle[0], 0, 0, 0]
+        left_a = self.credit("selective-borrow", 0, buyer, 0, gross=first)
+        assert self.credit("selective-increase", 0, buyer, 0, gross=increment, loan_id=left_a) == left_a
+        assert self.credit("selective-repay-partial", 1, holder, left_a, payments=increment) == left_a
+        left_b = self._selected_draw(buyer, second)
+        right_a = self._selected_draw(holder, first)
+        right_b = self._selected_draw(holder, second)
+        assert self.loans[left_a][1] == self.loans[right_a][1]
+        assert self.loans[left_b][1] == self.loans[right_b][1]
+        assert self.state["locked", buyer] == self.state["locked", holder]
+        assert self.num(self.core, "requiredCreditLock(uint256,address)", self.basket_id, buyer) == self.state["locked", buyer]
+        executable = max(loan[2] for loan in self.loans.values()) + self.num(self.core, "recoveryGracePeriod()") + 1
+
+        def burn(loan, caller, label, at=None):
+            supply = self.state["shares",]
+            self.recover(loan, caller, at=at, label=label)
+            return supply - self.state["shares",]
+
+        left_first = burn(left_a, holder, "selective-recover-a-first", executable)
+        assert 0 < left_first and self.state["locked", buyer] == 0
+        free = self.state["walletCredit", buyer][9]
+        assert free[2] > 0
+        selected = [0, 0, bundle[2] // 10, 0]
+        self.credit("selective-stale-backing-consent", 0, buyer, 0, gross=selected, max_lock=0,
+                    error="ReleasedBackingLimitExceeded(address,uint256,uint256)", swaps=[])
+        left_second = burn(left_b, holder, "selective-recover-b-second")
+        right_first = burn(right_b, buyer, "selective-recover-b-first")
+        right_second = burn(right_a, buyer, "selective-recover-a-second")
+        assert left_second == 0 and 0 < right_first < left_first and right_second > 0
+        assert left_first + left_second == right_first + right_second
+        assert self.state["walletCredit", buyer][5:] == self.state["walletCredit", holder][5:]
+
+        cap = self.state["walletCredit", buyer][9][2]
+        approved = self._selected_draw(buyer, selected, caps=pack_amounts([0, 0, cap, 0]))
+        assert self.state["locked", buyer] == 0 and self.state["walletCredit", buyer][9][2] < cap
+        self.send("selective-offset", buyer, self.core, cd("offset(uint256,bytes)", approved, pack_amounts(selected)))
+        assert approved not in self.loans and self.state["locked", buyer] == 0
+        self._claim_free(buyer)
+        self._claim_free(holder)
+
     def restrictions(self):
         y, h = self.buyer, self.holder
         assets, paths = self.assets, self.fixture["routes"]
@@ -350,17 +434,24 @@ class CreditScenarios(WalletModel):
         self.repay(i, y)
         self.configure("credit-swaps-unpause", "unpauseProtocolSwaps()")
         self.configure("credit-guardian", "setGuardian(address)", self.run.owner)
-        self.configure("credit-quarantine", "quarantineBasket(uint256)", 0)
+        self.configure("credit-quarantine", "quarantineBasket(uint256)", self.basket_id)
         self.credit("quarantined-borrow", 0, y, U, error=INACTIVE, swaps=[])
         self.credit("quarantined-extend", 2, y, j, error=INACTIVE, swaps=[])
         self.credit("quarantined-repay", 1, h, j)
-        self.configure("credit-release-quarantine", "releaseBasketQuarantine(uint256)", 0)
+        self.configure("credit-release-quarantine", "releaseBasketQuarantine(uint256)", self.basket_id)
         direct_id = self.borrow(y, U)
-        self.configure("credit-exit-only", "decommissionBasket(uint256)", 0)
+        impaired_id = self._selected_draw(y, [0, 0, 0, self.fixture["bundleAmounts"][-1]])
+        self.configure("credit-exit-only", "decommissionBasket(uint256)", self.basket_id)
         self.credit("exit-only-borrow", 0, y, U, error=INACTIVE, swaps=[])
         self.credit("exit-only-extend", 2, y, k, error=INACTIVE, swaps=[])
         self.credit("exit-only-repay", 1, h, k)
-        self.configure("credit-impair", "markBasketAssetImpaired(uint256,address)", 0, assets[-1])
+        self.configure("credit-impair", "markBasketAssetImpaired(uint256,address)", self.basket_id, assets[-1])
+        assert self.state["walletCredit", y][0] > self.state["walletCredit", y][1]
+        self.send("selective-sync-credit", h, self.core, cd("syncCreditLock(uint256,address)", self.basket_id, y))
+        assert self.state["walletCredit", y][0] == self.state["walletCredit", y][1]
+        before = self.state["shares",]
+        self.send("selective-close-impaired", h, self.core, cd("closeImpaired(uint256)", impaired_id))
+        assert impaired_id not in self.loans and self.state["shares",] == before
         self.credit("impaired-borrow", 0, y, U, error=INACTIVE, swaps=[])
         self.credit("impaired-extend", 2, y, direct_id, error=INACTIVE, swaps=[])
         self.credit("impaired-repay", 1, h, direct_id, paths=[*paths[:-1], ([], [], [])],

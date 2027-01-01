@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.33;
 
-import {IStaticsBasketErrors} from "../../src/interfaces/IStaticsBasketErrors.sol";
+import {LibLending} from "../../src/libraries/LibLending.sol";
 import {LibLoanSettlement} from "../../src/libraries/LibLoanSettlement.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {BasketRedemptionFacet} from "../../src/facets/BasketRedemptionFacet.sol";
-import {LendingFacet} from "../../src/facets/LendingFacet.sol";
+import {LibLoanRecovery} from "../../src/libraries/LibLoanRecovery.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsBasketImpairment} from "../../src/interfaces/IStaticsBasketImpairment.sol";
 import {IStaticsBasketRewardLedger} from "../../src/interfaces/IStaticsBasketRewardLedger.sol";
@@ -39,6 +39,7 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
     struct Loan {
         uint256 id;
         uint256 basket;
+        uint256 lock;
         bool live;
         IStaticsLending.LoanView opened;
     }
@@ -186,22 +187,28 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
         uint256 supply = b.token.totalSupply();
         uint256[2] memory entitlement = _earned(i);
         Cash[2] memory opening = _cashPair(b.owner);
+        uint256[] memory gross = new uint256[](2);
+        gross[0] = _backing(b, 0, quantity / 2);
+        gross[1] = _backing(b, 1, quantity / 2);
+        IStaticsLending.Draw memory draw =
+            IStaticsLending.Draw(b.id, false, 0, LibPackedAmounts.pack(gross), supply, "");
         vm.prank(b.owner);
-        (uint256 loanId, uint256[] memory received) = lending.borrow(b.id, quantity, b.owner);
+        (uint256 loanId, uint256[] memory received) = lending.borrow(draw, b.owner);
         Loan storage l = loans[index];
         l.id = loanId;
         l.basket = i;
+        l.lock = quantity;
         l.live = true;
         l.opened = lending.loan(loanId);
         assertEq(l.opened.borrower, b.owner);
         assertEq(l.opened.basketId, b.id);
-        assertEq(l.opened.collateralShares + l.opened.feeShares, quantity);
-        assertEq(b.token.totalSupply() + l.opened.feeShares, supply);
-        assertGt(l.opened.feeShares, 0);
+        assertEq(l.opened.principals, gross);
+        assertEq(b.token.totalSupply(), supply);
         for (uint256 leg; leg < 2; ++leg) {
             assertGt(l.opened.principals[leg], 0);
-            assertEq(received[leg], l.opened.principals[leg]);
-            _creditRevenue(b, leg, _backing(b, leg, supply) - _backing(b, leg, b.token.totalSupply()));
+            uint256 fee = (gross[leg] + 99) / 100;
+            assertEq(received[leg] + fee, gross[leg]);
+            _creditRevenue(b, leg, fee);
             _cashMoved(leg, b.owner, opening[leg], received[leg], true);
         }
         _assertRetainedEarned(i, entitlement);
@@ -255,7 +262,7 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
         bytes32 opening = _wholeState();
         vm.expectRevert(
             abi.encodeWithSelector(
-                IStaticsBasketErrors.InsufficientTransferReceived.selector, address(assetB), amounts[1] + 1, amounts[1]
+                LibLoanSettlement.InexactLoanPayment.selector, address(assetB), amounts[1] + 1, amounts[1]
             )
         );
         vm.prank(b.owner);
@@ -268,6 +275,7 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
         vm.prank(b.owner);
         assertEq(lending.extend(l.id, valid), amounts);
         l.opened.maturity += 2 days;
+        l.opened.recoverableAt += 2 days;
         for (uint256 leg; leg < 2; ++leg) {
             _creditRevenue(b, leg, amounts[leg]);
             _cashMoved(leg, b.owner, cash[leg], amounts[leg], false);
@@ -286,8 +294,12 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
         uint256[2] memory entitlement = _earned(l.basket);
         Cash[2] memory opening = _cashPair(keeper);
         uint256 supply = b.token.totalSupply();
+        uint256[] memory payment = new uint256[](2);
+        payment[0] = l.opened.principals[0];
+        payment[1] = b.impaired ? 0 : l.opened.principals[1];
+        bytes memory packed = LibPackedAmounts.pack(payment);
         vm.prank(keeper);
-        lending.repay(l.id);
+        lending.repay(l.id, packed);
         assertEq(b.token.totalSupply(), supply);
         for (uint256 leg; leg < 2; ++leg) {
             bool impaired = b.impaired && leg == 1;
@@ -308,7 +320,7 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
         if (block.timestamp <= boundary) {
             vm.warp(boundary);
             bytes32 beforeFailure = _wholeState();
-            vm.expectRevert(abi.encodeWithSelector(LendingFacet.LoanNotRecoverable.selector, l.id, boundary));
+            vm.expectRevert(abi.encodeWithSelector(LibLoanRecovery.LoanNotRecoverable.selector, l.id, boundary));
             vm.prank(keeper);
             lending.recover(l.id);
             assertEq(_wholeState(), beforeFailure);
@@ -318,7 +330,7 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
         uint256[2] memory entitlement = _earned(l.basket);
         Cash[2] memory opening = _cashPair(keeper);
         uint256 supply = b.token.totalSupply();
-        uint256 burned = l.opened.debtShares + l.opened.penaltyShares;
+        uint256 burned = l.lock * 3 / 5;
         vm.prank(keeper);
         lending.recover(l.id);
         assertEq(b.token.totalSupply() + burned, supply);
@@ -467,8 +479,13 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
         for (uint256 j; j < 4; ++j) {
             Loan storage l = loans[j];
             if (!l.live || l.basket != i) continue;
-            assertEq(keccak256(abi.encode(lending.loan(l.id))), keccak256(abi.encode(l.opened)));
-            locked += l.opened.collateralShares;
+            IStaticsLending.LoanView memory expected = l.opened;
+            if (b.impaired) {
+                expected.impairedPrincipals[1] = expected.principals[1];
+                expected.principals[1] = 0;
+            }
+            assertEq(keccak256(abi.encode(lending.loan(l.id))), keccak256(abi.encode(expected)));
+            locked += l.lock;
             for (uint256 leg; leg < 2; ++leg) {
                 principal[leg] += l.opened.principals[leg];
             }
@@ -483,7 +500,7 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
             address asset = address(currencies[leg]);
             uint256 vault = baskets.vaultBalance(b.id, asset);
             assertEq(custody.reservedByAccount(custody.basketCustodyAccount(b.id), asset), vault);
-            assertEq(lending.outstandingPrincipal(b.id, asset), principal[leg]);
+            assertEq(lending.outstandingPrincipal(b.id, asset), b.impaired && leg == 1 ? 0 : principal[leg]);
             assertEq(vault + principal[leg] + b.writtenOff[leg], _backing(b, leg, supply) + b.forgone[leg]);
             uint256 reserve = holderRewards.basketHolderRewardReserve(b.id, asset);
             assertEq(reserve + b.paid[leg] + b.routed[leg], b.funded[leg]);
@@ -578,9 +595,9 @@ contract ComposedCustodyFlowFV is StaticsTestBase {
     }
 
     function _assertClosed(uint256 id) private {
-        bytes memory errorData = abi.encodeWithSelector(LibLoanSettlement.LoanNotFound.selector, id);
+        bytes memory errorData = abi.encodeWithSelector(LibLending.LoanNotFound.selector, id);
         vm.expectRevert(errorData);
-        lending.repay(id);
+        lending.repay(id, hex"010100");
         vm.expectRevert(errorData);
         lending.recover(id);
     }

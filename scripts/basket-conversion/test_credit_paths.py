@@ -1,5 +1,6 @@
 """Check the exact ABI encoding used by the fork credit requests."""
 
+from collections import Counter
 import json
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -7,8 +8,9 @@ from unittest.mock import Mock, patch
 from eth_abi import decode, encode
 from eth_utils import keccak
 from wallet_cases import credit, market
+from wallet_cases.model import ZT, ceil_div, credit_requirement
 from packed_amounts import pack_amounts_hex
-from phase_two_pin import CONVERSION_REQUEST, CONVERSION_ROUTE
+from phase_two_pin import CONVERSION_ROUTE, CREDIT_ARGUMENTS
 from phase_two_runtime import ZERO, abi, command, data
 
 
@@ -29,7 +31,8 @@ class CreditPathsTest(TestCase):
         self.model.views = Mock()
         self.model.core = "0x" + "03" * 20
         self.model.pool_manager = "0x" + "04" * 20
-        self.model.fixture = dict(conversionPool=self.pool, hook="0x" + "05" * 20)
+        self.model.basket_id = 0
+        self.model.fixture = dict(conversionPool=self.pool, hook="0x" + "05" * 20, basketId=0)
         self.model.stamp = 100
         self.model.state, self.model.loans, self.model.effects, self.model.preset_routes = {}, {}, {}, {}
         self.model.last_receipt = {"transactionHash": "0x" + "06" * 32}
@@ -43,13 +46,19 @@ class CreditPathsTest(TestCase):
         window = self.model.stamp + 1 + 3600
         signature = credit.CREDIT_SIGNATURES[operation]
         encoded_paths = routes if preset == credit.NULL_HASH else []
-        expected = data(signature, self.pool, 7,
-                        (window, 123, pack_amounts_hex(limits), "0x" + preset.hex(), encoded_paths))
+        selected = tuple(100 if currencies else 0 for currencies, *_ in routes)
+        self.model.assets = tuple(currencies[-1] if currencies else self.borrower for currencies, *_ in routes)
+        self.model.healthy_amounts = Mock(return_value=selected)
+        request = (window, 123, pack_amounts_hex(limits), "0x" + preset.hex(), encoded_paths)
+        args = ((0, False, 0, pack_amounts_hex(selected), credit.MAX, "0x"),) if operation == 0 else (
+            (7, pack_amounts_hex(selected)) if operation == 1 else (7,)
+        )
+        expected = data(signature, self.pool, *args, request)
         self.model.credit("test-credit", operation, self.borrower, 7,
-                          paths=routes, limit=123, limits=limits, preset=preset)
+                          paths=routes, limit=123, limits=limits, preset=preset, gross=selected)
         actual = self.model.send.call_args.args[3]
         self.assertEqual(actual, expected)
-        return decode(["bytes32", "uint256", CONVERSION_REQUEST], bytes.fromhex(actual[10:]))[-1]
+        return decode(CREDIT_ARGUMENTS[operation], bytes.fromhex(actual[10:]))[-1]
 
     def test_four_asset_fixture_supplies_lifecycle_eligibility_and_staker_claim_position(self):
         model = self.model
@@ -74,9 +83,30 @@ class CreditPathsTest(TestCase):
         ):
             model.fixture = credit.fixture_for(run, 4)
 
+        seeds = {
+            label: decode(ZT, bytes.fromhex(calldata[10:]))[1]
+            for (label, _, calldata), _ in run.send.call_args_list
+            if label.startswith("credit-seed-")
+        }
+        bundle, = set(model.fixture["bundleAmounts"])
+        increment = credit.U // bundle
+
+        def recovery_burn(principal):
+            penalty = ceil_div(principal * 500, 10_000)
+            return (principal + penalty) * increment
+
+        buyer_after_recovery = seeds["credit-seed-buyer"] - 3 * credit.U
+        buyer_after_recovery -= recovery_burn(2 * bundle * 9_500 // 10_000)
+        buyer_after_recovery -= recovery_burn(2 * bundle)
+        ordinary_requirement = credit_requirement(bundle * 9_500 // 10_000)
+        impaired_only_requirement = credit_requirement(bundle)
+        peak_lock = max(3 * ordinary_requirement, 2 * ordinary_requirement + impaired_only_requirement) * increment
+        self.assertGreaterEqual(buyer_after_recovery, peak_lock)
+        self.assertLess(buyer_after_recovery - credit.U, peak_lock)
+
         model.assets = model.fixture["assets"]
         model.buyer, model.holder = model.fixture["buyer"], model.fixture["holder"]
-        model.wallet = {model.buyer: (0, 10 * credit.U, 0, 90_000)}
+        model.wallet = {model.buyer: (0, seeds["credit-seed-buyer"], 0, 90_000)}
         model.num = Mock(return_value=0)
         model.state = {
             ("creditPolicy",): credit.DEFAULT_CREDIT_FEE_SPLIT,
@@ -98,6 +128,47 @@ class CreditPathsTest(TestCase):
         self.assertEqual(decode(["uint256", "address[]", "address", "uint256[]"],
                                 bytes.fromhex(model.send.call_args.args[3][10:])),
                          (72, (asset,), model.holder, (7,)))
+
+    def test_tracks_lock_updates_from_diamond_and_basket_token_without_accepting_foreign_logs(self):
+        model = self.model
+        model.basket_id = 12
+        model.share = "0x" + "f0" * 20
+        model.ledger = "0x" + "f1" * 20
+        model.recorded_locks = Counter()
+        user = self.borrower
+        wallet_topic = "0x" + encode(["address"], [user]).hex()
+        topics = [credit.topic("WalletCreditLockChanged(uint256,address,uint256,uint256,uint256)"),
+                  "0x" + encode(["uint256"], [12]).hex(), wallet_topic]
+
+        def lock(emitter, previous, required):
+            return dict(address=emitter, topics=topics,
+                        data="0x" + encode(["uint256"] * 3, [previous, required, 0]).hex())
+
+        model.apply_receipt(dict(logs=[
+            dict(address=model.core, topics=[], data="0x"),
+            lock(model.core, 0, 80), lock(model.share, 80, 50), lock(model.fixture["hook"], 50, 20),
+        ]), "lock-update")
+        self.assertEqual(model.recorded_locks[user], 50)
+        with self.assertRaises(AssertionError):
+            model.apply_receipt(dict(logs=[lock(model.share, 50, 60)]), "invalid-token-increase")
+
+    def test_snapshot_reads_recorded_and_required_lock_for_fixture_basket(self):
+        model = self.model
+        model.basket_id = 12
+        model.wallets = [self.borrower]
+        model.share = "0x" + "f0" * 20
+        model.ledger = "0x" + "f1" * 20
+        model.quote = self.quote
+        model.assets, model.reward_assets = [], [model.share]
+        model.fixture.update(zap=model.core, router=model.core)
+        model.batch = Mock(side_effect=RuntimeError("requests captured"))
+        with self.assertRaisesRegex(RuntimeError, "requests captured"):
+            model.snapshot()
+        requests, = model.batch.call_args.args
+        self.assertEqual(requests["requiredLock", self.borrower],
+                         (model.core, data("requiredCreditLock(uint256,address)", 12, self.borrower)))
+        self.assertEqual(requests["walletCredit", self.borrower],
+                         (model.core, data("walletCredit(uint256,address)", 12, self.borrower)))
 
     def test_credit_inline_calldata_matches_cast_for_every_basket_size(self):
         zero = ([self.quote], [], [])

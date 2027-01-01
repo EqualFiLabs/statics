@@ -481,25 +481,29 @@ class ProductionPreflightInputTest(unittest.TestCase):
         self.addCleanup(validate.stop)
         original = json.loads((p.ROOT / "test/fixtures/immutable-hooks-phase-one.json").read_text())
         conversion = {p.selector(signature): "BasketConversionFacet" for signature in p.CONVERSION_FACET_SIGNATURES}
-        credit = {p.selector(signature): "BasketCreditConversionFacet" for signature in p.CREDIT_SIGNATURES}
-        lending = {p.selector(signature): "LendingFacet" for signature in (p.CREDIT_FEE_VIEW, p.CREDIT_FEE_SETTER)}
+        credit = {p.selector(signature): p.ROLES[role]
+                  for role, signatures in p.CREDIT_FACET_SIGNATURES.items() for signature in signatures}
+        lending = {p.selector(signature): "LendingFacet" for signature in p.LENDING_FACET_SIGNATURES}
+        borrowing = {p.selector(p.BORROW_LP_SIGNATURE): "BorrowLiquidityFacet"}
+        recovery = {p.selector(signature): "LendingRecoveryFacet" for signature in p.LENDING_RECOVERY_FACET_SIGNATURES}
+        credit_routes = conversion | credit | lending | borrowing | recovery
+        named_facets = sorted(set(credit_routes.values()))
+        other_facets = p.FACET_COUNT - len(named_facets)
         selectors = {selected: "Facet" for facet in original["facets"] for selected in facet["selectors"]
-                     if selected not in (conversion | credit | lending)}
+                     if selected not in credit_routes}
         selectors.update({p.selector(signature): "Facet" for _, signature, _ in INSTALLERS})
-        selectors.update({f"0x{index:08x}": "Facet" for index in range(353 - len(selectors))})
-        self.assertEqual(len(selectors | conversion | credit | lending), 365)
+        selectors.update({f"0x{index:08x}": "Facet" for index in range(p.SELECTOR_COUNT - len(credit_routes) - len(selectors))})
+        self.assertEqual(len(selectors | credit_routes), p.SELECTOR_COUNT)
         block, block_hash = 150_000_000, "0x" + "c" * 64
-        simulated = dict(facetCount=52, selectorCount=365, sourceCommit="candidate", forkBlock=block,
+        simulated = dict(facetCount=p.FACET_COUNT, selectorCount=p.SELECTOR_COUNT, sourceCommit="candidate", forkBlock=block,
                          forkBlockHash=block_hash, contracts={
-                             **{f"facet-{index}": {"artifact": "Facet", "selectors": []} for index in range(49)},
-                             "facet-LendingFacet": {"artifact": "LendingFacet", "selectors": list(lending)},
-                             "facet-BasketConversionFacet": {"artifact": "BasketConversionFacet", "selectors": list(conversion)},
-                             "facet-BasketCreditConversionFacet": {"artifact": "BasketCreditConversionFacet",
-                                                                    "selectors": list(credit)},
+                             **{f"facet-{index}": {"artifact": "Facet", "selectors": []} for index in range(other_facets)},
+                             **{f"facet-{name}": {"artifact": name, "selectors": [selected for selected, facet in
+                                 credit_routes.items() if facet == name]} for name in named_facets},
                              **{name: {"artifact": name} for name in p.ROLES.values()},
                          })
         for index, selected in enumerate(selectors):
-            simulated["contracts"][f"facet-{index % 49}"]["selectors"].append(selected)
+            simulated["contracts"][f"facet-{index % other_facets}"]["selectors"].append(selected)
         wallets = dict(core=original["diamond"].lower(), sha256="a" * 64,
                        postUpgradeBlock=dict(number=hex(block + 99), hash="0x" + "b" * 64),
                        cases={case: dict(receipts=count, reverted=errors)
@@ -529,7 +533,7 @@ class ProductionPreflightInputTest(unittest.TestCase):
                        contracts={name: {"artifactSha256": p.digest(artifacts[name])} if name in artifacts else {}
                                   for name in set(p.ROLES.values()) | set(artifacts)})
         release["releaseId"] = p.digest(release)
-        self.assertEqual(p.validate_release_manifest(release, simulated, coverage, witnesses, destination, outcomes=outcomes), selectors | conversion | credit | lending)
+        self.assertEqual(p.validate_release_manifest(release, simulated, coverage, witnesses, destination, outcomes=outcomes), selectors | credit_routes)
         with self.assertRaisesRegex(ValueError, "functional outcome evidence digest"):
             p.validate_release_manifest(release, simulated, coverage, witnesses, destination, outcomes={})
         revised = deepcopy(release)
@@ -543,7 +547,7 @@ class ProductionPreflightInputTest(unittest.TestCase):
                 p.validate_release_manifest(release, simulated, coverage, witnesses, destination, outcomes=outcomes)
         wrong_facet = json.loads(json.dumps(simulated))
         wrong_facet["contracts"]["facet-LendingFacet"]["artifact"] = "BasketAdminFacet"
-        with self.assertRaisesRegex(ValueError, "credit allocation routing"):
+        with self.assertRaisesRegex(ValueError, "lending selector routing"):
             p.selector_inventory(wrong_facet)
         with self.assertRaisesRegex(ValueError, "coverage digest"):
             p.validate_release_manifest(release, simulated, {}, witnesses, destination, outcomes=outcomes)

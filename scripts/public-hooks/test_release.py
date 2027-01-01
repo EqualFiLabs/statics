@@ -99,17 +99,18 @@ class PreDeploymentGateTest(unittest.TestCase):
     def test_credit_conversion_is_a_frozen_deployment_without_immutable_bindings(self):
         from phase_two_pin import MINT_REDEEM_CONVERSION_ROLES
 
-        role = "basketCreditConversionFacet"
-        self.assertEqual(r.CONVERSION_ROLES[role], "BasketCreditConversionFacet")
-        self.assertNotIn(role, MINT_REDEEM_CONVERSION_ROLES)
-        self.assertEqual(r.CANDIDATE_ROLES[role], r.CONVERSION_ROLES[role])
-        candidate = {"diamond": "0x" + "01" * 20}
-        pool = "0x" + "02" * 20
-        r.check_conversion_immutables({"immutableNames": {}}, {}, candidate, pool, role)
-        with self.assertRaisesRegex(ValueError, "immutable binding differs"):
-            r.check_conversion_immutables(
-                {"immutableNames": {"1": "manager"}}, {"1": "0x" + "02" * 32}, candidate, pool, role
-            )
+        for role, artifact in (("basketCreditConversionFacet", "BasketCreditConversionFacet"),
+                               ("basketCreditPaymentFacet", "BasketCreditPaymentFacet")):
+            self.assertEqual(r.CONVERSION_ROLES[role], artifact)
+            self.assertNotIn(role, MINT_REDEEM_CONVERSION_ROLES)
+            self.assertEqual(r.CANDIDATE_ROLES[role], r.CONVERSION_ROLES[role])
+            candidate = {"diamond": "0x" + "01" * 20}
+            pool = "0x" + "02" * 20
+            r.check_conversion_immutables({"immutableNames": {}}, {}, candidate, pool, role)
+            with self.assertRaisesRegex(ValueError, "immutable binding differs"):
+                r.check_conversion_immutables(
+                    {"immutableNames": {"1": "manager"}}, {"1": "0x" + "02" * 32}, candidate, pool, role
+                )
 
     def test_upgrade_evidence_binds_a_checksum_address_and_the_clean_retry(self):
         from copy import deepcopy
@@ -118,7 +119,7 @@ class PreDeploymentGateTest(unittest.TestCase):
         cut_selector = selector("diamondCut((address,uint8,bytes4[])[],address,bytes)")
         candidate = dict(diamond=diamond, weth=weth, generalHook="0x" + "05" * 20, generalHookV2="0x" + "06" * 20,
                          basketHook="0x" + "07" * 20, conversionFacet="0x" + "08" * 20,
-                         basketCreditConversionFacet="0x" + "09" * 20)
+                         basketCreditConversionFacet="0x" + "09" * 20, basketCreditPaymentFacet="0x" + "10" * 20)
         fixture = {"legacyPools": [{"poolId": pool}]}
         before = dict(phaseWord="0x01", safeNonce=5, conversionFacet=ZERO, poolCreationFee=10,
                       creditFacets=[ZERO] * 3,
@@ -130,7 +131,7 @@ class PreDeploymentGateTest(unittest.TestCase):
                           for role in ("generalHook", "generalHookV2", "basketHook")})
         after = dict(deepcopy(before), phaseWord="0x02", safeNonce=6, poolCreationFee=0,
                      conversionFacet=candidate["conversionFacet"],
-                     creditFacets=[candidate["basketCreditConversionFacet"]] * 3)
+                     creditFacets=[candidate["basketCreditConversionFacet"], *([candidate["basketCreditPaymentFacet"]] * 2)])
         cases = {"upgrade-cut": dict(to=diamond.lower(), selector=cut_selector, status="0x1", transactionHash="0x10"),
                  "upgrade-late-rollback": dict(status="0x0", requiredState=["upgradeHooks"], stateFile="state.json",
                                                requiredCalls=[dict(to=diamond, selector=cut_selector)])}

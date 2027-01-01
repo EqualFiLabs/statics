@@ -88,7 +88,7 @@ class Acceptance(unittest.TestCase):
             for label in options:
                 source = (replay.KIT / folder / f"{label}.spec").read_text()
                 replay.check_cvl_source(source, inventory[label])
-        self.assertEqual(sum(len(inventory[label]) for label in replay.CV), 25)
+        self.assertEqual(sum(len(inventory[label]) for label in replay.CV), 29)
         self.assertEqual(set(inventory["ledger"]), {"claimOnce", "dustSeparate", "fundingBook"})
         self.assertEqual(set(inventory["bounded"]), {"claimOnce"})
 
@@ -177,7 +177,7 @@ class Acceptance(unittest.TestCase):
 
     def test_credit_transitions_require_each_symbolic_check_and_concrete_witness(self):
         expected = replay.SYMBOLIC["CreditBackingFV"]
-        witness_suite, = replay.CREDIT_WITNESSES
+        witness_suite = ".tooling/proof/CreditBackingFV.t.sol:CreditBackingFV"
         cases = [dict(name=name, exitcode=0, num_models=0, num_bounded_loops=0, num_paths=[count, count, 0])
                  for name, count in expected.items()]
         data = dict(exitcode=0, test_results={witness_suite: cases})
@@ -216,7 +216,7 @@ class Acceptance(unittest.TestCase):
     def test_symbolic_results_require_exact_successful_paths(self):
         retained = {contract: expected for contract, expected in replay.SYMBOLIC.items()
                     if contract != "ProductionAccountingFV"}
-        self.assertEqual(sum(map(len, retained.values())), 60)
+        self.assertEqual(sum(map(len, retained.values())), 62)
         for contract, expected in retained.items():
             suite = f".tooling/proof/{contract}.t.sol:{contract}"
             cases = [dict(name=name, exitcode=0, num_models=0, num_bounded_loops=0, num_paths=[count, count, 0])
@@ -660,13 +660,13 @@ class Acceptance(unittest.TestCase):
 
     def test_required_inventories_keep_all_groups(self):
         self.assertEqual({key: len(rules) for key, rules in replay.MODEL_RULES.items()},
-                         {"history": 41, "encoding": 113, "masks": 7, "credit": 28, "accrual": 33, "claims": 14,
-                          "isolation": 30, "settlement": 26, "conversion": 30, "quote_credit": 16, "credit_revenue": 13})
+                         {"history": 41, "encoding": 113, "masks": 7, "credit": 35, "accrual": 33, "claims": 14,
+                          "isolation": 30, "settlement": 26, "conversion": 30, "quote_credit": 20, "credit_revenue": 13})
         self.assertEqual(replay.REACH_QUERY_MODELS,
-                         {"accrual", "claims", "isolation", "settlement", "conversion", "quote_credit", "credit_revenue"})
-        self.assertLessEqual({"creditBackingRepayThenRecover", "creditBackingRecoverThenRepay"},
+                         {"credit", "accrual", "claims", "isolation", "settlement", "conversion", "quote_credit", "credit_revenue"})
+        self.assertLessEqual({"creditRecoveryOrder", "creditRepayRecoveryOrder"},
                              replay.MODEL_RULES["credit"])
-        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 63)
+        self.assertEqual(sum(map(len, replay.SYMBOLIC.values())), 65)
         self.assertEqual(sum(map(len, replay.REWARD_FLOWS.values())), 8)
         self.assertEqual(sum(map(len, replay.REWARD_WITNESSES.values())), 14)
         self.assertEqual(sum(map(len, replay.SETTLEMENT_FLOWS.values())), 8)
@@ -676,9 +676,9 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(sum(map(len, replay.WALLET_FLOWS.values())), 20)
         self.assertEqual(sum(map(len, replay.WALLET_WITNESSES.values())), 45)
         self.assertEqual(sum(map(len, replay.CUSTODY_MATRIX.values())), 64)
-        self.assertEqual(sum(map(len, replay.CREDIT_FLOWS.values())), 2)
-        self.assertEqual(sum(map(len, replay.CREDIT_WITNESSES.values())), 5)
-        self.assertEqual(sum(map(len, replay.COMPACT_REGRESSIONS.values())), 46)
+        self.assertEqual(sum(map(len, replay.CREDIT_FLOWS.values())), 6)
+        self.assertEqual(sum(map(len, replay.CREDIT_WITNESSES.values())), 10)
+        self.assertEqual(sum(map(len, replay.COMPACT_REGRESSIONS.values())), 47)
         self.assertEqual(sum(map(len, replay.COMPACT_FLOWS.values())), 6)
         self.assertEqual(sum(map(len, replay.COMPACT_WITNESSES.values())), 16)
 
@@ -734,6 +734,8 @@ class Acceptance(unittest.TestCase):
         result = self.diagnostic_results()
         for group, inventory in (("productionFlows", replay.PRODUCTION_FLOWS),
                                  ("productionWitnesses", replay.PRODUCTION_WITNESSES),
+                                 ("creditFlows", replay.CREDIT_FLOWS),
+                                 ("creditWitnesses", replay.CREDIT_WITNESSES),
                                  ("capacityMatrix", replay.CAPACITY_MATRIX),
                                  ("fundingArithmeticMatrix", replay.FUNDING_ARITHMETIC_MATRIX),
                                  ("fundingArithmeticWitnesses", replay.FUNDING_ARITHMETIC_WITNESSES),
@@ -1128,12 +1130,9 @@ class Acceptance(unittest.TestCase):
         proof_artifacts = {f"{name}.{kind}": "ab" * 32
                            for name in ("QuoteCreditFV", "QuoteCreditHostFV")
                            for kind in ("bytecode", "deployedBytecode")}
-        flow_artifacts = {f"{name}.{kind}": "cd" * 32
-                          for name in ("QuoteCreditFlowFV", "LendingFacet", "BasketCreditConversionFacet",
-                                       "StaticsBasketConversionZap", "PoolManager")
+        flow_artifacts = {f"{name}.{kind}": "cd" * 32 for name in replay.QUOTE_CREDIT_ARTIFACTS
                           for kind in ("bytecode", "deployedBytecode")}
-        flow_artifacts.update({"BasketCreditConversionFacet.abi": "ef" * 32, "LendingFacet.abi": "ef" * 32,
-                               "StaticsBasketConversionZap.abi": "ef" * 32})
+        flow_artifacts.update({f"{name}.abi": "ef" * 32 for name in replay.QUOTE_CREDIT_ABI})
         result = {
             "model": {"quote_credit": model_rules},
             "evm": {
@@ -1144,7 +1143,7 @@ class Acceptance(unittest.TestCase):
             },
         }
         accepted = replay.check_quote_credit_refinement(result)
-        self.assertEqual(len(accepted["evidence"]), 30)
+        self.assertEqual(len(accepted["evidence"]), 35)
         for values, index, forged in (
             (model_rules, 0, dict(rule="unrelatedRule", reach="sat", negated="unsat")),
             (model_rules, 1, dict(model_rules[1], reach="unknown")),
@@ -1152,6 +1151,8 @@ class Acceptance(unittest.TestCase):
             (next(iter(result["evm"]["foundryInventories"]["quoteCreditFlows"].values())), 0, "test_Unrelated()"),
             (next(iter(result["evm"]["foundryInventories"]["quoteCreditWitnesses"].values())), 0, "test_Unrelated()"),
             (flow_artifacts, "BasketCreditConversionFacet.abi", "unverified"),
+            (flow_artifacts, "BasketCreditPaymentFacet.abi", "unverified"),
+            (flow_artifacts, "LendingRecoveryFacet.deployedBytecode", None),
             (proof_artifacts, "QuoteCreditHostFV.deployedBytecode", None),
         ):
             original = values[index]
@@ -1188,8 +1189,9 @@ class Acceptance(unittest.TestCase):
         ):
             inventory[group] = {suite: sorted(names) for suite, names in suites.items()}
         bounded = {f"CreditRevenueFV.{kind}": "ab" * 32 for kind in ("bytecode", "deployedBytecode")}
-        artifacts = {name: "cd" * 32 for name in ("LendingFacet.abi", "LendingFacet.deployedBytecode",
-                                                    "BasketCreditConversionFacet.deployedBytecode")}
+        artifacts = {f"{name}.{kind}": "cd" * 32
+                     for name in ("LendingFacet", "LendingRecoveryFacet", "BasketCreditConversionFacet",
+                                  "BasketCreditPaymentFacet") for kind in ("abi", "deployedBytecode")}
         result = {"model": {"credit_revenue": model_rules}, "evm": {
             "halmos": {"CreditRevenueFV": symbolic},
             "foundryInventories": inventory,

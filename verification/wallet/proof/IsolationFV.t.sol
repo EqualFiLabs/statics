@@ -68,6 +68,7 @@ contract IsolationFVHost is PackedSettlementHost, BasketHolderRewardsFacet {
         second.assets = constituents;
         second.bundleAmounts.push(3 ether);
         second.bundleAmounts.push(7 ether);
+        second.creditIncrement = 1;
         second.ltvBps = 5000;
         second.recoveryPenaltyBps = 2000;
         second.loanDuration = 1 hours;
@@ -257,7 +258,7 @@ contract IsolationFV is Test {
         uint256 pending = _pending(id);
         if (id == REPAY_BASKET) {
             vm.prank(KEEPER);
-            credit.repay(id);
+            credit.repay(id, _debtAmounts(id));
         } else {
             vm.prank(KEEPER);
             credit.recover(id);
@@ -373,8 +374,9 @@ contract IsolationFV is Test {
     function _borrow(uint256 id) private {
         address owner = _owner(id);
         uint256[2] memory before = _balances(id, owner);
+        IStaticsLending.Draw memory draw = IStaticsLending.Draw(id, false, 0, _debtAmounts(id), _collateral(id), "");
         vm.prank(owner);
-        (uint256 loanId, uint256[] memory received) = credit.borrow(id, _collateral(id), owner);
+        (uint256 loanId, uint256[] memory received) = credit.borrow(draw, owner);
         assert(loanId == id && received.length == 2);
         for (uint256 leg; leg < 2; ++leg) {
             assert(received[leg] == _multiple(id, leg) * _debt(id));
@@ -382,16 +384,13 @@ contract IsolationFV is Test {
         }
     }
 
+    function _debtAmounts(uint256 id) private pure returns (bytes memory) {
+        return _packed(_multiple(id, 0) * _debt(id), _multiple(id, 1) * _debt(id));
+    }
+
     function _assertOpening(uint256 id) private view {
-        LibLending.Loan memory opened = LibLending.Loan({
-            borrower: _owner(id),
-            basketId: id,
-            collateralShares: _collateral(id),
-            feeShares: 0,
-            debtShares: _debt(id),
-            penaltyShares: _penalty(id),
-            maturity: uint40(MATURE + 1 hours)
-        });
+        LibLending.Loan memory opened =
+            LibLending.Loan({borrower: _owner(id), basketId: id, maturity: uint40(MATURE + 1 hours)});
         assert(
             host.loanDigest(id)
                 == keccak256(abi.encode(opened, _multiple(id, 0) * _debt(id), _multiple(id, 1) * _debt(id)))

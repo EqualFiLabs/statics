@@ -21,7 +21,10 @@ import lifecycle_outcomes
 import native_lifecycle
 import permissioned_lifecycle
 import position_lifecycle
-from phase_two_pin import CONVERSION_ZAP_ARGS, CREDIT_SIGNATURES, FACET_COUNT, SELECTOR_COUNT
+from phase_two_pin import (
+    BORROW_SIGNATURE, CONVERSION_ZAP_ARGS, CREDIT_FACET_SIGNATURES, CREDIT_SIGNATURES, DRAW_EVENT,
+    FACET_COUNT, REPAY_SIGNATURE, SELECTOR_COUNT,
+)
 
 PREPARE = "prepareBasketToken(" + BASKET + "," + LAUNCH + ",uint256[],uint256,uint256)"
 STAGED = "createBasketStaged(" + BASKET + "," + LAUNCH + ",uint256[],uint256,bytes32,uint256)"
@@ -338,10 +341,10 @@ class PhaseTwo(Rehearsal):
                 "combined cut conversion configuration drift")
         require(self.scalar(self.diamond, "facetAddress(bytes4)(address)", selector("basketConversionConfiguration()")).lower()
                 == self.candidate["conversionFacet"].lower(), "conversion selector routed to another deployment")
-        for signature in CREDIT_SIGNATURES:
-            require(self.scalar(self.diamond, "facetAddress(bytes4)(address)", selector(signature)).lower()
-                    == self.candidate["basketCreditConversionFacet"].lower(),
-                    "credit conversion selector routed to another deployment")
+        for role, signatures in CREDIT_FACET_SIGNATURES.items():
+            for signature in signatures:
+                require(self.scalar(self.diamond, "facetAddress(bytes4)(address)", selector(signature)).lower()
+                        == self.candidate[role].lower(), "credit conversion selector routed to another deployment")
         for role in roles:
             adapter = self.candidate[role]
             require(self.scalar(adapter, "poolManager()(address)").lower() == self.pool_manager.lower()
@@ -1014,9 +1017,10 @@ class PhaseTwo(Rehearsal):
         self.safe(None, assets, approvals)
         mint = data(MINT, basket, 10**18, self.alice, pack_amounts_hex([10**16, 10**18]))
         self.safe("impaired-mint", [self.diamond], [mint], case_target=self.diamond, case_data=mint)
-        receipt = self.send("impaired-borrow", self.diamond,
-                  data("borrow(uint256,uint256,address)", basket, 2*10**17, self.alice))
-        topic = "0x" + keccak(b"LoanOriginated(uint256,address,uint256,address,uint256,uint256,uint256,uint256,uint256,uint40)").hex()
+        gross = [1_900 * 10**12, 19 * 10**16]
+        draw = (basket, False, 0, pack_amounts_hex(gross), 2 * 10**17, "0x")
+        receipt = self.send("impaired-borrow", self.diamond, data(BORROW_SIGNATURE, draw, self.alice))
+        topic = "0x" + keccak(DRAW_EVENT.encode()).hex()
         event = next(log for log in receipt["logs"] if log["address"].lower() == self.diamond.lower()
                      and log["topics"][0] == topic)
         loan = int(event["topics"][1], 16)
@@ -1077,7 +1081,7 @@ class PhaseTwo(Rehearsal):
                   data(REDEEM_IMPAIRED, basket, spendable + 1, self.alice, pack_amounts_hex([0, 0])),
                   error=data("InsufficientSpendableBalance(address,uint256,uint256)", self.alice, spendable + 1, spendable))
         self.approve(self.weth, self.diamond)
-        self.send("impaired-repay", self.diamond, data("repay(uint256)", loan))
+        self.send("impaired-repay", self.diamond, data(REPAY_SIGNATURE, loan, pack_amounts_hex([gross[0], 0])))
         require(int(self.scalar(self.diamond, "outstandingPrincipal(uint256,address)(uint256)", basket, bad)) == 0,
                 "impaired loan principal not written off")
         require(int(self.scalar(token, "lockedBalanceOf(address)(uint256)", self.alice)) == 0,

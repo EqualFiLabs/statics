@@ -4,8 +4,10 @@ pragma solidity 0.8.33;
 import {Test} from "forge-std/Test.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {BasketCreditPaymentFacet} from "../../src/facets/BasketCreditPaymentFacet.sol";
 import {BasketCreditConversionFacet} from "../../src/facets/BasketCreditConversionFacet.sol";
 import {LendingFacet} from "../../src/facets/LendingFacet.sol";
+import {LendingRecoveryFacet} from "../../src/facets/LendingRecoveryFacet.sol";
 import {IStaticsBasket} from "../../src/interfaces/IStaticsBasket.sol";
 import {IStaticsLending} from "../../src/interfaces/IStaticsLending.sol";
 import {BasketConversionRequest, BasketConversionRoute} from "../../src/interfaces/IStaticsBasketConversionRoutes.sol";
@@ -19,10 +21,17 @@ import {QuoteManagerFV, ZapHostFV} from "./ZapFV.t.sol";
 // Installs one exact-transfer quote constituent. The facet and zap entry
 // points and their shared loan and custody libraries are production code.
 // Governance and basket-market installation are fixture configuration.
-contract QuoteCreditHostFV is ZapHostFV, LendingFacet, BasketCreditConversionFacet {
+contract QuoteCreditHostFV is
+    ZapHostFV,
+    LendingFacet,
+    LendingRecoveryFacet,
+    BasketCreditConversionFacet,
+    BasketCreditPaymentFacet
+{
     function setTerms(bool chargesExtension) external {
         LibBasket.Basket storage b = LibBasket.basketStorage().baskets[0];
         b.ltvBps = 5000;
+        b.creditIncrement = 1;
         b.originationFeeBps = 100;
         b.extensionFeeBps = chargesExtension ? 1000 : 0;
         b.loanDuration = 1 hours;
@@ -90,24 +99,24 @@ contract QuoteCreditFV is Test {
         uint256 shares = large ? 62 : 24;
         uint256 principal = large ? 31 : 12;
         uint256 feeBook = host.feeBook(address(quote));
-        uint256 loanId = _borrow(shares, principal);
+        uint256 loanId = _borrow(principal, shares);
         vm.prank(PAYER);
         quote.approve(address(zap), principal);
         vm.prank(PAYER);
-        assert(host.repayWithQuote(id, loanId, _request(principal)) == principal);
+        assert(host.repayWithQuote(id, loanId, _pack(principal), _request(principal)) == principal);
         assert(quote.balanceOf(PAYER) == PAYER_OPENING - principal);
-        assert(quote.balanceOf(BORROWER) == principal && token.lockedBalanceOf(BORROWER) == 0);
+        assert(quote.balanceOf(BORROWER) == principal - 1 && token.lockedBalanceOf(BORROWER) == 0);
         assert(quote.allowance(PAYER, address(zap)) == 0);
         assert(host.outstandingPrincipal(0, address(quote)) == 0);
-        host.assertBacking(address(quote), BASE - 1);
+        host.assertBacking(address(quote), BASE);
         assert(host.feeBook(address(quote)) == feeBook + 1);
         _assertInventory();
     }
 
     function pathExtension(bool chargesFee) external {
         host.setTerms(chargesFee);
-        uint256 loanId = _borrow(24, 12);
-        uint256 collateral = 23;
+        uint256 loanId = _borrow(12, 48);
+        uint256 collateral = 24;
         uint256 maturity = host.loan(loanId).maturity;
         uint256 fee = chargesFee ? 2 : 0;
         uint256 openingFeeBook = host.feeBook(address(quote));
@@ -120,25 +129,36 @@ contract QuoteCreditFV is Test {
         assert(current.borrower == BORROWER && current.maturity == maturity + 1 hours);
         assert(current.principals[0] == 12 && token.lockedBalanceOf(BORROWER) == collateral);
         assert(host.outstandingPrincipal(0, address(quote)) == 12);
-        assert(quote.balanceOf(BORROWER) == 12 - fee && quote.allowance(BORROWER, address(zap)) == 0);
+        assert(quote.balanceOf(BORROWER) == 11 - fee && quote.allowance(BORROWER, address(zap)) == 0);
         assert(host.feeBook(address(quote)) == openingFeeBook + fee);
-        host.assertBacking(address(quote), BASE - 1 - 12);
+        host.assertBacking(address(quote), BASE - 12);
         _assertInventory();
     }
 
     function pathRepayment(bool impaired) external {
-        uint256 loanId = _borrow(24, 12);
-        uint256 sibling = _borrow(24, 12);
-        if (impaired) host.impairQuote();
-        uint256 cost = impaired ? 0 : 12;
-        vm.prank(PAYER);
-        quote.approve(address(zap), cost);
-        vm.prank(PAYER);
-        assert(host.repayWithQuote(id, loanId, _request(cost)) == cost);
-        assert(host.outstandingPrincipal(0, address(quote)) == 12 && host.loan(sibling).principals[0] == 12);
-        assert(token.lockedBalanceOf(BORROWER) == 23 && token.lockedBalanceOf(PAYER) == 0);
-        assert(quote.balanceOf(PAYER) == PAYER_OPENING - cost);
-        host.assertBacking(address(quote), BASE - 2 - 24 + cost);
+        uint256 loanId = _borrow(12, 48);
+        uint256 sibling = _borrow(12, 48);
+        if (impaired) {
+            host.impairQuote();
+            assert(host.outstandingPrincipal(0, address(quote)) == 0);
+            assert(host.loan(sibling).impairedPrincipals[0] == 12);
+            vm.prank(PAYER);
+            host.closeImpaired(loanId);
+            assert(host.loan(sibling).impairedPrincipals[0] == 12);
+            assert(token.lockedBalanceOf(BORROWER) == 0);
+            assert(quote.balanceOf(PAYER) == PAYER_OPENING);
+            host.assertBacking(address(quote), BASE - 24);
+        } else {
+            vm.prank(PAYER);
+            quote.approve(address(zap), 12);
+            vm.prank(PAYER);
+            assert(host.repayWithQuote(id, loanId, _pack(12), _request(12)) == 12);
+            assert(host.outstandingPrincipal(0, address(quote)) == 12 && host.loan(sibling).principals[0] == 12);
+            assert(token.lockedBalanceOf(BORROWER) == 24);
+            assert(quote.balanceOf(PAYER) == PAYER_OPENING - 12);
+            host.assertBacking(address(quote), BASE - 12);
+        }
+        assert(token.lockedBalanceOf(PAYER) == 0);
         _assertInventory();
     }
 
@@ -166,11 +186,12 @@ contract QuoteCreditFV is Test {
         check_QuoteCreditRepayment(true);
     }
 
-    function _borrow(uint256 shares, uint256 principal) private returns (uint256 loanId) {
+    function _borrow(uint256 principal, uint256 maxLock) private returns (uint256 loanId) {
         uint256 quoteBefore = quote.balanceOf(BORROWER);
+        IStaticsLending.Draw memory draw = IStaticsLending.Draw(0, false, 0, _pack(principal), maxLock, "");
         vm.prank(BORROWER);
-        (uint256 opened, uint256 received) = host.borrowToQuote(id, shares, _request(principal));
-        assert(received == principal && quote.balanceOf(BORROWER) == quoteBefore + principal);
+        (uint256 opened, uint256 received) = host.borrowToQuote(id, draw, _request(principal - 1));
+        assert(received == principal - 1 && quote.balanceOf(BORROWER) == quoteBefore + received);
         assert(host.loan(opened).principals[0] == principal);
         _assertInventory();
         return opened;
@@ -183,13 +204,20 @@ contract QuoteCreditFV is Test {
         assert(inbound == 0 && outbound == 0);
     }
 
+    function _pack(uint256 amount) private pure returns (bytes memory) {
+        assert(amount <= type(uint8).max);
+        return abi.encodePacked(bytes1(0x01), uint8(amount));
+    }
+
     function _request(uint256 limit) private view returns (BasketConversionRequest memory request) {
         assert(limit <= type(uint8).max);
         request.limit = limit;
         request.deadline = 1000 hours;
         request.routeLimits = abi.encodePacked(bytes1(0x01), uint8(limit));
         request.routes = new BasketConversionRoute[](1);
-        request.routes[0].currencies = new address[](1);
-        request.routes[0].currencies[0] = address(quote);
+        if (limit != 0) {
+            request.routes[0].currencies = new address[](1);
+            request.routes[0].currencies[0] = address(quote);
+        }
     }
 }

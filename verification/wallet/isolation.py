@@ -3,7 +3,9 @@
 The projection has one included, independently owned wallet and at most one
 live loan per basket, a third-party payer/keeper, and the treasury. Each
 healthy constituent uses its own constant bundle amount. Share quantities
-are multiplied by that amount for the backing calculation, as in credit.py.
+are multiplied by that amount for the backing calculation. Principal and
+penalties are raw constituent units. The projection starts from zero released
+backing in the tracked leg and considers an exact integral recovery burn.
 Index growth is projected to funded scaled entitlement, using accrual.py's
 conservation relation. The residue bound uses bundle-scaled share units and
 overapproximates the raw-share bound when the integer bundle amount exceeds
@@ -158,14 +160,14 @@ def basket_valid(basket, now):
     loan, reward = basket.loan, basket.reward
     return z.And(
         nonnegative(*basket[:-2], *loan, *reward), basket.rolled_at <= now,
-        z.If(live(basket), z.And(loan.debt >= SCALE, loan.maturity <= MAX_TIME), equals(loan, NO_LOAN)),
-        loan.debt + loan.penalty <= loan.lock, basket.locked == loan.lock, basket.locked <= basket.balance,
+        z.If(live(basket), z.And(loan.debt > 0, loan.maturity <= MAX_TIME), equals(loan, NO_LOAN)),
+        recovery_burn(loan) <= loan.lock, basket.locked == loan.lock, basket.locked <= basket.balance,
         basket.balance == basket.mature + basket.pending, (basket.pending == 0) == (basket.eligible_at == 0),
         basket.booked == basket.mature + z.If(cached(basket), basket.pending, 0),
         z.Implies(z.Not(cached(basket)), reward.pending_scaled == 0),
         z.Implies(basket.mature == 0, reward.mature_scaled < RAY),
         z.If(basket.booked == 0, z.And(reward.residue == 0, reward.indexed == 0), reward.residue < basket.booked),
-        basket.outstanding == floor(loan.debt, SCALE),
+        basket.outstanding == loan.debt,
         basket.vault == basket.backing_reserve, basket.vault + basket.outstanding == backing(basket.balance),
         reward.funded == reward.paid + reward.routed + reward.reserve,
         reward.reserve == reward.unpaid + reward.dust + reward.indexed,
@@ -295,29 +297,32 @@ def redeem(state, target, shares):
     return guard, reserve_step(state, target, after, 0, payout, 0, 0), payout
 
 
-def borrow(state, target, loan, fee_shares, stakers):
+def recovery_burn(loan):
+    return (loan.debt + loan.penalty) * SCALE
+
+
+def borrow(state, target, loan, origin_fee, stakers):
     basket = getattr(state, target)
-    principal = floor(loan.debt, SCALE)
-    origin_fee = backing(basket.balance) - backing(basket.balance - fee_shares)
+    principal = loan.debt
+    net = principal - origin_fee
     guard = z.And(
-        z.Not(live(basket)), loan.maturity > state.now, loan.maturity <= MAX_TIME, loan.debt >= SCALE,
-        loan.penalty >= 0, loan.debt + loan.penalty <= loan.lock, fee_shares >= 0,
-        fee_shares + loan.lock <= spendable(basket), stakers >= 0, stakers <= origin_fee,
-        principal + origin_fee <= basket.vault, debit_allowed(basket.backing_reserve, origin_fee + principal),
+        z.Not(live(basket)), loan.maturity > state.now, loan.maturity <= MAX_TIME, principal > 0,
+        loan.penalty >= 0, recovery_burn(loan) <= loan.lock, origin_fee >= 0, origin_fee < principal,
+        loan.lock <= spendable(basket), stakers >= 0, stakers <= origin_fee,
+        principal <= basket.vault, debit_allowed(basket.backing_reserve, principal),
     )
-    debited = choose(fee_shares > 0, burn(basket, state.now, fee_shares), basket)
-    after = debited._replace(
+    after = basket._replace(
         loan=loan, locked=basket.locked + loan.lock, outstanding=basket.outstanding + principal,
-        vault=basket.vault - origin_fee - principal, cash=basket.cash + principal,
+        vault=basket.vault - principal, cash=basket.cash + net,
     )
-    return guard, reserve_step(state, target, after, 0, principal, origin_fee, stakers), principal
+    return guard, reserve_step(state, target, after, 0, net, origin_fee, stakers), net
 
 
 def extend(state, target, duration, fee, minimum, stakers):
     basket = getattr(state, target)
     guard = z.And(
         live(basket), state.now <= basket.loan.maturity, duration > 0, basket.loan.maturity + duration <= MAX_TIME,
-        minimum >= 0, minimum <= basket.outstanding, fee >= minimum, fee <= basket.cash, stakers >= 0, stakers <= fee,
+        minimum >= 0, minimum <= basket.outstanding, fee == minimum, fee <= basket.cash, stakers >= 0, stakers <= fee,
     )
     after = basket._replace(loan=basket.loan._replace(maturity=basket.loan.maturity + duration), cash=basket.cash - fee)
     return guard, reserve_step(state, target, after, fee, 0, fee, stakers), fee
@@ -325,7 +330,7 @@ def extend(state, target, duration, fee, minimum, stakers):
 
 def repay(state, target):
     basket = getattr(state, target)
-    principal = floor(basket.loan.debt, SCALE)
+    principal = basket.loan.debt
     guard = z.And(live(basket), principal <= state.custody.payer_cash)
     after = basket._replace(
         locked=basket.locked - basket.loan.lock, loan=NO_LOAN, outstanding=basket.outstanding - principal,
@@ -339,9 +344,9 @@ def repay(state, target):
 def recover(state, target, stakers):
     basket = getattr(state, target)
     loan = basket.loan
-    principal = floor(loan.debt, SCALE)
-    burned = loan.debt + loan.penalty
-    reclassified = backing(basket.balance) - backing(basket.balance - burned) - principal
+    principal = loan.debt
+    burned = recovery_burn(loan)
+    reclassified = loan.penalty
     payout = reclassified / 5
     protocol = reclassified - payout
     guard = z.And(
@@ -437,14 +442,14 @@ def close_orders(state, base, both_live, stakers):
                 repaid_after.vault == repaid.vault + principal, repaid_after.balance == repaid.balance,
                 repaid_after.booked == repaid.booked, repaid_after.pending == repaid.pending,
                 equals(repaid_after.reward, repaid.reward), earned(recovered_after) == earned(recovered),
-                recovered_after.balance == recovered.balance - recovered.loan.debt - recovered.loan.penalty,
+                recovered_after.balance == recovered.balance - recovery_burn(recovered.loan),
                 surplus(after) == surplus(state), after.custody.other == state.custody.other,
                 after.custody.physical == state.custody.physical + principal - bounty,
                 after.custody.payer_cash == state.custody.payer_cash - principal + bounty,
             ), z.And(
                 both_live, principal > 0, bounty > 0, stakers > 0,
                 due(repaid, state.now), z.Not(cached(repaid)),
-                z.Not(due(recovered, state.now)), recovered.loan.debt + recovered.loan.penalty > recovered.pending,
+                z.Not(due(recovered, state.now)), recovery_burn(recovered.loan) > recovered.pending,
             ))
 
 
@@ -486,7 +491,7 @@ def run():
     base = valid(state)
     first, second, custody, now = state
     when, duration, fees, stakers, minimum = z.Ints("when duration fees stakers minimum")
-    amount, shares, caller = z.Ints("amount shares caller")
+    amount, shares, caller, origin_fee = z.Ints("amount shares caller origin_fee")
     mature_growth, pending_growth, residue = z.Ints("mature_growth pending_growth residue")
     allows_third_party = z.Bool("allows_third_party")
     quote = symbols(Loan, "quote")
@@ -546,14 +551,14 @@ def run():
             wallet.outstanding == basket.outstanding, wallet.locked == basket.locked,
         ), z.And(both_live, maturity_pending, moved > 0))
 
-        transition = borrow(state, target, quote, shares, stakers)
+        transition = borrow(state, target, quote, origin_fee, stakers)
         _, after, moved = transition
         wallet = getattr(after, target)
         step(f"isolationBorrow{suffix}", target, transition, -moved, z.And(
-            live(wallet), wallet.locked == quote.lock, wallet.outstanding == moved,
-            wallet.balance == basket.balance - shares, earned(wallet) == earned(basket),
+            live(wallet), wallet.locked == quote.lock, wallet.outstanding == moved + origin_fee,
+            wallet.balance == basket.balance, earned(wallet) == earned(basket),
             wallet.cash == basket.cash + moved,
-        ), z.And(fresh, basket.pending > 0, earned(basket) > 0, shares > 0, stakers > 0,
+        ), z.And(fresh, basket.pending > 0, earned(basket) > 0, origin_fee > 0, stakers > 0,
                  quote.lock != other.loan.lock, moved != other.outstanding))
 
         transition = extend(state, target, duration, fees, minimum, stakers)
@@ -563,7 +568,7 @@ def run():
             equals(wallet, basket._replace(loan=basket.loan._replace(maturity=basket.loan.maturity + duration),
                                            cash=basket.cash - fees)),
             after.custody.fees == custody.fees + fees, after.custody.treasury == custody.treasury + fees - stakers,
-        ), z.And(both_live, maturity_pending, minimum > 0, moved > minimum, stakers > 0))
+        ), z.And(both_live, maturity_pending, minimum > 0, moved == minimum, stakers > 0))
 
         transition = repay(state, target)
         _, after, moved = transition
@@ -580,11 +585,11 @@ def run():
         wallet = getattr(after, target)
         step(f"isolationRecover{suffix}", target, transition, -moved, z.And(
             z.Not(live(wallet)), wallet.locked == 0, wallet.outstanding == 0,
-            wallet.balance == basket.balance - basket.loan.debt - basket.loan.penalty,
+            wallet.balance == basket.balance - recovery_burn(basket.loan),
             earned(wallet) == earned(basket), wallet.cash == basket.cash,
             after.custody.payer_cash == custody.payer_cash + moved,
         ), z.And(both_live, moved > 0, stakers > 0, now < basket.eligible_at,
-                 basket.loan.debt + basket.loan.penalty > basket.pending))
+                 recovery_burn(basket.loan) > basket.pending))
 
         transition = redeem(state, target, shares)
         _, after, moved = transition

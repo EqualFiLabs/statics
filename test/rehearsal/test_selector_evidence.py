@@ -148,11 +148,11 @@ def qualified_fixture(root, original, simulated, anchor):
     installers = {evidence.selector(signature): (case, signature, evidence.selector(error))
                   for case, signature, error in evidence.INSTALLERS}
     from eth_abi import encode
-    from phase_two_pin import CONVERSION_EXECUTION_STATE
+    from phase_two_pin import CONVERSION_EXECUTION_STATE, READ_SELECTOR_COUNT
 
     execution_state = evidence.selector(CONVERSION_EXECUTION_STATE)
     by_artifact = {}
-    read_slots = 183
+    read_slots = READ_SELECTOR_COUNT - 1
     for index, (label, facet) in enumerate(simulated["contracts"].items(), 1):
         if not label.startswith("facet-"):
             continue

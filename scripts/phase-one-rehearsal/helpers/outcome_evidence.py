@@ -25,7 +25,10 @@ from outcome_retries import (
 from outcome_validation import (
     bound_case, check_result, input_args, ordered, row_for_receipt, same_call, signature_types, transfers, typed_revert,
 )
-from phase_two_pin import CANDIDATE_ROLES, CONVERSION_ZAP_ARGS, CREDIT_SIGNATURES, DEFAULT_CREDIT_FEE_SPLIT
+from phase_two_pin import (
+    BORROW_LP_SIGNATURE, CANDIDATE_ROLES, CONVERSION_ZAP_ARGS, CREDIT_SIGNATURES, DEFAULT_CREDIT_FEE_SPLIT, REPAY_SIGNATURE,
+)
+from packed_amounts import unpack_amounts
 from phase_two_runtime import BASKET, FIELDS, GENERAL, KEY, LAUNCH, event_words, keccak
 from selector_evidence import (
     RETRY_REVERTED_SIGNATURES, _qualified_references, _transaction_files, _witness_key, jsonl, selector,
@@ -51,7 +54,7 @@ CREATE_POOL = f"createPool({GENERAL},bytes)"
 CREATOR_CLAIM = "claimCreatorRevenue(bytes32,address,address,uint256)"
 ACTIVATE_POL = "activateProtocolPoolPol(bytes32)"
 FLASH = "flashLoanAsset(address,uint256,address,bytes)"
-BORROW_LP = "borrowAndProvideLiquidity(uint256,uint256,(address,int24,int24,uint256,uint256,uint256,uint256)[],address)"
+BORROW_LP = BORROW_LP_SIGNATURE
 FUNDING_UNAVAILABLE = "BasketHolderRewardFundingUnavailable(uint256,address)"
 GLOBAL_CLAIM = "claimRewards(uint256,address[],address,uint256[])"
 LP_CLAIM = "claimLpRewards(uint256,bytes32,uint8[],uint256[],address)"
@@ -114,7 +117,7 @@ MAIN_CASES = {
     "composition-flash-liquidity-cap": (FLASH, "InsufficientFlashLiquidity(address,uint256,uint256)"),
     "composition-borrow-pool-count": (BORROW_LP, "InvalidPoolCount(uint256,uint256)"),
     "composition-borrow-and-provide": (BORROW_LP, None),
-    "composition-borrow-repay": ("repay(uint256)", None),
+    "composition-borrow-repay": (REPAY_SIGNATURE, None),
     "composition-arbitrage-begin-denied": ("beginBasketArbitrage(uint256,uint256,address)", ARBITRAGE),
     "composition-arbitrage-input-denied": ("settleBasketArbitrageInput(address,address,uint256)", ARBITRAGE),
     "composition-arbitrage-output-denied": ("settleBasketArbitrageOutput(address,address,uint256)", ARBITRAGE),
@@ -139,7 +142,7 @@ MAIN_CASES = {
     "impaired-ordinary-blocked": (REDEEM, "ImpairedRedemptionRequired(uint256)"),
     "impaired-minimum": (IMPAIRED, "MinimumOutputNotMet(address,uint256,uint256)"),
     "impaired-locked": (IMPAIRED, "InsufficientSpendableBalance(address,uint256,uint256)"),
-    "impaired-repay": ("repay(uint256)", None),
+    "impaired-repay": (REPAY_SIGNATURE, None),
     "impaired-wallet-exit": (IMPAIRED, None),
     "impaired-reward-claim": (CLAIM, None),
     "conversion-buy": ("buy" + CONVERSION_ZAP_ARGS, None),
@@ -401,7 +404,11 @@ def _check_main_recoveries(rows, labels, samples):
         reject, success = "accounting-borrow-zero", "composition-borrow-and-provide"
         ordered(rows, reject, success)
         denied, entered = (input_args(BORROW_LP, rows[name]["calldata"]) for name in (reject, success))
-        require(denied[0] == entered[0] and denied[1] == 0 < entered[1], "borrow retry uses a different basket")
+        denied_draw, entered_draw = denied[0], entered[0]
+        count = len(entered[1])
+        require(denied_draw[:3] == entered_draw[:3] and denied_draw[4:] == entered_draw[4:]
+                and not any(unpack_amounts(denied_draw[3], count)) and any(unpack_amounts(entered_draw[3], count)),
+                "borrow retry uses a different basket, authority or draw selection")
 
     if all(name in labels for name in BOUNDARY_CASES):
         ordered(rows, *BOUNDARY_CASES)
