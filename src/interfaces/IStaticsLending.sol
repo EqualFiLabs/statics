@@ -106,6 +106,56 @@ interface IStaticsLending {
         uint256[] frozenBacking;
     }
 
+    event LoanDrawn(
+        uint256 indexed loanId,
+        address indexed borrower,
+        uint256 indexed basketId,
+        address receiver,
+        bool increase,
+        uint40 maturity
+    );
+    event LoanPrincipalChanged(
+        uint256 indexed loanId,
+        address indexed borrower,
+        uint256 indexed basketId,
+        address asset,
+        uint256 previousPrincipal,
+        uint256 principal
+    );
+    event LoanRepaid(uint256 indexed loanId, address indexed borrower, uint256 indexed basketId, address payer);
+    event LoanExtended(uint256 indexed loanId, address indexed borrower, uint256 indexed basketId, uint40 maturity);
+    event LoanExtensionFeePaid(
+        uint256 indexed loanId,
+        address indexed borrower,
+        uint256 indexed basketId,
+        address asset,
+        uint256 requiredFee,
+        uint256 receivedFee
+    );
+    event LoanOffset(
+        uint256 indexed loanId, address indexed borrower, uint256 indexed basketId, address asset, uint256 amount
+    );
+    event ReleasedBackingClaimed(
+        uint256 indexed basketId, address indexed borrower, address indexed asset, uint256 amount
+    );
+    event LoanClosed(uint256 indexed loanId, address indexed borrower, uint256 indexed basketId);
+    event WalletCreditLockChanged(
+        uint256 indexed basketId,
+        address indexed borrower,
+        uint256 previousLockedShares,
+        uint256 lockedShares,
+        uint256 burnedShares
+    );
+    event ReleasedBackingChanged(
+        uint256 indexed basketId,
+        address indexed borrower,
+        address indexed asset,
+        uint256 previousEntitlement,
+        uint256 entitlement,
+        uint256 previousReserve,
+        uint256 reserve
+    );
+
     event LoanOriginated(
         uint256 indexed loanId,
         address indexed borrower,

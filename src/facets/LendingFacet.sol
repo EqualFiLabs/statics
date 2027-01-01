@@ -13,6 +13,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {IStaticsLending} from "../interfaces/IStaticsLending.sol";
 import {StaticsBasketToken} from "../tokens/StaticsBasketToken.sol";
 import {LibBasket} from "../libraries/LibBasket.sol";
+import {LibBasketCreditQuote} from "../libraries/LibBasketCreditQuote.sol";
 import {LibBasketCreditRevenue} from "../libraries/LibBasketCreditRevenue.sol";
 import {LibBasketHolderRewards} from "../libraries/LibBasketHolderRewards.sol";
 import {LibCustody} from "../libraries/LibCustody.sol";
@@ -56,6 +57,47 @@ contract LendingFacet is IStaticsLending, ReentrancyGuard {
             principalReceiver: receiver
         });
         return LibLoanOrigination.originate(request);
+    }
+
+    function _borrowSelective(Draw calldata draw, address receiver)
+        internal
+        returns (uint256 loanId, uint256[] memory net)
+    {
+        return LibLoanOrigination.originateSelective(
+            draw, LibLoanOrigination.DrawRecipients(msg.sender, receiver, receiver)
+        );
+    }
+
+    function _quoteSelectiveBorrow(address borrower, Draw calldata draw)
+        internal
+        view
+        returns (SelectiveBorrowQuote memory)
+    {
+        return LibBasketCreditQuote.quoteBorrow(borrower, draw);
+    }
+
+    function _repaySelective(uint256 loanId, bytes calldata amounts) internal {
+        LibLoanSettlement.repaySelective(
+            loanId, msg.sender, LibLoanSettlement.validateRepayment(loanId, amounts), false
+        );
+    }
+
+    function _offsetSelective(uint256 loanId, bytes calldata amounts) internal {
+        LibLoanSettlement.offsetSelective(loanId, msg.sender, amounts);
+    }
+
+    function _claimReleased(uint256 basketId, address asset, uint256 amount) internal {
+        LibLoanSettlement.claimReleased(basketId, msg.sender, asset, amount);
+    }
+
+    function _walletCredit(uint256 basketId, address borrower) internal view returns (WalletCredit memory) {
+        return LibBasketCreditQuote.walletCredit(basketId, borrower);
+    }
+
+    function _extendSelective(uint256 loanId, bytes calldata grossFees) internal returns (uint256[] memory received) {
+        LibLending.Loan storage current = LibLending.requireLoan(loanId);
+        uint256 length = LibBasket.requireBasket(current.basketId).assets.length;
+        return LibLoanSettlement.extendSelective(loanId, msg.sender, LibPackedAmounts.decode(grossFees, length), false);
     }
 
     function repay(uint256 loanId) external nonReentrant {

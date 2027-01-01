@@ -11,6 +11,7 @@ import {LibDiamond} from "../../src/libraries/LibDiamond.sol";
 import {LibPackedAmounts} from "../../src/libraries/LibPackedAmounts.sol";
 import {StaticsBasketToken} from "../../src/tokens/StaticsBasketToken.sol";
 import {MockERC20} from "../mocks/MockERC20.sol";
+import {SelectiveCreditTestFacet, SelectiveCreditTestTools} from "../helpers/SelectiveCreditTestFacet.sol";
 import {StaticsTestBase} from "../helpers/StaticsTestBase.sol";
 
 contract RepaymentBonusToken is MockERC20 {
@@ -35,6 +36,86 @@ contract BasketCreditRevenueTest is StaticsTestBase {
         uint256 holderReserve;
         uint256 feeReserve;
         uint256 treasury;
+    }
+
+    function testSelectiveOriginationWithholdsFeesInKindAndLeavesUnselectedBackingIntact() public {
+        (uint256 basketId, address token) = _createDefaultBasket(0, 0);
+        _mintBorrowerShares(basketId);
+        address[] memory assets = _rewardAssets();
+        _stake(assets);
+        vm.warp(block.timestamp + 25 hours);
+        SelectiveCreditTestFacet selective = SelectiveCreditTestTools.install(address(diamond));
+
+        uint256[] memory gross = new uint256[](2);
+        gross[0] = 10 ether;
+        IStaticsLending.Draw memory draw =
+            IStaticsLending.Draw(basketId, false, 0, LibPackedAmounts.pack(gross), 20 ether, "");
+        Revenue memory beforeA = _revenue(basketId, assets[0]);
+        Revenue memory beforeB = _revenue(basketId, assets[1]);
+        uint256 loanId = _drawAndCheckProceeds(selective, draw, token);
+        _assertRevenue(basketId, assets[0], beforeA, 0.045 ether, 0.045 ether, 0.01 ether);
+        _assertRevenue(basketId, assets[1], beforeB, 0, 0, 0);
+
+        draw.increase = true;
+        draw.loanId = loanId;
+        gross[0] = 0;
+        gross[1] = 5 ether;
+        draw.gross = LibPackedAmounts.pack(gross);
+        _increaseOtherConstituent(selective, draw, token);
+        _assertRevenue(basketId, assets[1], beforeB, 0.0225 ether, 0.0225 ether, 0.005 ether);
+    }
+
+    function _drawAndCheckProceeds(SelectiveCreditTestFacet selective, IStaticsLending.Draw memory draw, address token)
+        private
+        returns (uint256 loanId)
+    {
+        IStaticsLending.SelectiveBorrowQuote memory quoted = selective.quoteSelectiveBorrow(alice, draw);
+        uint256 supplyBefore = IERC20(token).totalSupply();
+        uint256 vaultBefore = baskets.vaultBalance(draw.basketId, address(assetB));
+        vm.prank(alice);
+        uint256[] memory net;
+        (loanId, net) = selective.borrowSelective(draw, bob);
+        assertEq(net, quoted.net);
+        assertEq(net[0], 9.9 ether);
+        assertEq(net[1], 0);
+        assertEq(assetA.balanceOf(bob), 9.9 ether);
+        assertEq(assetB.balanceOf(bob), 0);
+        assertEq(IERC20(token).totalSupply(), supplyBefore);
+        assertEq(StaticsBasketToken(token).lockedBalanceOf(alice), quoted.resultingLockedShares);
+        assertEq(quoted.creditIncrement, 1);
+        assertEq(lending.outstandingPrincipal(draw.basketId, address(assetA)), 10 ether);
+        assertEq(baskets.vaultBalance(draw.basketId, address(assetB)), vaultBefore);
+    }
+
+    function _increaseOtherConstituent(
+        SelectiveCreditTestFacet selective,
+        IStaticsLending.Draw memory draw,
+        address token
+    ) private {
+        IStaticsLending.SelectiveBorrowQuote memory quoted = selective.quoteSelectiveBorrow(alice, draw);
+        assertEq(quoted.maturity, lending.loan(draw.loanId).maturity);
+        assertEq(quoted.resultingLockedShares, StaticsBasketToken(token).lockedBalanceOf(alice));
+        vm.prank(alice);
+        (uint256 loanId, uint256[] memory net) = selective.borrowSelective(draw, bob);
+        assertEq(loanId, draw.loanId);
+        assertEq(net[1], 4.95 ether);
+        assertEq(lending.outstandingPrincipal(draw.basketId, address(assetA)), 10 ether);
+        assertEq(lending.outstandingPrincipal(draw.basketId, address(assetB)), 5 ether);
+    }
+
+    function testSelectiveOriginationSendsUnavailableRewardAllocationsToTreasury() public {
+        (uint256 basketId,) = _createDefaultBasket(0, 0);
+        _mintBorrowerShares(basketId);
+        SelectiveCreditTestFacet selective = SelectiveCreditTestTools.install(address(diamond));
+        address asset = address(assetA);
+        Revenue memory beforeA = _revenue(basketId, asset);
+        uint256[] memory gross = new uint256[](2);
+        gross[0] = 10 ether;
+        vm.prank(alice);
+        selective.borrowSelective(
+            IStaticsLending.Draw(basketId, false, 0, LibPackedAmounts.pack(gross), 20 ether, ""), alice
+        );
+        _assertRevenue(basketId, asset, beforeA, 0, 0, 0.1 ether);
     }
 
     function testDefaultOriginationAllocatesBothRewardsAndTreasuryInEachUnderlying() public {
