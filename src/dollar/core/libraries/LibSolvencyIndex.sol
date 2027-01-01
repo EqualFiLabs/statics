@@ -45,7 +45,6 @@ library LibSolvencyIndex {
         uint256 activeBooks;
     }
 
-    error UnknownBook(bytes32 bookId);
     error CorruptIndex(uint256 key);
 
     function update(Tree storage tree, bytes32 bookId, uint256 liabilityWad, uint256 collateralWad) internal {
@@ -63,12 +62,6 @@ library LibSolvencyIndex {
         }
         tree.books[bookId] = BookContribution(key, liabilityWad, collateralWad, true);
         tree.activeBooks++;
-    }
-
-    function remove(Tree storage tree, bytes32 bookId) internal {
-        BookContribution storage storedBook = tree.books[bookId];
-        if (!storedBook.exists) revert UnknownBook(bookId);
-        _removeBook(tree, bookId, storedBook);
     }
 
     function deficitAt(Tree storage tree, uint256 priceWad)

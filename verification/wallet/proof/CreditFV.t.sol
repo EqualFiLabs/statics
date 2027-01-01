@@ -58,7 +58,7 @@ contract CreditFVProtocol is LendingFacet, LendingRecoveryFacet, BasketHolderRew
     function mintFixtureShares(uint256 amount) external {
         uint256[] memory maximum = new uint256[](1);
         maximum[0] = amount;
-        LibBasketMint.mintFromPayer(0, amount, msg.sender, msg.sender, maximum);
+        LibBasketMint.mintFromArray(0, amount, msg.sender, msg.sender, maximum, false);
     }
 
     function basketStatus(uint256 basketId) external view returns (IStaticsBasket.BasketStatus) {
